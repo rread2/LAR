@@ -1,0 +1,1484 @@
+extends Node2D
+
+@onready var players_container: Node2D = $Players
+@onready var spawner: MultiplayerSpawner = $MultiplayerSpawner
+@onready var guard_spawner: MultiplayerSpawner = $GuardSpawner
+@onready var guards_container: Node2D = $Guards
+@onready var pedestrians_container: Node2D = $Pedestrians
+@onready var level: Node2D = $Level
+@onready var start_zone: Area2D = $Level/StartZone
+@onready var finish_zone: Area2D = $Level/FinishZone
+@onready var pedestrian_spawner: MultiplayerSpawner = $PedestrianSpawner
+@onready var camera: Camera2D = $Camera2D
+@onready var mission_label: Label = $GameUI/TopLeft/MissionLabel
+@onready var strikes_label: Label = $GameUI/TopLeft/StrikesLabel
+@onready var briefcase_label: Label = $GameUI/TopLeft/BriefcaseLabel
+@onready var status_label: Label = $GameUI/TopLeft/StatusLabel
+@onready var top_left_ui: Control = $GameUI/TopLeft
+@onready var mission_timer_label: Label = $GameUI/TopRight/MissionTimerLabel
+@onready var center_status: Label = $GameUI/CenterStatus
+@onready var _hit_flash_rect: ColorRect = $HitFlashLayer/FlashRect
+@onready var _victory_sound: AudioStreamPlayer = $VictorySound
+var _endurance_label: Label
+var _endurance_bar: ProgressBar
+
+const PLAYER_SCENE := preload("res://player.tscn")
+const GUARD_SCENE := preload("res://guard.tscn")
+const BRIEFCASE_SCENE := preload("res://briefcase.tscn")
+const PEDESTRIAN_SCENE := preload("res://pedestrian.tscn")
+const PLAYER_SPAWN_MARGIN := 64.0
+const PLAYER_SPAWN_SEPARATION := 48.0
+const PLAYER_SPAWN_HALF_EXTENT := Vector2(16.0, 16.0)
+const GUARD_SPAWN_OBSTACLE_PAD := 14.0
+const PEDESTRIAN_SPAWN_OBSTACLE_PAD := 12.0
+const MULTIPLAYER_SPAWN_OFFSETS: Array[Vector2] = [
+	Vector2(0, 0),
+	Vector2(1, 0),
+	Vector2(-1, 0),
+	Vector2(0, 1),
+	Vector2(0, -1),
+	Vector2(2, 0),
+	Vector2(-2, 0),
+	Vector2(0, 2),
+	Vector2(0, -2),
+	Vector2(3, 0)
+]
+
+# Spawn positions: tight cluster in start zone so players are within sight of each other
+const SPAWN_OFFSETS := [Vector2(-24, 0), Vector2(24, 0), Vector2(0, -28), Vector2(0, 28), Vector2(-20, -20)]
+const START_ZONE_CENTER := Vector2(195, 120)  # X +30%
+
+# Start zone right edge (center + half width); guards must stay beyond this + sight range
+const START_ZONE_RIGHT_EDGE := 325.0  # X +30%
+const GUARD_SIGHT_RANGE := 280.0
+const GUARD_MIN_DISTANCE_FROM_START := GUARD_SIGHT_RANGE + 50.0  # no guard sees start at game begin
+const IMMUNITY_MSEC := 4000
+
+# Playing area (level) bounds for guard patrol waypoints (X +30%)
+const LEVEL_PATROL_X_MIN := 780.0
+const LEVEL_PATROL_X_MAX := 6487.0  # level width 6552 minus margin
+const LEVEL_PATROL_Y_MIN := 60.0
+const LEVEL_PATROL_Y_MAX := 1380.0
+const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
+const NUM_GUARDS := 45
+const NUM_ORANGE_ELITE_GUARDS := 5
+# These guards spawn in a band around the finish zone (goal end of the level)
+const GUARDS_SPAWN_NEAR_FINISH := 6
+
+# Server-authoritative state per peer_id
+var _player_strikes: Dictionary = {}
+var _player_immune_until: Dictionary = {}
+var _player_eliminated: Dictionary = {}
+# Extra guard hits before elimination (each P press adds 5 to threshold above base 3)
+var _player_extra_strike_capacity: Dictionary = {}
+
+# Finish zone tracking (peer_id -> true when body in zone)
+var _players_in_finish: Dictionary = {}
+var _game_won: bool = false
+var _game_failed: bool = false
+
+# Mission 2: briefcase carrier (synced via RPC so all clients agree)
+var _briefcase_carrier_peer_id: int = 1
+var _briefcase: Node2D = null
+
+const TRANSFER_DISTANCE := 80.0
+# Hunter vs player elimination uses oriented footprint → world AABB (matches side-view art, any rotation)
+# Player: player.gd _draw (wider arms at sides) ~ x∈[-8,8], y∈[-16,18]
+const PLAYER_HUNTER_HIT_HALF := Vector2(8.5, 17.0)
+# Hunter: pedestrian _draw_hunter + Y-flip → visual ~ x∈[-8,8], y∈[-13,11]
+const HUNTER_HIT_HALF := Vector2(8.56, 12.84)
+
+# Level size (match level.gd / pedestrian.gd) for spawn clamping
+const LEVEL_PLAY_WIDTH := 6552.0
+const LEVEL_PLAY_HEIGHT := 1440.0
+# Player within this distance of finish center triggers ambush hunters (once per game)
+const FINISH_APPROACH_DISTANCE := 1050.0
+# Obstacles whose center is within this range of finish can anchor ambush spawns
+const FINISH_AMBUSH_OBSTACLE_RANGE := 920.0
+# Spawn hunters this far outside obstacle edge (clear of building hitbox)
+const FINISH_AMBUSH_EDGE_GAP := 24.0
+# O key: pick a guard within this distance of any player to Swivel (standard and orange elite guards).
+const SWIVEL_TRIGGER_PROXIMITY_DISTANCE := 420.0
+# Elites use the same Swivel logic; slightly larger radius so “close” matches their longer sight / map placement.
+const SWIVEL_TRIGGER_PROXIMITY_ELITE_EXTRA := 140.0
+const SPRINT_START_ELITE_RADIUS := 420.0
+const SPRINT_START_ELITE_CHANCE := 0.33
+const SPRINT_START_SWIVEL_RADIUS := 420.0
+const SPRINT_START_SWIVEL_CHANCE := 0.2
+const OBSTACLE_TOUCH_SWIVEL_RADIUS := 420.0
+const OBSTACLE_TOUCH_SWIVEL_CHANCE := 0.2
+const OBSTACLE_TOUCH_ELITE_RADIUS := 420.0
+const OBSTACLE_TOUCH_ELITE_CHANCE := 0.2
+const GUARD_EFFECT_DELAY_MAX_SEC := 3.0
+const PEDESTRIAN_TOUCH_HALF := Vector2(7.8, 11.4)
+const MISSION_TIME_LIMIT_SEC := 180.0
+const FINISH_SPAWN_OBSTACLE_PAD := 18.0
+const FINISH_SPAWN_ATTEMPTS := 64
+
+var _game_started := false
+## Server: next time (msec) a random guard may begin a Swivel (1–60 s after previous roll).
+var _next_random_swivel_time_msec: int = 0
+var _finish_ambush_hunters_done: bool = false
+# T key: each player may activate hunters at most once per game (peer_id -> true if already used)
+var _player_used_f: Dictionary = {}
+var _used_spawn_positions: Array[Vector2] = []
+var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _delayed_guard_effect_tasks: Array = []
+var _player_touching_pedestrian_prev: Dictionary = {}
+var _mission_deadline_msec: int = 0
+var _mission_timer_last_flash_total_sec: int = -1
+
+
+func _create_victory_stream() -> AudioStreamWAV:
+	# Short major arpeggio + decaying chord (~1.4s mono)
+	var duration_sec := 1.4
+	var sample_rate := 22050
+	var sample_count: int = int(duration_sec * float(sample_rate))
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+	var freqs: Array = [440.0, 554.37, 659.25, 880.0]
+	for i in sample_count:
+		var t := float(i) / float(sample_rate)
+		var s := 0.0
+		for k in freqs.size():
+			var t_on := float(k) * 0.11
+			var seg := t - t_on
+			if seg > 0.0 and seg < 0.36:
+				var e := sin(PI * seg / 0.36) * sin(PI * seg / 0.36)
+				s += sin(seg * TAU * freqs[k]) * e * 0.28
+		if t > 0.52:
+			var tt := t - 0.52
+			var decay := exp(-tt * 2.6)
+			s += decay * (
+				sin(t * TAU * 440.0) * 0.09
+				+ sin(t * TAU * 554.37) * 0.09
+				+ sin(t * TAU * 659.25) * 0.09
+				+ sin(t * TAU * 880.0) * 0.07
+			)
+		s = clampf(s, -1.0, 1.0)
+		var sample_i := int(s * 25000.0)
+		data[i * 2] = sample_i & 0xFF
+		data[i * 2 + 1] = (sample_i >> 8) & 0xFF
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = sample_rate
+	stream.stereo = false
+	stream.data = data
+	return stream
+
+
+func _ready() -> void:
+	_runtime_rng.randomize()
+	if _victory_sound:
+		_victory_sound.stream = _create_victory_stream()
+	spawner.add_spawnable_scene("res://player.tscn")
+	guard_spawner.add_spawnable_scene("res://guard.tscn")
+	pedestrian_spawner.add_spawnable_scene("res://pedestrian.tscn")
+	Lobby.player_loaded.rpc_id(1)
+	if finish_zone:
+		finish_zone.body_entered.connect(_on_finish_zone_body_entered)
+		finish_zone.body_exited.connect(_on_finish_zone_body_exited)
+	_ensure_endurance_ui()
+	MusicManager.play_ambient()
+
+
+func _ensure_endurance_ui() -> void:
+	if not top_left_ui:
+		return
+	_endurance_label = Label.new()
+	_endurance_label.text = "Endurance"
+	_endurance_label.visible = false
+	top_left_ui.add_child(_endurance_label)
+	_endurance_bar = ProgressBar.new()
+	_endurance_bar.min_value = 0.0
+	_endurance_bar.max_value = 100.0
+	_endurance_bar.step = 0.1
+	_endurance_bar.value = 100.0
+	_endurance_bar.custom_minimum_size = Vector2(220.0, 14.0)
+	_endurance_bar.show_percentage = false
+	var endurance_fill := StyleBoxFlat.new()
+	endurance_fill.bg_color = Color(0.15, 0.85, 0.25)
+	_endurance_bar.add_theme_stylebox_override("fill", endurance_fill)
+	_endurance_bar.visible = false
+	top_left_ui.add_child(_endurance_bar)
+
+
+func _finish_zone_half_extents() -> Vector2:
+	if finish_zone == null or not is_instance_valid(finish_zone):
+		return Vector2(100.0, 75.0)
+	var shape_node: CollisionShape2D = finish_zone.get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if shape_node == null or shape_node.shape == null:
+		return Vector2(100.0, 75.0)
+	if shape_node.shape is RectangleShape2D:
+		return (shape_node.shape as RectangleShape2D).size / 2.0
+	return Vector2(100.0, 75.0)
+
+
+func _random_finish_zone_position() -> Vector2:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = Time.get_ticks_usec()
+	var half := _finish_zone_half_extents()
+	var x_min := maxf(LEVEL_PLAY_WIDTH * 0.75, half.x)
+	var x_max := LEVEL_PLAY_WIDTH - half.x
+	var y_min := half.y
+	var y_max := LEVEL_PLAY_HEIGHT - half.y
+	var safety_pad := maxf(half.x, half.y) + FINISH_SPAWN_OBSTACLE_PAD
+	for _i in FINISH_SPAWN_ATTEMPTS:
+		var candidate := Vector2(
+			rng.randf_range(x_min, x_max),
+			rng.randf_range(y_min, y_max)
+		)
+		if not _point_inside_any_obstacle_expand(candidate, safety_pad):
+			return candidate
+	# Fallback: nudge a random candidate to the nearest clear area.
+	var fallback := Vector2(
+		rng.randf_range(x_min, x_max),
+		rng.randf_range(y_min, y_max)
+	)
+	var resolved := _resolve_point_outside_obstacles(fallback, safety_pad, rng)
+	resolved.x = clampf(resolved.x, x_min, x_max)
+	resolved.y = clampf(resolved.y, y_min, y_max)
+	return resolved
+
+
+@rpc("any_peer", "call_local", "reliable")
+func set_finish_zone_position(pos: Vector2) -> void:
+	if finish_zone and is_instance_valid(finish_zone):
+		finish_zone.global_position = pos
+
+
+func flash_hit_screen() -> void:
+	if not _hit_flash_rect:
+		return
+	_hit_flash_rect.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.55, 0.05)
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.0, 0.14)
+
+
+func flash_eliminate_screen() -> void:
+	if not _hit_flash_rect:
+		return
+	_hit_flash_rect.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.58, 0.05)
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.0, 0.1)
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.58, 0.05)
+	tw.tween_property(_hit_flash_rect, "modulate:a", 0.0, 0.16)
+
+
+func _on_finish_zone_body_entered(body: Node2D) -> void:
+	if body.get_parent() == players_container and body.name.is_valid_int():
+		_players_in_finish[int(body.name)] = true
+		_check_win_condition()
+
+
+func _on_finish_zone_body_exited(body: Node2D) -> void:
+	if body.get_parent() == players_container and body.name.is_valid_int():
+		_players_in_finish.erase(int(body.name))
+
+
+func _check_win_condition() -> void:
+	if _game_won or _game_failed:
+		return
+	var mission: int = Lobby.selected_mission
+	if mission == 1:
+		for pid in _players_in_finish:
+			if not _player_eliminated.get(pid, true):
+				_game_won = true
+				_emit_game_won()
+				return
+	elif mission == 2:
+		# Briefcase is with carrier; carrier in finish = briefcase in finish
+		if _players_in_finish.has(_briefcase_carrier_peer_id) and not _player_eliminated.get(_briefcase_carrier_peer_id, true):
+			_game_won = true
+			_emit_game_won()
+	elif mission == 3:
+		var count := 0
+		for pid in _players_in_finish:
+			if not _player_eliminated.get(pid, true):
+				count += 1
+				if count >= 2:
+					_game_won = true
+					_emit_game_won()
+					return
+
+
+func start_game() -> void:
+	print("start_game")
+	if _game_started:
+		return
+	_game_started = true
+	if not multiplayer.is_server():
+		return
+	set_finish_zone_position.rpc(_random_finish_zone_position())
+	_finish_ambush_hunters_done = false
+	_player_used_f = {}
+	_used_spawn_positions.clear()
+	_delayed_guard_effect_tasks.clear()
+	var idx := 0
+	for peer_id in Lobby.players:
+		_player_strikes[peer_id] = 0
+		_player_immune_until[peer_id] = 0
+		_player_eliminated[peer_id] = false
+		_player_touching_pedestrian_prev[peer_id] = false
+		_spawn_player(peer_id, idx)
+		idx += 1
+	_spawn_guards()
+	_schedule_next_random_swivel_time()
+	_spawn_pedestrians()
+	if Lobby.selected_mission == 2:
+		_spawn_briefcase()
+	_mission_deadline_msec = Time.get_ticks_msec() + int(MISSION_TIME_LIMIT_SEC * 1000.0)
+	sync_mission_timer_deadline.rpc(_mission_deadline_msec)
+
+
+@rpc("reliable")
+func sync_mission_timer_deadline(deadline_msec: int) -> void:
+	_mission_deadline_msec = deadline_msec
+
+
+func _schedule_next_random_swivel_time() -> void:
+	_next_random_swivel_time_msec = Time.get_ticks_msec() + randi_range(1000, 60000)
+
+
+func _try_trigger_random_guard_swivel() -> void:
+	if _game_won or _game_failed:
+		return
+	var candidates: Array = []
+	for g in guards_container.get_children():
+		if is_instance_valid(g) and g.has_method("can_begin_swivel") and g.can_begin_swivel():
+			candidates.append(g)
+	if candidates.is_empty():
+		return
+	var pick: Node = candidates[randi_range(0, candidates.size() - 1)]
+	if pick.has_method("begin_swivel"):
+		pick.begin_swivel()
+
+
+func request_guard_swivel_near_players() -> void:
+	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		request_guard_swivel_near_players_server.rpc_id(1)
+		return
+	_try_begin_swivel_for_guard_near_any_player()
+
+
+@rpc("any_peer", "reliable")
+func request_guard_swivel_near_players_server() -> void:
+	if not multiplayer.is_server():
+		return
+	_try_begin_swivel_for_guard_near_any_player()
+
+
+func _try_begin_swivel_for_guard_near_any_player() -> void:
+	if not _game_started or _game_won or _game_failed:
+		return
+	var candidates: Array = []
+	for g in guards_container.get_children():
+		if not is_instance_valid(g):
+			continue
+		if not g.has_method("can_begin_swivel") or not g.can_begin_swivel():
+			continue
+		var trigger_r: float = SWIVEL_TRIGGER_PROXIMITY_DISTANCE
+		if g.has_method("is_elite_orange_guard") and g.is_elite_orange_guard():
+			trigger_r += SWIVEL_TRIGGER_PROXIMITY_ELITE_EXTRA
+		var max_d_sq: float = trigger_r * trigger_r
+		var gp: Vector2 = (g as Node2D).global_position
+		var near_any := false
+		for child in players_container.get_children():
+			var pl: CharacterBody2D = child as CharacterBody2D
+			if not pl or not is_instance_valid(pl):
+				continue
+			if pl.get("eliminated") and pl.eliminated:
+				continue
+			if gp.distance_squared_to(pl.global_position) <= max_d_sq:
+				near_any = true
+				break
+		if near_any:
+			candidates.append(g)
+	if candidates.is_empty():
+		return
+	var pick: Node = candidates[randi_range(0, candidates.size() - 1)]
+	if pick.has_method("begin_swivel"):
+		pick.begin_swivel()
+
+
+func schedule_player_guard_effect_delayed(effect_kind: String, peer_id: int) -> void:
+	if not multiplayer.is_server() or not _game_started or _game_won or _game_failed:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	var delay_sec := _runtime_rng.randf_range(0.0, GUARD_EFFECT_DELAY_MAX_SEC)
+	var due_msec := Time.get_ticks_msec() + int(round(delay_sec * 1000.0))
+	_delayed_guard_effect_tasks.append({
+		"kind": effect_kind,
+		"peer_id": peer_id,
+		"due_msec": due_msec,
+	})
+
+
+func _process_delayed_guard_effect_tasks() -> void:
+	if not multiplayer.is_server():
+		return
+	if _delayed_guard_effect_tasks.is_empty():
+		return
+	var now_msec := Time.get_ticks_msec()
+	var remaining: Array = []
+	for task in _delayed_guard_effect_tasks:
+		if typeof(task) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = task
+		var due: int = int(d.get("due_msec", 0))
+		if now_msec < due:
+			remaining.append(task)
+			continue
+		var kind: String = str(d.get("kind", ""))
+		var peer_id: int = int(d.get("peer_id", 0))
+		match kind:
+			"sprint_start":
+				apply_sprint_start_elite_roll(peer_id)
+			"obstacle_touch":
+				apply_obstacle_touch_swivel_roll(peer_id)
+			_:
+				pass
+	_delayed_guard_effect_tasks = remaining
+
+
+@rpc("any_peer", "reliable")
+func request_schedule_player_guard_effect_delayed(effect_kind: String) -> void:
+	if not multiplayer.is_server():
+		return
+	schedule_player_guard_effect_delayed(effect_kind, multiplayer.get_remote_sender_id())
+
+
+func apply_sprint_start_elite_roll(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _game_started or _game_won or _game_failed:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	var player_node: Node2D = players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player_node == null or not is_instance_valid(player_node):
+		return
+	if _runtime_rng.randf() <= SPRINT_START_ELITE_CHANCE:
+		var max_d_sq: float = SPRINT_START_ELITE_RADIUS * SPRINT_START_ELITE_RADIUS
+		var candidates: Array = []
+		for g in guards_container.get_children():
+			if not is_instance_valid(g):
+				continue
+			if g.has_method("is_elite_orange_guard") and g.is_elite_orange_guard():
+				continue
+			var gp: Vector2 = (g as Node2D).global_position
+			if gp.distance_squared_to(player_node.global_position) <= max_d_sq:
+				candidates.append(g)
+		if not candidates.is_empty():
+			var pick: Node = candidates[_runtime_rng.randi_range(0, candidates.size() - 1)]
+			if pick.has_method("set_elite_orange"):
+				pick.set_elite_orange(true)
+	if _runtime_rng.randf() <= SPRINT_START_SWIVEL_CHANCE:
+		var swivel_max_d_sq: float = SPRINT_START_SWIVEL_RADIUS * SPRINT_START_SWIVEL_RADIUS
+		var swivel_candidates: Array = []
+		for g in guards_container.get_children():
+			if not is_instance_valid(g):
+				continue
+			if not g.has_method("can_begin_swivel") or not g.can_begin_swivel():
+				continue
+			var gp2: Vector2 = (g as Node2D).global_position
+			if gp2.distance_squared_to(player_node.global_position) <= swivel_max_d_sq:
+				swivel_candidates.append(g)
+		if not swivel_candidates.is_empty():
+			var swivel_pick: Node = swivel_candidates[_runtime_rng.randi_range(0, swivel_candidates.size() - 1)]
+			if swivel_pick.has_method("begin_swivel"):
+				swivel_pick.begin_swivel()
+
+
+@rpc("any_peer", "reliable")
+func request_sprint_start_elite_roll() -> void:
+	if not multiplayer.is_server():
+		return
+	schedule_player_guard_effect_delayed("sprint_start", multiplayer.get_remote_sender_id())
+
+
+func apply_obstacle_touch_swivel_roll(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _game_started or _game_won or _game_failed:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	var player_node: Node2D = players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player_node == null or not is_instance_valid(player_node):
+		return
+	if _runtime_rng.randf() > OBSTACLE_TOUCH_SWIVEL_CHANCE:
+		pass
+	else:
+		var max_d_sq: float = OBSTACLE_TOUCH_SWIVEL_RADIUS * OBSTACLE_TOUCH_SWIVEL_RADIUS
+		var candidates: Array = []
+		for g in guards_container.get_children():
+			if not is_instance_valid(g):
+				continue
+			if not g.has_method("can_begin_swivel") or not g.can_begin_swivel():
+				continue
+			var gp: Vector2 = (g as Node2D).global_position
+			if gp.distance_squared_to(player_node.global_position) <= max_d_sq:
+				candidates.append(g)
+		if not candidates.is_empty():
+			var pick: Node = candidates[_runtime_rng.randi_range(0, candidates.size() - 1)]
+			if pick.has_method("begin_swivel"):
+				pick.begin_swivel()
+	if _runtime_rng.randf() <= OBSTACLE_TOUCH_ELITE_CHANCE:
+		var elite_d_sq: float = OBSTACLE_TOUCH_ELITE_RADIUS * OBSTACLE_TOUCH_ELITE_RADIUS
+		var elite_candidates: Array = []
+		for g in guards_container.get_children():
+			if not is_instance_valid(g):
+				continue
+			if g.has_method("is_elite_orange_guard") and g.is_elite_orange_guard():
+				continue
+			var gp: Vector2 = (g as Node2D).global_position
+			if gp.distance_squared_to(player_node.global_position) <= elite_d_sq:
+				elite_candidates.append(g)
+		if not elite_candidates.is_empty():
+			var elite_pick: Node = elite_candidates[_runtime_rng.randi_range(0, elite_candidates.size() - 1)]
+			if elite_pick.has_method("set_elite_orange"):
+				elite_pick.set_elite_orange(true)
+
+
+@rpc("any_peer", "reliable")
+func request_obstacle_touch_swivel_roll() -> void:
+	if not multiplayer.is_server():
+		return
+	schedule_player_guard_effect_delayed("obstacle_touch", multiplayer.get_remote_sender_id())
+
+
+func _is_elite_guard_index(guard_index: int) -> bool:
+	var elite_total := mini(NUM_ORANGE_ELITE_GUARDS, NUM_GUARDS)
+	if elite_total <= 0:
+		return false
+	if elite_total == 1:
+		return guard_index == NUM_GUARDS / 2
+	# Spread elite guards across the full guard list (and therefore the map).
+	var step := float(NUM_GUARDS - 1) / float(elite_total - 1)
+	for e in elite_total:
+		var idx := int(round(float(e) * step))
+		if guard_index == idx:
+			return true
+	return false
+
+
+func _spawn_guards() -> void:
+	if not multiplayer.is_server():
+		return
+	for i in NUM_GUARDS:
+		var path: Array = _make_guard_patrol_path(i)
+		var guard := GUARD_SCENE.instantiate()
+		guard.name = "Guard%d" % i
+		guard.position = path[0]
+		guard.set_waypoints(path)
+		if _is_elite_guard_index(i) and guard.has_method("set_elite_orange"):
+			guard.set_elite_orange(true)
+		guards_container.add_child(guard)
+		guard.set_multiplayer_authority(1)
+
+
+func _finish_goal_center() -> Vector2:
+	if finish_zone and is_instance_valid(finish_zone):
+		return finish_zone.global_position
+	return Vector2(6422.0, 600.0)
+
+
+func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator) -> Vector2:
+	var fc := _finish_goal_center()
+	# Band west of and around the finish (stay inside patrol bounds)
+	var x0 := maxf(LEVEL_PATROL_X_MIN, fc.x - 540.0)
+	var x1 := minf(LEVEL_PATROL_X_MAX, fc.x + 45.0)
+	var y0 := maxf(LEVEL_PATROL_Y_MIN, fc.y - 230.0)
+	var y1 := minf(LEVEL_PATROL_Y_MAX, fc.y + 115.0)
+	var cx := rng.randf_range(x0, x1)
+	var cy := rng.randf_range(y0, y1)
+	var spawn := Vector2(cx, cy)
+	if spawn.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
+		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	spawn.y = clampf(spawn.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
+
+
+func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int) -> Vector2:
+	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
+	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
+	var n := maxi(1, grid_total)
+	var aspect := patrol_w / patrol_h
+	var cols := maxi(1, int(round(sqrt(float(n) * aspect))))
+	var rows := int(ceil(float(n) / float(cols)))
+	var cell_w := patrol_w / float(cols)
+	var cell_h := patrol_h / float(rows)
+	var col := grid_index % cols
+	var row := grid_index / cols
+	var jx := rng.randf_range(-0.28, 0.28) * cell_w
+	var jy := rng.randf_range(-0.28, 0.28) * cell_h
+	var cx := LEVEL_PATROL_X_MIN + (float(col) + 0.5) * cell_w + jx
+	var cy := LEVEL_PATROL_Y_MIN + (float(row) + 0.5) * cell_h + jy
+	cx = clampf(cx, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	cy = clampf(cy, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	var spawn := Vector2(cx, cy)
+	if spawn.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
+		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
+
+
+func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int) -> Vector2:
+	var near_finish_count := mini(GUARDS_SPAWN_NEAR_FINISH, NUM_GUARDS)
+	var grid_total := NUM_GUARDS - near_finish_count
+	if guard_index >= grid_total:
+		return _guard_spawn_near_finish_goal(rng)
+	return _guard_grid_spawn_position(rng, guard_index, grid_total)
+
+
+func _make_guard_patrol_path(guard_index: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("guard_path") + guard_index * 19349663 + Time.get_ticks_msec()
+	var points: Array = []
+	# First waypoint = spawn: grid for most guards; last GUARDS_SPAWN_NEAR_FINISH near the goal
+	points.append(_guard_initial_spawn_position(rng, guard_index))
+	for j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
+		points.append(Vector2(
+			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+		))
+	return points
+
+
+func _spawn_pedestrians() -> void:
+	if not multiplayer.is_server():
+		return
+	const N := 40
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for i in N:
+		var ped := PEDESTRIAN_SCENE.instantiate()
+		ped.name = "Pedestrian%d" % i
+		var base := Vector2(
+			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+		)
+		ped.position = _resolve_point_outside_obstacles(base, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
+		ped.set_multiplayer_authority(1)
+		pedestrians_container.add_child(ped)
+
+
+func _spawn_briefcase() -> void:
+	_briefcase_carrier_peer_id = Lobby.briefcase_carrier_peer_id
+	_briefcase = BRIEFCASE_SCENE.instantiate()
+	_briefcase.name = "Briefcase"
+	var carrier_node: Node = players_container.get_node_or_null(str(_briefcase_carrier_peer_id))
+	if carrier_node:
+		carrier_node.add_child(_briefcase)
+	else:
+		players_container.add_child(_briefcase)
+	# Clients need to create their own briefcase (server already has it)
+	spawn_briefcase_at_carrier.rpc(_briefcase_carrier_peer_id)
+
+
+@rpc("reliable")
+func spawn_briefcase_at_carrier(carrier_peer_id: int) -> void:
+	# Only run on remote peers; server already spawned in _spawn_briefcase
+	if multiplayer.is_server():
+		return
+	_briefcase_carrier_peer_id = carrier_peer_id
+	_briefcase = BRIEFCASE_SCENE.instantiate()
+	_briefcase.name = "Briefcase"
+	var carrier_node: Node = players_container.get_node_or_null(str(carrier_peer_id))
+	if carrier_node:
+		carrier_node.add_child(_briefcase)
+	else:
+		players_container.add_child(_briefcase)
+
+
+func _process(_delta: float) -> void:
+	_update_camera_follow_local_player()
+	_update_ui()
+
+
+func _physics_process(_delta: float) -> void:
+	if _game_won or _game_failed:
+		return
+	if multiplayer.is_server():
+		_process_delayed_guard_effect_tasks()
+		_check_player_pedestrian_touch_effects()
+		_check_mission_time_limit()
+		_check_guard_sight()
+		_check_hunter_contact()
+		_check_finish_ambush_hunters()
+		_check_game_failed()
+		if _game_started and Time.get_ticks_msec() >= _next_random_swivel_time_msec:
+			_try_trigger_random_guard_swivel()
+			_schedule_next_random_swivel_time()
+		_sync_npcs_to_clients()
+
+
+func _update_camera_follow_local_player() -> void:
+	var local_id: int = multiplayer.get_unique_id()
+	var local_player: Node2D = players_container.get_node_or_null(str(local_id)) as Node2D
+	if local_player and is_instance_valid(local_player):
+		camera.global_position = local_player.global_position
+		if not camera.is_current():
+			camera.make_current()
+
+
+func _update_ui() -> void:
+	var mission: int = Lobby.selected_mission
+	mission_label.text = "Mission %d" % mission
+	if mission_timer_label:
+		if _game_failed:
+			mission_timer_label.text = "0:00"
+			_mission_timer_last_flash_total_sec = -1
+		elif _game_won:
+			_mission_timer_last_flash_total_sec = -1
+			pass
+		elif _mission_deadline_msec > 0:
+			var left_ms: int = maxi(0, _mission_deadline_msec - Time.get_ticks_msec())
+			var total_sec: int = left_ms / 1000
+			var m: int = total_sec / 60
+			var s: int = total_sec % 60
+			mission_timer_label.text = "%d:%02d" % [m, s]
+			if not _game_won and not _game_failed and total_sec >= 1 and total_sec <= 10:
+				if total_sec != _mission_timer_last_flash_total_sec:
+					_mission_timer_last_flash_total_sec = total_sec
+					flash_hit_screen()
+			else:
+				_mission_timer_last_flash_total_sec = -1
+		else:
+			mission_timer_label.text = "3:00"
+			_mission_timer_last_flash_total_sec = -1
+	if _game_won:
+		center_status.text = "Mission complete!"
+		center_status.show()
+	elif _game_failed:
+		center_status.text = "Mission failed!"
+		center_status.show()
+	else:
+		center_status.text = ""
+		center_status.hide()
+
+	var local_id: int = multiplayer.get_unique_id()
+	var local_player = players_container.get_node_or_null(str(local_id))
+	if local_player and local_player.get("strikes") != null:
+		var max_s: int = 3
+		if local_player.get("elimination_strike_threshold") != null:
+			max_s = local_player.elimination_strike_threshold
+		strikes_label.text = "Strikes: %d/%d" % [local_player.strikes, max_s]
+		if local_player.get("eliminated") and local_player.eliminated:
+			status_label.text = "Eliminated"
+			status_label.show()
+		else:
+			status_label.text = ""
+			status_label.hide()
+	else:
+		strikes_label.text = "Strikes: 0/3"
+		status_label.hide()
+	if _endurance_bar and _endurance_label and local_player:
+		var endurance_ratio: float = local_player.get("sprint_endurance_ratio")
+		var exhausted: bool = local_player.get("sprint_exhausted")
+		var sprint_held := Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
+		_endurance_bar.value = clampf(endurance_ratio * 100.0, 0.0, 100.0)
+		var show_endurance := sprint_held or exhausted or endurance_ratio < 0.999
+		_endurance_bar.visible = show_endurance
+		_endurance_label.visible = show_endurance
+	elif _endurance_bar and _endurance_label:
+		_endurance_bar.visible = false
+		_endurance_label.visible = false
+
+	if mission == 2:
+		if local_id == _briefcase_carrier_peer_id:
+			briefcase_label.text = "Carrying briefcase. Press F to transfer."
+		else:
+			briefcase_label.text = ""
+		briefcase_label.show()
+	else:
+		briefcase_label.hide()
+
+
+func _sync_npcs_to_clients() -> void:
+	var guard_positions := PackedVector2Array()
+	var guard_rotations: Array = []
+	var guard_cone_polygons: Array = []  # each element PackedVector2Array for client view cone sync
+	var guard_is_elite: Array = []
+	var ped_positions := PackedVector2Array()
+	var ped_rotations: Array = []
+	var ped_is_hunter: Array = []
+	for g in guards_container.get_children():
+		if is_instance_valid(g):
+			guard_positions.append(g.position)
+			guard_rotations.append(g.rotation)
+			if g.has_method("is_elite_orange_guard"):
+				guard_is_elite.append(g.is_elite_orange_guard())
+			else:
+				guard_is_elite.append(false)
+			var cone: Node = g.get_node_or_null("ViewCone")
+			if cone and cone is Polygon2D:
+				guard_cone_polygons.append((cone as Polygon2D).polygon.duplicate())
+			else:
+				guard_cone_polygons.append(PackedVector2Array())
+	for p in pedestrians_container.get_children():
+		if is_instance_valid(p):
+			ped_positions.append(p.position)
+			ped_rotations.append(p.rotation)
+			ped_is_hunter.append(p.get("is_hunter"))
+	sync_npc_transforms.rpc(
+		guard_positions,
+		guard_rotations,
+		guard_cone_polygons,
+		guard_is_elite,
+		ped_positions,
+		ped_rotations,
+		ped_is_hunter
+	)
+
+
+@rpc("reliable")
+func sync_npc_transforms(
+	guard_positions: PackedVector2Array,
+	guard_rotations: Array,
+	guard_cone_polygons: Array,
+	guard_is_elite: Array,
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array
+) -> void:
+	if multiplayer.is_server():
+		return
+	var guards := guards_container.get_children()
+	for i in guards.size():
+		if i < guard_positions.size() and is_instance_valid(guards[i]):
+			guards[i].position = guard_positions[i]
+			guards[i].rotation = guard_rotations[i]
+			if i < guard_is_elite.size() and guards[i].has_method("set_elite_orange"):
+				guards[i].set_elite_orange(bool(guard_is_elite[i]))
+			if i < guard_cone_polygons.size():
+				var cone: Node = guards[i].get_node_or_null("ViewCone")
+				if cone and cone is Polygon2D:
+					var pts = guard_cone_polygons[i]
+					if pts is PackedVector2Array:
+						(cone as Polygon2D).polygon = pts
+					elif pts is Array:
+						(cone as Polygon2D).polygon = PackedVector2Array(pts)
+	var peds := pedestrians_container.get_children()
+	for i in peds.size():
+		if i < ped_positions.size() and is_instance_valid(peds[i]):
+			peds[i].position = ped_positions[i]
+			peds[i].rotation = ped_rotations[i]
+			if i < ped_is_hunter.size() and peds[i].get("is_hunter") != ped_is_hunter[i]:
+				peds[i].set("is_hunter", ped_is_hunter[i])
+				peds[i].queue_redraw()
+
+
+func _check_guard_sight() -> void:
+	var space := get_world_2d().direct_space_state
+	var guards := guards_container.get_children()
+	for guard in guards:
+		if not is_instance_valid(guard):
+			continue
+		var guard_pos: Vector2 = guard.global_position
+		for child in players_container.get_children():
+			var player: CharacterBody2D = child as CharacterBody2D
+			if not player:
+				continue
+			var peer_id := int(player.name)
+			if _player_eliminated.get(peer_id, true):
+				continue
+			var to_player: Vector2 = player.global_position - guard_pos
+			var dist := to_player.length()
+			var sight_limit: float = GUARD_SIGHT_RANGE
+			if guard.has_method("get_sight_range"):
+				sight_limit = guard.get_sight_range()
+			if dist > sight_limit:
+				continue
+			# Only count as seen if player is inside the guard's cone of vision
+			if guard.has_method("get_facing_angle") and guard.has_method("get_cone_half_angle"):
+				var facing: float = guard.get_facing_angle()
+				var half_cone: float = guard.get_cone_half_angle()
+				var angle_to_player: float = atan2(to_player.y, to_player.x)
+				var diff: float = angle_to_player - facing
+				while diff > PI:
+					diff -= TAU
+				while diff < -PI:
+					diff += TAU
+				if abs(diff) > half_cone:
+					continue
+			if dist < 1.0:
+				_seen_by_guard(peer_id)
+				continue
+			var query := PhysicsRayQueryParameters2D.create(guard_pos, player.global_position)
+			query.exclude = [guard.get_rid()]
+			var result: Dictionary = space.intersect_ray(query)
+			if result.is_empty():
+				continue
+			var collider: Object = result.get("collider", null)
+			if collider == player:
+				_seen_by_guard(peer_id)
+
+
+func _strike_elimination_threshold(peer_id: int) -> int:
+	return 3 + _player_extra_strike_capacity.get(peer_id, 0)
+
+
+func apply_extra_hits_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	_player_extra_strike_capacity[peer_id] = _player_extra_strike_capacity.get(peer_id, 0) + 5
+	var th := _strike_elimination_threshold(peer_id)
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node and player_node.has_method("set_elimination_strike_threshold"):
+		player_node.set_elimination_strike_threshold.rpc(th)
+
+
+@rpc("any_peer", "reliable")
+func request_extra_hits() -> void:
+	if not multiplayer.is_server():
+		return
+	apply_extra_hits_for_peer(multiplayer.get_remote_sender_id())
+
+
+func _seen_by_guard(peer_id: int) -> void:
+	if _player_eliminated.get(peer_id, true):
+		return
+	var now := Time.get_ticks_msec()
+	if now < _player_immune_until.get(peer_id, 0):
+		return
+	_player_strikes[peer_id] = _player_strikes.get(peer_id, 0) + 1
+	_player_immune_until[peer_id] = now + IMMUNITY_MSEC
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if not player_node:
+		return
+	var elim_th := _strike_elimination_threshold(peer_id)
+	player_node.apply_guard_strike_feedback.rpc(_player_strikes[peer_id], _player_immune_until[peer_id], _player_strikes[peer_id] < elim_th)
+	if _player_strikes[peer_id] >= elim_th:
+		_player_eliminated[peer_id] = true
+		player_node.eliminate.rpc()
+
+
+func _check_mission_time_limit() -> void:
+	if not _game_started or _game_won or _game_failed:
+		return
+	if _mission_deadline_msec <= 0:
+		return
+	if Time.get_ticks_msec() < _mission_deadline_msec:
+		return
+	for peer_id in Lobby.players:
+		if _player_eliminated.get(peer_id, true):
+			continue
+		var player_node: Node = players_container.get_node_or_null(str(peer_id))
+		if player_node:
+			_player_eliminated[peer_id] = true
+			player_node.eliminate.rpc()
+	_mission_deadline_msec = 0
+	_game_failed = true
+	game_failed.rpc()
+
+
+func _check_game_failed() -> void:
+	if _game_won or _game_failed:
+		return
+	# Only check after game has started and player state is initialized
+	if not _game_started:
+		return
+	var remaining: int = 0
+	for peer_id in Lobby.players:
+		if not _player_eliminated.get(peer_id, false):
+			remaining += 1
+	# Mission 1 & 2: fail only when no players left (win condition can no longer be met)
+	# Mission 3: fail when fewer than 2 players left (can't get two in finish)
+	var mission: int = Lobby.selected_mission
+	var fail_threshold: int = 2 if mission == 3 else 1
+	if remaining < fail_threshold:
+		_game_failed = true
+		game_failed.rpc()
+
+
+func _emit_game_won() -> void:
+	game_won.rpc()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func game_won() -> void:
+	_game_won = true
+	_mission_deadline_msec = 0
+	if _victory_sound and _victory_sound.stream:
+		_victory_sound.play()
+	_end_game()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func game_failed() -> void:
+	_game_failed = true
+	_mission_deadline_msec = 0
+	_end_game()
+
+
+func _end_game() -> void:
+	MusicManager.play_ambient()
+	# Freeze NPCs
+	guards_container.set_process(false)
+	guards_container.set_physics_process(false)
+	pedestrians_container.set_process(false)
+	pedestrians_container.set_physics_process(false)
+	# Return to lobby after a short delay so players see the result
+	get_tree().create_timer(3.0).timeout.connect(_return_to_lobby)
+
+
+func _return_to_lobby() -> void:
+	get_tree().change_scene_to_file("res://main.tscn")
+
+
+@rpc("any_peer", "reliable")
+func request_transfer_briefcase() -> void:
+	if not multiplayer.is_server():
+		return
+	var from_peer: int = multiplayer.get_remote_sender_id()
+	if from_peer != _briefcase_carrier_peer_id:
+		return
+	if _player_eliminated.get(from_peer, true):
+		return
+	var carrier_node: Node = players_container.get_node_or_null(str(from_peer))
+	if not carrier_node or not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var carrier_pos: Vector2 = (carrier_node as Node2D).global_position
+	var best_other: Node = null
+	var best_dist := TRANSFER_DISTANCE
+	for child in players_container.get_children():
+		if child == carrier_node:
+			continue
+		var pid: int = int(child.name)
+		if _player_eliminated.get(pid, true):
+			continue
+		var d: float = (child as Node2D).global_position.distance_to(carrier_pos)
+		if d < best_dist:
+			best_dist = d
+			best_other = child
+	if best_other:
+		_briefcase.get_parent().remove_child(_briefcase)
+		best_other.add_child(_briefcase)
+		_briefcase_carrier_peer_id = int(best_other.name)
+		set_briefcase_carrier.rpc(_briefcase_carrier_peer_id)
+
+
+@rpc("any_peer", "reliable", "call_local")
+func request_activate_hunters() -> void:
+	MusicManager.play_chase()
+	if not multiplayer.is_server():
+		return
+	var from_peer: int = multiplayer.get_remote_sender_id()
+	if _player_used_f.get(from_peer, false):
+		return
+	_player_used_f[from_peer] = true
+	# Two closest pedestrians to each player become hunters (no color change)
+	var to_convert: Dictionary = {}  # ped node -> true, so each ped converted at most once
+	for player_child in players_container.get_children():
+		var player_node: Node2D = player_child as Node2D
+		if not player_node or not is_instance_valid(player_node):
+			continue
+		var ref_pos: Vector2 = player_node.global_position
+		var candidates: Array = []
+		for child in pedestrians_container.get_children():
+			if child.get("is_hunter"):
+				continue
+			if to_convert.has(child):
+				continue
+			var ped_node: Node2D = child as Node2D
+			if not is_instance_valid(ped_node):
+				continue
+			candidates.append({ "node": child, "dist_sq": ref_pos.distance_squared_to(ped_node.global_position) })
+		candidates.sort_custom(func(a, b): return a.dist_sq < b.dist_sq)
+		var take: int = min(2, candidates.size())
+		for i in take:
+			to_convert[candidates[i].node] = true
+	# Also convert 4 pedestrians closest to the finish zone
+	if finish_zone and is_instance_valid(finish_zone):
+		var finish_pos: Vector2 = finish_zone.global_position
+		var finish_candidates: Array = []
+		for child in pedestrians_container.get_children():
+			if child.get("is_hunter"):
+				continue
+			if to_convert.has(child):
+				continue
+			var ped_node: Node2D = child as Node2D
+			if not is_instance_valid(ped_node):
+				continue
+			finish_candidates.append({ "node": child, "dist_sq": finish_pos.distance_squared_to(ped_node.global_position) })
+		finish_candidates.sort_custom(func(a, b): return a.dist_sq < b.dist_sq)
+		var finish_take: int = min(4, finish_candidates.size())
+		for i in finish_take:
+			to_convert[finish_candidates[i].node] = true
+	# Also convert 3 random pedestrians in the middle of the level
+	var level_center := Vector2((LEVEL_PATROL_X_MIN + LEVEL_PATROL_X_MAX) / 2.0, (LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) / 2.0)
+	var middle_radius_sq := 400.0 * 400.0  # pedestrians within this distance of center count as "in the middle"
+	var middle_candidates: Array = []
+	for child in pedestrians_container.get_children():
+		if child.get("is_hunter"):
+			continue
+		if to_convert.has(child):
+			continue
+		var ped_node: Node2D = child as Node2D
+		if not is_instance_valid(ped_node):
+			continue
+		if ped_node.global_position.distance_squared_to(level_center) <= middle_radius_sq:
+			middle_candidates.append(child)
+	middle_candidates.shuffle()
+	var middle_take: int = min(3, middle_candidates.size())
+	for i in middle_take:
+		to_convert[middle_candidates[i]] = true
+	for ped in to_convert:
+		ped.become_hunter()
+		var nearest: Node2D = _get_nearest_non_eliminated_player(ped.global_position)
+		if nearest:
+			ped.set_chase_target(nearest)
+
+
+func _obstacle_half_extents(obs: Node2D) -> Vector2:
+	if obs.has_method("get_obstacle_size_for_network"):
+		var sz: Vector2 = obs.get_obstacle_size_for_network()
+		if sz != Vector2.ZERO:
+			return sz * 0.5
+	var shape_node: CollisionShape2D = obs.get_node_or_null("Shape") as CollisionShape2D
+	if shape_node == null or shape_node.shape == null:
+		return Vector2.ZERO
+	var sh = shape_node.shape
+	if sh is RectangleShape2D:
+		return (sh as RectangleShape2D).size * 0.5
+	if sh is ConvexPolygonShape2D:
+		var poly: PackedVector2Array = (sh as ConvexPolygonShape2D).points
+		var xf: Transform2D = shape_node.global_transform
+		if obs is Node2D:
+			xf = (obs as Node2D).global_transform * shape_node.transform
+		var mn := Vector2(INF, INF)
+		var mx := Vector2(-INF, -INF)
+		for p in poly:
+			var wp: Vector2 = xf * p
+			mn.x = minf(mn.x, wp.x)
+			mn.y = minf(mn.y, wp.y)
+			mx.x = maxf(mx.x, wp.x)
+			mx.y = maxf(mx.y, wp.y)
+		return (mx - mn) * 0.5
+	return Vector2.ZERO
+
+
+func _resolve_point_outside_obstacles(base: Vector2, pad: float, rng: RandomNumberGenerator) -> Vector2:
+	if not _point_inside_any_obstacle_expand(base, pad):
+		return base
+	for _i in 28:
+		var q := base + Vector2(rng.randf_range(-200.0, 200.0), rng.randf_range(-200.0, 200.0))
+		q.x = clampf(q.x, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN)
+		q.y = clampf(q.y, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_HEIGHT - PLAYER_SPAWN_MARGIN)
+		if not _point_inside_any_obstacle_expand(q, pad):
+			return q
+	for ring in range(1, 22):
+		var step := 28.0 * float(ring)
+		for k in 16:
+			var a := TAU * float(k) / 16.0
+			var q := base + Vector2(cos(a), sin(a)) * step
+			q.x = clampf(q.x, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN)
+			q.y = clampf(q.y, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_HEIGHT - PLAYER_SPAWN_MARGIN)
+			if not _point_inside_any_obstacle_expand(q, pad):
+				return q
+	for _j in 24:
+		var q2 := Vector2(
+			rng.randf_range(PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN),
+			rng.randf_range(PLAYER_SPAWN_MARGIN, LEVEL_PLAY_HEIGHT - PLAYER_SPAWN_MARGIN)
+		)
+		if not _point_inside_any_obstacle_expand(q2, pad):
+			return q2
+	return Vector2(
+		clampf(base.x, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN),
+		clampf(base.y, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_HEIGHT - PLAYER_SPAWN_MARGIN)
+	)
+
+
+func _point_inside_any_obstacle_expand(p: Vector2, pad: float) -> bool:
+	var obs_root: Node2D = level.get_node_or_null("Obstacles") as Node2D
+	if obs_root == null:
+		return false
+	for obs in obs_root.get_children():
+		if not is_instance_valid(obs):
+			continue
+		var h: Vector2 = _obstacle_half_extents(obs as Node2D)
+		if h.x < 0.5:
+			continue
+		var c: Vector2 = (obs as Node2D).global_position
+		if absf(p.x - c.x) <= h.x + pad and absf(p.y - c.y) <= h.y + pad:
+			return true
+	return false
+
+
+func _finish_ambush_spawn_positions(finish_c: Vector2) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	var obs_root: Node2D = level.get_node_or_null("Obstacles") as Node2D
+	if obs_root == null:
+		return out
+	var range_sq := FINISH_AMBUSH_OBSTACLE_RANGE * FINISH_AMBUSH_OBSTACLE_RANGE
+	var gap := FINISH_AMBUSH_EDGE_GAP
+	var candidates: Array = []
+	for obs in obs_root.get_children():
+		if not is_instance_valid(obs):
+			continue
+		var on := obs as Node2D
+		var half := _obstacle_half_extents(on)
+		if half.x < 1.0 or half.y < 1.0:
+			continue
+		var c := on.global_position
+		if c.distance_squared_to(finish_c) > range_sq:
+			continue
+		var offs: Array[Vector2] = [
+			Vector2(0.0, -half.y - gap),
+			Vector2(0.0, half.y + gap),
+			Vector2(-half.x - gap, 0.0),
+			Vector2(half.x + gap, 0.0)
+		]
+		for off in offs:
+			var p: Vector2 = c + off
+			if p.x < 35.0 or p.x > LEVEL_PLAY_WIDTH - 35.0 or p.y < 35.0 or p.y > LEVEL_PLAY_HEIGHT - 35.0:
+				continue
+			if _point_inside_any_obstacle_expand(p, 10.0):
+				continue
+			candidates.append({
+				"pos": p,
+				"dist_sq": p.distance_squared_to(finish_c),
+				"obs": obs
+			})
+	candidates.sort_custom(func(a, b): return a.dist_sq < b.dist_sq)
+	var used_obs: Dictionary = {}
+	for item in candidates:
+		var o: Node = item.obs
+		if used_obs.has(o):
+			continue
+		used_obs[o] = true
+		out.append(item.pos)
+		if out.size() >= 3:
+			break
+	if out.size() < 3:
+		for item in candidates:
+			var pos: Vector2 = item.pos
+			var dup := false
+			for existing in out:
+				if existing.distance_squared_to(pos) < 4.0:
+					dup = true
+					break
+			if dup:
+				continue
+			out.append(pos)
+			if out.size() >= 3:
+				break
+	return out
+
+
+func _any_player_near_finish(finish_c: Vector2) -> bool:
+	for child in players_container.get_children():
+		var pid := int(child.name)
+		if _player_eliminated.get(pid, true):
+			continue
+		if (child as Node2D).global_position.distance_to(finish_c) <= FINISH_APPROACH_DISTANCE:
+			return true
+	return false
+
+
+func _any_hunter_pedestrian_present() -> bool:
+	for child in pedestrians_container.get_children():
+		if not is_instance_valid(child):
+			continue
+		if child.get("is_hunter"):
+			return true
+	return false
+
+
+func _check_finish_ambush_hunters() -> void:
+	if _finish_ambush_hunters_done or not _game_started or _game_won or _game_failed:
+		return
+	if finish_zone == null or not is_instance_valid(finish_zone):
+		return
+	var finish_c := finish_zone.global_position
+	if not _any_player_near_finish(finish_c):
+		return
+	if not _any_hunter_pedestrian_present():
+		return
+	var slots := _finish_ambush_spawn_positions(finish_c)
+	if slots.size() < 3:
+		return
+	var movers: Array = []
+	for child in pedestrians_container.get_children():
+		if not is_instance_valid(child):
+			continue
+		if child.get("is_hunter"):
+			continue
+		movers.append(child)
+	if movers.size() < 3:
+		return
+	movers.sort_custom(func(a, b):
+		return (a as Node2D).global_position.distance_squared_to(finish_c) > (b as Node2D).global_position.distance_squared_to(finish_c)
+	)
+	for i in 3:
+		var ped: Node2D = movers[i] as Node2D
+		ped.global_position = slots[i]
+		ped.become_hunter()
+		var nearest: Node2D = _get_nearest_non_eliminated_player(ped.global_position)
+		if nearest:
+			ped.set_chase_target(nearest)
+	_finish_ambush_hunters_done = true
+
+
+func _get_nearest_non_eliminated_player(from_pos: Vector2) -> Node2D:
+	var best: Node2D = null
+	var best_dist := 1e10
+	for child in players_container.get_children():
+		var pid: int = int(child.name)
+		if _player_eliminated.get(pid, true):
+			continue
+		var d: float = (child as Node2D).global_position.distance_squared_to(from_pos)
+		if d < best_dist:
+			best_dist = d
+			best = child as Node2D
+	return best
+
+
+func _world_hit_aabb(body: Node2D, local_half: Vector2) -> Rect2:
+	var xf := body.global_transform
+	var hx := local_half.x
+	var hy := local_half.y
+	var corners := [
+		Vector2(-hx, -hy), Vector2(hx, -hy), Vector2(hx, hy), Vector2(-hx, hy)
+	]
+	var mn := Vector2(INF, INF)
+	var mx := Vector2(-INF, -INF)
+	for lc in corners:
+		var g: Vector2 = xf * lc
+		mn.x = minf(mn.x, g.x)
+		mn.y = minf(mn.y, g.y)
+		mx.x = maxf(mx.x, g.x)
+		mx.y = maxf(mx.y, g.y)
+	return Rect2(mn, mx - mn)
+
+
+func _check_hunter_contact() -> void:
+	for child in pedestrians_container.get_children():
+		if not child.get("is_hunter"):
+			continue
+		var ped_node: Node2D = child as Node2D
+		var ped_pos: Vector2 = ped_node.global_position
+		var hunter_aabb := _world_hit_aabb(ped_node, HUNTER_HIT_HALF)
+		var target = child.get("_chase_target")
+		if not target or not is_instance_valid(target) or (target.get("eliminated") and target.eliminated):
+			var next_target: Node2D = _get_nearest_non_eliminated_player(ped_pos)
+			child.set_chase_target(next_target)
+		for p in players_container.get_children():
+			var player: Node2D = p as Node2D
+			var pid: int = int(player.name)
+			if _player_eliminated.get(pid, true):
+				continue
+			var player_aabb := _world_hit_aabb(player, PLAYER_HUNTER_HIT_HALF)
+			if hunter_aabb.intersects(player_aabb, true):
+				_player_eliminated[pid] = true
+				player.eliminate.rpc()
+				var next: Node2D = _get_nearest_non_eliminated_player(ped_pos)
+				child.set_chase_target(next)
+				break
+
+
+func _check_player_pedestrian_touch_effects() -> void:
+	for child in players_container.get_children():
+		var player: Node2D = child as Node2D
+		if player == null or not is_instance_valid(player):
+			continue
+		var pid: int = int(player.name)
+		if _player_eliminated.get(pid, true):
+			_player_touching_pedestrian_prev[pid] = false
+			continue
+		var player_aabb := _world_hit_aabb(player, PLAYER_HUNTER_HIT_HALF)
+		var touching_now := false
+		for ped_child in pedestrians_container.get_children():
+			var ped: Node2D = ped_child as Node2D
+			if ped == null or not is_instance_valid(ped):
+				continue
+			var ped_half := HUNTER_HIT_HALF if ped_child.get("is_hunter") else PEDESTRIAN_TOUCH_HALF
+			var ped_aabb := _world_hit_aabb(ped, ped_half)
+			if player_aabb.intersects(ped_aabb, true):
+				touching_now = true
+				break
+		var touching_prev: bool = _player_touching_pedestrian_prev.get(pid, false)
+		if touching_now and not touching_prev:
+			schedule_player_guard_effect_delayed("obstacle_touch", pid)
+		_player_touching_pedestrian_prev[pid] = touching_now
+
+
+@rpc("any_peer", "call_local", "reliable")
+func set_briefcase_carrier(peer_id: int) -> void:
+	_briefcase_carrier_peer_id = peer_id
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var new_carrier: Node = players_container.get_node_or_null(str(peer_id))
+	if new_carrier and _briefcase.get_parent() != new_carrier:
+		var old_parent: Node = _briefcase.get_parent()
+		if old_parent:
+			old_parent.remove_child(_briefcase)
+		new_carrier.add_child(_briefcase)
+
+
+func _spawn_player(peer_id: int, spawn_index: int) -> void:
+	if players_container.has_node(str(peer_id)):
+		return
+	var player := PLAYER_SCENE.instantiate()
+	player.name = str(peer_id)
+	var first_spawn := _clamp_player_spawn_position(START_ZONE_CENTER + SPAWN_OFFSETS[0])
+	var slot_index := spawn_index
+	if slot_index >= MULTIPLAYER_SPAWN_OFFSETS.size():
+		slot_index = MULTIPLAYER_SPAWN_OFFSETS.size() - 1
+	var slot: Vector2 = MULTIPLAYER_SPAWN_OFFSETS[slot_index]
+	var preferred_spawn: Vector2 = _clamp_player_spawn_position(first_spawn + slot * PLAYER_SPAWN_SEPARATION)
+	var spawn_pos: Vector2 = _resolve_spawn_position(preferred_spawn, first_spawn)
+	player.position = _clamp_player_spawn_position(spawn_pos)
+	_used_spawn_positions.append(player.position)
+	players_container.add_child(player, true)
+	var player_info: Dictionary = Lobby.players.get(peer_id, {})
+	var color_name := str(player_info.get("color", "Cyan"))
+	if player.has_method("set_player_color_by_name"):
+		player.set_player_color_by_name.rpc(color_name)
+	# Ensure every peer (including the owning authority client) gets the exact spawn transform.
+	if player.has_method("set_spawn_position"):
+		player.set_spawn_position.rpc(player.position)
+
+
+func _clamp_player_spawn_position(pos: Vector2) -> Vector2:
+	return Vector2(
+		clampf(pos.x, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN),
+		clampf(pos.y, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_HEIGHT - PLAYER_SPAWN_MARGIN)
+	)
+
+
+func _resolve_spawn_position(preferred: Vector2, center: Vector2) -> Vector2:
+	var first := _clamp_player_spawn_position(preferred)
+	if _is_spawn_position_valid(first):
+		return first
+	# Search concentric rings near the first player's spawn to keep players grouped.
+	for ring in range(1, 10):
+		var r := PLAYER_SPAWN_SEPARATION * float(ring)
+		for k in range(16):
+			var a := TAU * float(k) / 16.0
+			var p := _clamp_player_spawn_position(center + Vector2(cos(a), sin(a)) * r)
+			if _is_spawn_position_valid(p):
+				return p
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var pad := maxf(PLAYER_SPAWN_HALF_EXTENT.x, PLAYER_SPAWN_HALF_EXTENT.y) + 8.0
+	for _i in 48:
+		var cand := _resolve_point_outside_obstacles(_clamp_player_spawn_position(center), pad, rng)
+		if _is_spawn_position_valid(cand):
+			return cand
+	return _resolve_point_outside_obstacles(_clamp_player_spawn_position(center), pad, rng)
+
+
+func _is_spawn_position_valid(pos: Vector2) -> bool:
+	# Keep spacing between player colliders so physics won't eject overlapping spawns.
+	for used in _used_spawn_positions:
+		if used.distance_to(pos) < PLAYER_SPAWN_SEPARATION:
+			return false
+	var spawn_pad := maxf(PLAYER_SPAWN_HALF_EXTENT.x, PLAYER_SPAWN_HALF_EXTENT.y) + 8.0
+	if _point_inside_any_obstacle_expand(pos, spawn_pad):
+		return false
+	return true

@@ -1,0 +1,129 @@
+[gd_scene load_steps=7 format=3 uid="uid://dgame1scene"]
+
+[ext_resource type="Script" uid="uid://cybwq3oq324lw" path="res://game.gd" id="1_game"]
+[ext_resource type="PackedScene" uid="uid://level1scene" path="res://level.tscn" id="2_level"]
+[ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
+[ext_resource type="PackedScene" uid="uid://pedestrian1scene" path="res://pedestrian.tscn" id="4_pedestrian"]
+[ext_resource type="Shader" path="res://fog_of_war.gdshader" id="5_fog_shader"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_fog"]
+shader = ExtResource("5_fog_shader")
+
+[node name="Game" type="Node2D" unique_id=376419763]
+script = ExtResource("1_game")
+
+[node name="Level" parent="." instance=ExtResource("2_level")]
+
+[node name="Guards" type="Node2D" parent="."]
+
+[node name="Pedestrians" type="Node2D" parent="."]
+
+[node name="Camera2D" type="Camera2D" parent="." unique_id=123934662]
+position = Vector2(640, 360)
+
+[node name="Players" type="Node2D" parent="." unique_id=1333909700]
+
+[node name="FogLayer" type="CanvasLayer" parent="."]
+
+[node name="FogOverlay" type="ColorRect" parent="FogLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.92)
+material = SubResource("ShaderMaterial_fog")
+
+[node name="GameUI" type="CanvasLayer" parent="."]
+
+[node name="TopLeft" type="VBoxContainer" parent="GameUI"]
+offset_left = 20.0
+offset_top = 20.0
+offset_right = 320.0
+offset_bottom = 140.0
+
+[node name="MissionLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = "Mission 1"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="StrikesLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = "Strikes: 0/3"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="BriefcaseLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = ""
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="StatusLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = ""
+theme_override_colors/font_color = Color(1, 0.3, 0.3, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="TopRight" type="VBoxContainer" parent="GameUI"]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 0.0
+anchor_right = 1.0
+anchor_bottom = 0.0
+offset_left = -200.0
+offset_top = 20.0
+offset_right = -20.0
+offset_bottom = 56.0
+grow_horizontal = 0
+
+[node name="MissionTimerLabel" type="Label" parent="GameUI/TopRight"]
+layout_mode = 2
+text = "3:00"
+horizontal_alignment = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="CenterStatus" type="Label" parent="GameUI"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -200.0
+offset_top = -30.0
+offset_right = 200.0
+offset_bottom = 30.0
+grow_horizontal = 2
+grow_vertical = 2
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+theme_override_colors/font_color = Color(1, 1, 0.3, 1)
+theme_override_colors/font_size = 32
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="HitFlashLayer" type="CanvasLayer" parent="."]
+layer = 100
+
+[node name="FlashRect" type="ColorRect" parent="HitFlashLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
+modulate = Color(1, 1, 1, 0)
+
+[node name="VictorySound" type="AudioStreamPlayer" parent="."]
+
+[node name="MultiplayerSpawner" type="MultiplayerSpawner" parent="." unique_id=804091903]
+spawn_path = NodePath("../Players")
+
+[node name="GuardSpawner" type="MultiplayerSpawner" parent="."]
+spawn_path = NodePath("../Guards")
+
+[node name="PedestrianSpawner" type="MultiplayerSpawner" parent="."]
+spawn_path = NodePath("../Pedestrians")

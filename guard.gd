@@ -1,0 +1,356 @@
+extends CharacterBody2D
+
+## Normal states: Path, Idling, Patrolling (40/30/30). Swivel: full 360° turn in ~0.85 s — only entered when the game server picks this guard (never from the 3–10 s state timer).
+
+enum State { PATH, IDLING, PATROLLING, SWIVEL }
+
+const PATROL_SPEED := 72.0  # -10%
+const GUARD_SIZE := 12.0
+const GUARD_COLOR := Color(0.7, 0.2, 0.2)
+const GUARD_COLOR_ORANGE := Color(0.95, 0.45, 0.12)
+const SIGHT_RANGE := 280.0
+const ELITE_ORANGE_SIGHT_MULT := 1.65
+const CONE_COLOR_STANDARD := Color(0.9, 0.22, 0.22, 0.18)
+const CONE_COLOR_ORANGE_ELITE := Color(0.95, 0.5, 0.15, 0.2)
+const CONE_ANGLE_RAD := TAU / 4.0  # 90 degrees
+const ELITE_CONE_HALF_ANGLE_MULT := 0.75
+const CONE_SEGMENTS := 12
+# Chance when reaching a waypoint: continue forward, turn around, or go to random waypoint
+const CHANCE_CONTINUE := 0.45
+const CHANCE_TURN_AROUND := 0.35
+const CHANCE_RANDOM := 0.20
+# Patrolling: rotation speed (rad/s) and min/max seconds until cw/ccw direction flips
+const PATROL_ROTATION_SPEED := 0.9
+const PATROL_FLIP_INTERVAL_MIN := 1.5
+const PATROL_FLIP_INTERVAL_MAX := 5.0
+# Idling: slow rotation in place (rad/s)
+const IDLE_ROTATION_SPEED := 0.6
+# Idling: min/max seconds until rotation direction (cw/ccw) changes at random
+const IDLE_FLIP_INTERVAL_MIN := 1.5
+const IDLE_FLIP_INTERVAL_MAX := 5.0
+# State duration: stay in a state 3-10 seconds then switch to one of the other two
+const STATE_CHANGE_INTERVAL_MIN := 3.0
+const STATE_CHANGE_INTERVAL_MAX := 10.0
+# Path state: move straight at this speed
+const PATH_SPEED := 63.0  # -10%
+# Swivel: one quick full rotation (~0.85 s); only entered via begin_swivel() from server
+const SWIVEL_DURATION_SEC := 0.85
+const SWIVEL_RAD_PER_SEC := TAU / SWIVEL_DURATION_SEC
+const OBSTACLE_COLLISION_LAYER_VALUE := 1 << 0
+const VISION_BLOCKER_COLLISION_LAYER_VALUE := 1 << 6
+
+# Waypoints set by game or level (world position). If empty, guard does not move.
+var waypoints: Array[Vector2] = []
+var _waypoint_index := 0
+var _direction := 1  # 1 = forward through list, -1 = backward
+var _last_facing_rad := 0.0
+var _nav_wait_frames := 8  # wait for pathfinder to sync before following path
+var _state: State = State.PATROLLING
+var _next_state_change_time := 0.0  # Time.get_ticks_msec() when we switch to another state
+var _idle_rotation_dir := 1  # 1 = counter-clockwise, -1 = clockwise
+var _next_idle_flip_time := 0.0  # Time.get_ticks_msec() when we next flip idle rotation direction
+var _patrol_rotation_dir := 1  # 1 = counter-clockwise, -1 = clockwise (for patrolling)
+var _next_patrol_rotation_flip_time := 0  # Time.get_ticks_msec() when we next flip patrol rotation direction
+var _rng: RandomNumberGenerator
+var _elite_orange: bool = false
+var _swivel_radians_remaining: float = 0.0
+
+@onready var nav_agent: NavigationAgent2D = $NavigationAgent2D
+@onready var view_cone: Polygon2D = $ViewCone
+
+
+func get_sight_range() -> float:
+	return SIGHT_RANGE * ELITE_ORANGE_SIGHT_MULT if _elite_orange else SIGHT_RANGE
+
+
+func set_elite_orange(enabled: bool) -> void:
+	_elite_orange = enabled
+	if is_node_ready():
+		view_cone.color = CONE_COLOR_ORANGE_ELITE if _elite_orange else CONE_COLOR_STANDARD
+		queue_redraw()
+
+
+func is_elite_orange_guard() -> bool:
+	return _elite_orange
+
+
+func _draw() -> void:
+	# Side-view angry person facing right; node rotation handles actual facing for sync
+	var color := GUARD_COLOR_ORANGE if _elite_orange else GUARD_COLOR
+	# Head
+	draw_circle(Vector2(0.0, -8.0), 5.0, color)
+	# Angry face: furrowed eyebrows (V) and downturned mouth
+	var brow_color := Color(0.5, 0.25, 0.08) if _elite_orange else Color(0.4, 0.1, 0.1)
+	draw_line(Vector2(-2.5, -11.0), Vector2(0.0, -9.5), brow_color)
+	draw_line(Vector2(0.0, -9.5), Vector2(2.5, -11.0), brow_color)
+	draw_line(Vector2(-1.8, -5.5), Vector2(1.8, -4.8), brow_color)
+	# Torso (shoulders to hips)
+	var torso := PackedVector2Array([
+		Vector2(-4.0, -3.0),
+		Vector2(4.0, -3.0),
+		Vector2(5.0, 6.0),
+		Vector2(-5.0, 6.0)
+	])
+	draw_colored_polygon(torso, color)
+	draw_rect(Rect2(-7.0, -2.0, 3.5, 10.0), color)
+	draw_rect(Rect2(3.5, -2.0, 3.5, 10.0), color)
+	# Legs
+	draw_rect(Rect2(-4.0, 6.0, 2.5, 8.0), color)
+	draw_rect(Rect2(1.5, 6.0, 2.5, 8.0), color)
+
+
+func _ready() -> void:
+	# Guard body always collides with world obstacles.
+	collision_layer = 1 << 3
+	collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
+	# Never treat moving bodies as kinematic platforms in top-down movement.
+	platform_floor_layers = 0
+	platform_wall_layers = 0
+	_rng = RandomNumberGenerator.new()
+	_rng.seed = hash(name) + Time.get_ticks_msec()
+	view_cone.z_index = 11
+	view_cone.color = CONE_COLOR_ORANGE_ELITE if _elite_orange else CONE_COLOR_STANDARD
+	nav_agent.path_desired_distance = 8.0
+	nav_agent.target_desired_distance = 8.0
+	nav_agent.path_max_distance = 120.0  # stay on path when routing around obstacles
+	if not waypoints.is_empty():
+		call_deferred("_set_initial_target")
+	# Initial state: 40% Path, 30% Idling, 30% Patrolling
+	var roll: float = _rng.randf()
+	if roll < 0.4:
+		_state = State.PATH
+	elif roll < 0.7:
+		_state = State.IDLING
+		_idle_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_idle_flip_time = Time.get_ticks_msec() + int(_rng.randf_range(IDLE_FLIP_INTERVAL_MIN * 1000.0, IDLE_FLIP_INTERVAL_MAX * 1000.0))
+	else:
+		_state = State.PATROLLING
+		_patrol_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_patrol_rotation_flip_time = Time.get_ticks_msec() + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
+	_next_state_change_time = Time.get_ticks_msec() + _rng.randf_range(STATE_CHANGE_INTERVAL_MIN * 1000.0, STATE_CHANGE_INTERVAL_MAX * 1000.0)
+	_update_view_cone()
+
+
+func _set_initial_target() -> void:
+	if not waypoints.is_empty():
+		nav_agent.target_position = waypoints[_waypoint_index]
+
+
+func _physics_process(delta: float) -> void:
+	# Only server runs movement; clients receive position/rotation via game sync RPC
+	if not multiplayer.is_server():
+		return
+	if waypoints.is_empty():
+		return
+	if _state == State.SWIVEL:
+		_process_swivel(delta)
+		return
+	# After 3-10 s, switch to one of the other two states (weighted 40% Path, 30% Idling, 30% Patrolling)
+	var now_msec: int = Time.get_ticks_msec()
+	if now_msec >= _next_state_change_time:
+		_pick_next_state(now_msec)
+		_next_state_change_time = now_msec + int(_rng.randf_range(STATE_CHANGE_INTERVAL_MIN * 1000.0, STATE_CHANGE_INTERVAL_MAX * 1000.0))
+
+	if _state == State.IDLING:
+		_process_idling(delta)
+		return
+	if _state == State.PATH:
+		_process_path(delta)
+		return
+	_process_patrolling(delta)
+	_update_view_cone()
+	queue_redraw()
+	rotation = _last_facing_rad
+
+
+func _pick_next_state(now_msec: int) -> void:
+	# Switch to one of the other two states; weights favor 40% Path, 30% Idling, 30% Patrolling
+	if _state == State.PATH:
+		_state = State.IDLING if _rng.randf() > 0.5 else State.PATROLLING
+	elif _state == State.IDLING:
+		_state = State.PATH if _rng.randf() < 4.0 / 7.0 else State.PATROLLING
+	else:  # PATROLLING
+		_state = State.PATH if _rng.randf() < 4.0 / 7.0 else State.IDLING
+	if _state == State.IDLING:
+		_idle_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_idle_flip_time = now_msec + int(_rng.randf_range(IDLE_FLIP_INTERVAL_MIN * 1000.0, IDLE_FLIP_INTERVAL_MAX * 1000.0))
+	elif _state == State.PATROLLING:
+		_patrol_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_patrol_rotation_flip_time = now_msec + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
+
+
+func _process_path(delta: float) -> void:
+	# Move forward in a straight line (current facing direction)
+	velocity = Vector2(cos(_last_facing_rad), sin(_last_facing_rad)) * PATH_SPEED
+	move_and_slide()
+	_update_view_cone()
+	queue_redraw()
+	rotation = _last_facing_rad
+
+
+func _process_idling(delta: float) -> void:
+	velocity = Vector2.ZERO
+	var now_msec: int = Time.get_ticks_msec()
+	if now_msec >= _next_idle_flip_time:
+		_idle_rotation_dir = -_idle_rotation_dir
+		_next_idle_flip_time = now_msec + int(_rng.randf_range(IDLE_FLIP_INTERVAL_MIN * 1000.0, IDLE_FLIP_INTERVAL_MAX * 1000.0))
+	_last_facing_rad += _idle_rotation_dir * IDLE_ROTATION_SPEED * delta
+	move_and_slide()
+	_update_view_cone()
+	queue_redraw()
+	rotation = _last_facing_rad
+
+
+func _process_patrolling(delta: float) -> void:
+	# Wait for pathfinder to sync before following path
+	if _nav_wait_frames > 0:
+		_nav_wait_frames -= 1
+		velocity = Vector2.ZERO
+		move_and_slide()
+		return
+	# Flip patrol rotation direction on timer
+	var now_msec: int = Time.get_ticks_msec()
+	if now_msec >= _next_patrol_rotation_flip_time:
+		_patrol_rotation_dir = -_patrol_rotation_dir
+		_next_patrol_rotation_flip_time = now_msec + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
+	# Face rotates over time by patrol direction (cw/ccw)
+	_last_facing_rad += _patrol_rotation_dir * PATROL_ROTATION_SPEED * delta
+	if nav_agent.is_navigation_finished():
+		_pick_next_destination()
+	var next_pos: Vector2 = nav_agent.get_next_path_position()
+	var to_next: Vector2 = next_pos - global_position
+	if to_next.length() > 2.0:
+		velocity = to_next.normalized() * PATROL_SPEED
+	else:
+		var target_pos: Vector2 = waypoints[_waypoint_index]
+		var to_target: Vector2 = target_pos - global_position
+		if to_target.length() > 2.0:
+			velocity = to_target.normalized() * PATROL_SPEED
+		else:
+			velocity = Vector2.ZERO
+	move_and_slide()
+
+
+func _pick_next_destination() -> void:
+	if waypoints.size() <= 1:
+		return
+	var roll: float = _rng.randf()
+	if roll < CHANCE_CONTINUE:
+		# Continue in current direction (straight or turn corner)
+		_waypoint_index += _direction
+		if _waypoint_index < 0:
+			_waypoint_index = 1
+			_direction = 1
+		elif _waypoint_index >= waypoints.size():
+			_waypoint_index = waypoints.size() - 2
+			_direction = -1
+		nav_agent.target_position = waypoints[_waypoint_index]
+	elif roll < CHANCE_CONTINUE + CHANCE_TURN_AROUND:
+		# Turn around and go back
+		_direction = -_direction
+		_waypoint_index += _direction
+		if _waypoint_index < 0:
+			_waypoint_index = 1
+			_direction = 1
+		elif _waypoint_index >= waypoints.size():
+			_waypoint_index = waypoints.size() - 2
+			_direction = -1
+		nav_agent.target_position = waypoints[_waypoint_index]
+	else:
+		# Go to a random waypoint (unpredictable)
+		_waypoint_index = _rng.randi() % waypoints.size()
+		nav_agent.target_position = waypoints[_waypoint_index]
+
+
+func _update_view_cone() -> void:
+	# Cone in local space facing right; node rotation handles actual facing.
+	# Raycast each segment so obstacles block line of sight and occlude the cone.
+	var half := get_cone_half_angle()
+	var cone_angle := half * 2.0
+	var space: PhysicsDirectSpaceState2D = get_world_2d().direct_space_state
+	var pts: PackedVector2Array = [Vector2.ZERO]
+	for i in range(CONE_SEGMENTS + 1):
+		var a: float = -half + (cone_angle * float(i) / float(CONE_SEGMENTS))
+		var world_angle: float = _last_facing_rad + a
+		var dir: Vector2 = Vector2(cos(world_angle), sin(world_angle))
+		var from_pos: Vector2 = global_position
+		var sight_limit: float = get_sight_range()
+		var to_pos: Vector2 = from_pos + dir * sight_limit
+		var query := PhysicsRayQueryParameters2D.create(from_pos, to_pos)
+		query.exclude = [get_rid()]
+		# Sight should stop on obstacle walls and explicit door vision blockers.
+		query.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE | VISION_BLOCKER_COLLISION_LAYER_VALUE
+		var result: Dictionary = space.intersect_ray(query)
+		var dist: float = sight_limit
+		if not result.is_empty():
+			var hit_pos: Vector2 = result.get("position", to_pos)
+			dist = from_pos.distance_to(hit_pos)
+			dist = maxf(dist, GUARD_SIZE * 0.5)  # avoid degenerate polygon at origin
+		dist = minf(dist, sight_limit)
+		pts.append(Vector2(cos(a), sin(a)) * dist)
+	view_cone.polygon = pts
+	view_cone.z_index = 11
+	view_cone.color = CONE_COLOR_ORANGE_ELITE if _elite_orange else CONE_COLOR_STANDARD
+
+
+func get_facing_angle() -> float:
+	return _last_facing_rad
+
+
+func get_cone_half_angle() -> float:
+	var half := CONE_ANGLE_RAD / 2.0
+	if _elite_orange:
+		half *= ELITE_CONE_HALF_ANGLE_MULT
+	return half
+
+
+func set_waypoints(points: Array) -> void:
+	waypoints.clear()
+	for p in points:
+		waypoints.append(Vector2(p.x, p.y))
+
+
+func can_begin_swivel() -> bool:
+	return waypoints.size() > 0 and _state != State.SWIVEL
+
+
+## Server-only: start a full 360° rotation, then return to a normal state.
+func begin_swivel() -> void:
+	if _state == State.SWIVEL or waypoints.is_empty():
+		return
+	velocity = Vector2.ZERO
+	_state = State.SWIVEL
+	_swivel_radians_remaining = TAU
+
+
+func _process_swivel(delta: float) -> void:
+	velocity = Vector2.ZERO
+	var step: float = SWIVEL_RAD_PER_SEC * delta
+	if step >= _swivel_radians_remaining:
+		_last_facing_rad += _swivel_radians_remaining
+		_swivel_radians_remaining = 0.0
+		_finish_swivel()
+	else:
+		_last_facing_rad += step
+		_swivel_radians_remaining -= step
+	_last_facing_rad = fmod(_last_facing_rad + TAU, TAU)
+	move_and_slide()
+	_update_view_cone()
+	queue_redraw()
+	rotation = _last_facing_rad
+
+
+func _finish_swivel() -> void:
+	var now_msec: int = Time.get_ticks_msec()
+	var roll: float = _rng.randf()
+	if roll < 0.4:
+		_state = State.PATH
+	elif roll < 0.7:
+		_state = State.IDLING
+		_idle_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_idle_flip_time = now_msec + int(_rng.randf_range(IDLE_FLIP_INTERVAL_MIN * 1000.0, IDLE_FLIP_INTERVAL_MAX * 1000.0))
+	else:
+		_state = State.PATROLLING
+		_patrol_rotation_dir = 1 if _rng.randf() > 0.5 else -1
+		_next_patrol_rotation_flip_time = now_msec + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
+	_next_state_change_time = now_msec + int(_rng.randf_range(STATE_CHANGE_INTERVAL_MIN * 1000.0, STATE_CHANGE_INTERVAL_MAX * 1000.0))

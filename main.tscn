@@ -1,0 +1,94 @@
+[gd_scene load_steps=2 format=3 uid="uid://bmain1scene"]
+
+[ext_resource type="Script" path="res://main.gd" id="1_main"]
+
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_main")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Multiplayer Lobby"
+horizontal_alignment = 1
+
+[node name="ColorLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Player color:"
+
+[node name="ColorList" type="ItemList" parent="CenterContainer/VBoxContainer"]
+custom_minimum_size = Vector2(280, 220)
+layout_mode = 2
+allow_reselect = true
+same_column_width = true
+auto_height = false
+
+[node name="MissionLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Mission:"
+visible = false
+
+[node name="MissionOption" type="OptionButton" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+item_count = 3
+selected_index = 0
+popup/item_0/text = "Mission 1 (one player to finish)"
+popup/item_1/text = "Mission 2 (briefcase to finish)"
+popup/item_2/text = "Mission 3 (two players to finish)"
+
+[node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Briefcase carrier:"
+visible = false
+
+[node name="BriefcaseCarrierOption" type="OptionButton" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
+[node name="HostButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Host Game"
+
+[node name="StartButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Start Game"
+
+[node name="IPEdit" type="LineEdit" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+placeholder_text = "127.0.0.1"
+text = "127.0.0.1"
+
+[node name="JoinButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Join Game"
+
+[node name="PlayersLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Players:"
+horizontal_alignment = 1
+
+[node name="PlayerList" type="ItemList" parent="CenterContainer/VBoxContainer"]
+custom_minimum_size = Vector2(200, 100)
+layout_mode = 2
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1

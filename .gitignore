@@ -1,0 +1,17 @@
+# Godot 4: editor cache, import cache, local export credentials
+.godot/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs / temp
+*.log
+*.tmp
+*~
+
+# Large local export bundles (rebuild from Godot export)
+/LAR2.zip
+/Export/ExportWindows.zip
+/Export/ExportWindows/

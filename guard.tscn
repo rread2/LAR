@@ -1,0 +1,25 @@
+[gd_scene load_steps=3 format=3 uid="uid://guard1scene"]
+
+[ext_resource type="Script" path="res://guard.gd" id="1_guard"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_1"]
+size = Vector2(24, 24)
+
+[node name="Guard" type="CharacterBody2D"]
+z_index = 25
+collision_layer = 8
+collision_mask = 1
+script = ExtResource("1_guard")
+
+[node name="NavigationAgent2D" type="NavigationAgent2D" parent="."]
+path_desired_distance = 8.0
+target_desired_distance = 8.0
+path_max_distance = 50.0
+avoidance_enabled = true
+
+[node name="ViewCone" type="Polygon2D" parent="."]
+z_index = 11
+color = Color(0.9, 0.2, 0.2, 0.18)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("RectangleShape2D_1")

@@ -1,0 +1,15 @@
+[gd_scene load_steps=3 format=3 uid="uid://pedestrian1scene"]
+
+[ext_resource type="Script" path="res://pedestrian.gd" id="1_pedestrian"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_1"]
+size = Vector2(20, 20)
+
+[node name="Pedestrian" type="CharacterBody2D"]
+z_index = 25
+collision_layer = 16
+collision_mask = 1
+script = ExtResource("1_pedestrian")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("RectangleShape2D_1")

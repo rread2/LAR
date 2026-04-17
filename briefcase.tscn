@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://briefcase1scene"]
+
+[ext_resource type="Script" path="res://briefcase.gd" id="1_briefcase"]
+
+[node name="Briefcase" type="Node2D"]
+script = ExtResource("1_briefcase")
