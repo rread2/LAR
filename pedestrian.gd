@@ -71,8 +71,9 @@ func _draw_hunter() -> void:
 
 func _ready() -> void:
 	# Pedestrians/hunters always collide against world obstacles.
-	collision_layer = 1 << 4
+	collision_layer = 1 << 0
 	collision_mask = 1 << 0
+	add_to_group("npc_world")
 	# Keep movement independent from any dynamic body/platform velocity.
 	platform_floor_layers = 0
 	platform_wall_layers = 0
@@ -226,6 +227,7 @@ func _process_wander() -> void:
 	else:
 		velocity = Vector2.ZERO
 	move_and_slide()
+	_enforce_obstacle_separation()
 	rotation = _last_rotation
 
 
@@ -251,6 +253,7 @@ func _process_hunter() -> void:
 		_trigger_barrier_response()
 	_last_rotation = velocity.angle()
 	move_and_slide()
+	_enforce_obstacle_separation()
 	rotation = _last_rotation
 
 
@@ -262,3 +265,24 @@ func set_chase_target(node: Node2D) -> void:
 func become_hunter() -> void:
 	is_hunter = true
 	queue_redraw()
+
+
+func _enforce_obstacle_separation() -> void:
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = global_position
+	q.collision_mask = 1 << 0
+	q.exclude = [get_rid()]
+	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
+	for h in hits:
+		var col: Object = h.get("collider", null)
+		if col == null:
+			continue
+		if not col.has_method("get_obstacle_size_for_network"):
+			continue
+		var c: Vector2 = (col as Node2D).global_position
+		var push := global_position - c
+		if push.length_squared() < 0.001:
+			push = Vector2(cos(_last_rotation + PI * 0.5), sin(_last_rotation + PI * 0.5))
+		global_position += push.normalized() * 7.0
+		velocity = Vector2.ZERO
+		break

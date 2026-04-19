@@ -1,0 +1,17 @@
+[gd_scene format=3 uid="uid://clowncheer1"]
+
+[ext_resource type="Script" path="res://clown.gd" id="1_clown"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_chat"]
+radius = 72.0
+
+[node name="Clown" type="Node2D"]
+script = ExtResource("1_clown")
+
+[node name="ChatRange" type="Area2D" parent="."]
+collision_layer = 0
+collision_mask = 2
+monitorable = false
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="ChatRange"]
+shape = SubResource("CircleShape2D_chat")

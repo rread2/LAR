@@ -101,8 +101,9 @@ func _draw() -> void:
 
 func _ready() -> void:
 	# Guard body always collides with world obstacles.
-	collision_layer = 1 << 3
+	collision_layer = 1 << 0
 	collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
+	add_to_group("npc_world")
 	# Never treat moving bodies as kinematic platforms in top-down movement.
 	platform_floor_layers = 0
 	platform_wall_layers = 0
@@ -183,6 +184,7 @@ func _process_path(delta: float) -> void:
 	# Move forward in a straight line (current facing direction)
 	velocity = Vector2(cos(_last_facing_rad), sin(_last_facing_rad)) * PATH_SPEED
 	move_and_slide()
+	_enforce_obstacle_separation()
 	_update_view_cone()
 	queue_redraw()
 	rotation = _last_facing_rad
@@ -196,6 +198,7 @@ func _process_idling(delta: float) -> void:
 		_next_idle_flip_time = now_msec + int(_rng.randf_range(IDLE_FLIP_INTERVAL_MIN * 1000.0, IDLE_FLIP_INTERVAL_MAX * 1000.0))
 	_last_facing_rad += _idle_rotation_dir * IDLE_ROTATION_SPEED * delta
 	move_and_slide()
+	_enforce_obstacle_separation()
 	_update_view_cone()
 	queue_redraw()
 	rotation = _last_facing_rad
@@ -229,6 +232,7 @@ func _process_patrolling(delta: float) -> void:
 		else:
 			velocity = Vector2.ZERO
 	move_and_slide()
+	_enforce_obstacle_separation()
 
 
 func _pick_next_destination() -> void:
@@ -263,12 +267,29 @@ func _pick_next_destination() -> void:
 
 
 func _update_view_cone() -> void:
+	var inside_q := PhysicsPointQueryParameters2D.new()
+	inside_q.position = global_position
+	inside_q.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
+	inside_q.exclude = [get_rid()]
+	var inside_hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(inside_q, 8)
+	for h in inside_hits:
+		var col: Object = h.get("collider", null)
+		if col != null and col.has_method("get_obstacle_size_for_network"):
+			# Disable cone while inside an obstacle; it re-enables automatically once clear.
+			view_cone.polygon = PackedVector2Array()
+			return
 	# Cone in local space facing right; node rotation handles actual facing.
 	# Raycast each segment so obstacles block line of sight and occlude the cone.
 	var half := get_cone_half_angle()
 	var cone_angle := half * 2.0
 	var space: PhysicsDirectSpaceState2D = get_world_2d().direct_space_state
 	var pts: PackedVector2Array = [Vector2.ZERO]
+	var exclude_rids: Array[RID] = [get_rid()]
+	for n in get_tree().get_nodes_in_group("npc_world"):
+		if n == self:
+			continue
+		if n is CollisionObject2D:
+			exclude_rids.append((n as CollisionObject2D).get_rid())
 	for i in range(CONE_SEGMENTS + 1):
 		var a: float = -half + (cone_angle * float(i) / float(CONE_SEGMENTS))
 		var world_angle: float = _last_facing_rad + a
@@ -277,7 +298,7 @@ func _update_view_cone() -> void:
 		var sight_limit: float = get_sight_range()
 		var to_pos: Vector2 = from_pos + dir * sight_limit
 		var query := PhysicsRayQueryParameters2D.create(from_pos, to_pos)
-		query.exclude = [get_rid()]
+		query.exclude = exclude_rids
 		# Sight should stop on obstacle walls and explicit door vision blockers.
 		query.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE | VISION_BLOCKER_COLLISION_LAYER_VALUE
 		var result: Dictionary = space.intersect_ray(query)
@@ -302,6 +323,14 @@ func get_cone_half_angle() -> float:
 	if _elite_orange:
 		half *= ELITE_CONE_HALF_ANGLE_MULT
 	return half
+
+
+func apply_remote_state(pos: Vector2, rot: float, elite: bool) -> void:
+	position = pos
+	rotation = rot
+	_last_facing_rad = rot
+	set_elite_orange(elite)
+	_update_view_cone()
 
 
 func set_waypoints(points: Array) -> void:
@@ -354,3 +383,24 @@ func _finish_swivel() -> void:
 		_patrol_rotation_dir = 1 if _rng.randf() > 0.5 else -1
 		_next_patrol_rotation_flip_time = now_msec + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
 	_next_state_change_time = now_msec + int(_rng.randf_range(STATE_CHANGE_INTERVAL_MIN * 1000.0, STATE_CHANGE_INTERVAL_MAX * 1000.0))
+
+
+func _enforce_obstacle_separation() -> void:
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = global_position
+	q.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
+	q.exclude = [get_rid()]
+	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
+	for h in hits:
+		var col: Object = h.get("collider", null)
+		if col == null:
+			continue
+		if not col.has_method("get_obstacle_size_for_network"):
+			continue
+		var c: Vector2 = (col as Node2D).global_position
+		var push := global_position - c
+		if push.length_squared() < 0.001:
+			push = Vector2(cos(_last_facing_rad + PI * 0.5), sin(_last_facing_rad + PI * 0.5))
+		global_position += push.normalized() * 8.0
+		velocity = Vector2.ZERO
+		break

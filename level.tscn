@@ -1,6 +1,7 @@
-[gd_scene load_steps=8 format=3 uid="uid://level1scene"]
+[gd_scene load_steps=9 format=3 uid="uid://level1scene"]
 
 [ext_resource type="Script" path="res://level.gd" id="1_level"]
+[ext_resource type="PackedScene" uid="uid://clowncheer1" path="res://clown.tscn" id="2_clown"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_start"]
 size = Vector2(200, 150)
@@ -53,6 +54,9 @@ collision_mask = 2
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="StartZone"]
 shape = SubResource("RectangleShape2D_start")
+
+[node name="Clown" parent="." instance=ExtResource("2_clown")]
+position = Vector2(268, 125)
 
 [node name="FinishZone" type="Area2D" parent="."]
 position = Vector2(6422, 600)

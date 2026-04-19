@@ -104,6 +104,27 @@ theme_override_colors/font_color = Color(1, 1, 0.3, 1)
 theme_override_colors/font_size = 32
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
+[node name="ClownMessage" type="Label" parent="GameUI"]
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -420.0
+offset_top = -120.0
+offset_right = 420.0
+offset_bottom = -24.0
+grow_horizontal = 2
+grow_vertical = 0
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 2
+autowrap_mode = 3
+theme_override_colors/font_color = Color(1, 0.92, 0.75, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 20
+visible = false
+
 [node name="HitFlashLayer" type="CanvasLayer" parent="."]
 layer = 100
 

@@ -39,7 +39,6 @@ var sprint_endurance_ratio: float = 1.0
 var sprint_exhausted: bool = false
 var sprint_recharge_delay_remaining: float = 0.0
 var _was_sprinting_last_frame: bool = false
-var _was_touching_obstacle_last_frame: bool = false
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
@@ -109,46 +108,6 @@ func _draw() -> void:
 
 func _get_game() -> Node:
 	return get_tree().current_scene
-
-
-func _is_obstacle_collider(collider: Object) -> bool:
-	if collider == null:
-		return false
-	if collider.has_method("get_obstacle_size_for_network"):
-		return true
-	return false
-
-
-func _is_outer_obstacle_collision(col: KinematicCollision2D) -> bool:
-	if col == null:
-		return false
-	var collider: Object = col.get_collider()
-	if not _is_obstacle_collider(collider):
-		return false
-	var shape_index := -1
-	if col.has_method("get_collider_shape_index"):
-		shape_index = col.get_collider_shape_index()
-	if shape_index < 0:
-		return true
-	if not collider.has_method("shape_find_owner") or not collider.has_method("shape_owner_get_owner"):
-		return true
-	var owner_id: int = collider.shape_find_owner(shape_index)
-	if owner_id < 0:
-		return true
-	var owner_node: Node = collider.shape_owner_get_owner(owner_id)
-	if owner_node == null:
-		return true
-	var shape_name := String(owner_node.name)
-	return shape_name == "Shape" or shape_name.begins_with("RingWall") or shape_name.begins_with("ObstacleCol")
-
-
-func _is_touching_obstacle_this_frame() -> bool:
-	var hits := get_slide_collision_count()
-	for i in range(hits):
-		var col := get_slide_collision(i)
-		if _is_outer_obstacle_collision(col):
-			return true
-	return false
 
 
 func _guard_hit_screen_and_sound(play_glass_shatter: bool) -> void:
@@ -241,14 +200,6 @@ func _physics_process(delta: float) -> void:
 		_was_sprinting_last_frame = is_sprinting
 		velocity = input_dir.normalized() * effective_speed
 		move_and_slide()
-		var touching_obstacle := _is_touching_obstacle_this_frame()
-		if touching_obstacle and not _was_touching_obstacle_last_frame:
-			var g4 = _get_game()
-			if multiplayer.is_server():
-				g4.schedule_player_guard_effect_delayed("obstacle_touch", int(name))
-			else:
-				g4.request_schedule_player_guard_effect_delayed.rpc_id(1, "obstacle_touch")
-		_was_touching_obstacle_last_frame = touching_obstacle
 
 		update_position.rpc(position)
 

@@ -114,6 +114,7 @@ const PEDESTRIAN_TOUCH_HALF := Vector2(7.8, 11.4)
 const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
+const NPC_KEYFRAME_INTERVAL_TICKS := 30
 
 var _game_started := false
 ## Server: next time (msec) a random guard may begin a Swivel (1–60 s after previous roll).
@@ -127,6 +128,7 @@ var _delayed_guard_effect_tasks: Array = []
 var _player_touching_pedestrian_prev: Dictionary = {}
 var _mission_deadline_msec: int = 0
 var _mission_timer_last_flash_total_sec: int = -1
+var _npc_sync_tick: int = 0
 
 
 func _create_victory_stream() -> AudioStreamWAV:
@@ -437,8 +439,6 @@ func _process_delayed_guard_effect_tasks() -> void:
 		match kind:
 			"sprint_start":
 				apply_sprint_start_elite_roll(peer_id)
-			"obstacle_touch":
-				apply_obstacle_touch_swivel_roll(peer_id)
 			_:
 				pass
 	_delayed_guard_effect_tasks = remaining
@@ -496,55 +496,6 @@ func request_sprint_start_elite_roll() -> void:
 	if not multiplayer.is_server():
 		return
 	schedule_player_guard_effect_delayed("sprint_start", multiplayer.get_remote_sender_id())
-
-
-func apply_obstacle_touch_swivel_roll(peer_id: int) -> void:
-	if not multiplayer.is_server() or not _game_started or _game_won or _game_failed:
-		return
-	if _player_eliminated.get(peer_id, true):
-		return
-	var player_node: Node2D = players_container.get_node_or_null(str(peer_id)) as Node2D
-	if player_node == null or not is_instance_valid(player_node):
-		return
-	if _runtime_rng.randf() > OBSTACLE_TOUCH_SWIVEL_CHANCE:
-		pass
-	else:
-		var max_d_sq: float = OBSTACLE_TOUCH_SWIVEL_RADIUS * OBSTACLE_TOUCH_SWIVEL_RADIUS
-		var candidates: Array = []
-		for g in guards_container.get_children():
-			if not is_instance_valid(g):
-				continue
-			if not g.has_method("can_begin_swivel") or not g.can_begin_swivel():
-				continue
-			var gp: Vector2 = (g as Node2D).global_position
-			if gp.distance_squared_to(player_node.global_position) <= max_d_sq:
-				candidates.append(g)
-		if not candidates.is_empty():
-			var pick: Node = candidates[_runtime_rng.randi_range(0, candidates.size() - 1)]
-			if pick.has_method("begin_swivel"):
-				pick.begin_swivel()
-	if _runtime_rng.randf() <= OBSTACLE_TOUCH_ELITE_CHANCE:
-		var elite_d_sq: float = OBSTACLE_TOUCH_ELITE_RADIUS * OBSTACLE_TOUCH_ELITE_RADIUS
-		var elite_candidates: Array = []
-		for g in guards_container.get_children():
-			if not is_instance_valid(g):
-				continue
-			if g.has_method("is_elite_orange_guard") and g.is_elite_orange_guard():
-				continue
-			var gp: Vector2 = (g as Node2D).global_position
-			if gp.distance_squared_to(player_node.global_position) <= elite_d_sq:
-				elite_candidates.append(g)
-		if not elite_candidates.is_empty():
-			var elite_pick: Node = elite_candidates[_runtime_rng.randi_range(0, elite_candidates.size() - 1)]
-			if elite_pick.has_method("set_elite_orange"):
-				elite_pick.set_elite_orange(true)
-
-
-@rpc("any_peer", "reliable")
-func request_obstacle_touch_swivel_roll() -> void:
-	if not multiplayer.is_server():
-		return
-	schedule_player_guard_effect_delayed("obstacle_touch", multiplayer.get_remote_sender_id())
 
 
 func _is_elite_guard_index(guard_index: int) -> bool:
@@ -797,9 +748,9 @@ func _update_ui() -> void:
 
 
 func _sync_npcs_to_clients() -> void:
+	_npc_sync_tick += 1
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
-	var guard_cone_polygons: Array = []  # each element PackedVector2Array for client view cone sync
 	var guard_is_elite: Array = []
 	var ped_positions := PackedVector2Array()
 	var ped_rotations: Array = []
@@ -812,11 +763,6 @@ func _sync_npcs_to_clients() -> void:
 				guard_is_elite.append(g.is_elite_orange_guard())
 			else:
 				guard_is_elite.append(false)
-			var cone: Node = g.get_node_or_null("ViewCone")
-			if cone and cone is Polygon2D:
-				guard_cone_polygons.append((cone as Polygon2D).polygon.duplicate())
-			else:
-				guard_cone_polygons.append(PackedVector2Array())
 	for p in pedestrians_container.get_children():
 		if is_instance_valid(p):
 			ped_positions.append(p.position)
@@ -825,19 +771,50 @@ func _sync_npcs_to_clients() -> void:
 	sync_npc_transforms.rpc(
 		guard_positions,
 		guard_rotations,
-		guard_cone_polygons,
 		guard_is_elite,
 		ped_positions,
 		ped_rotations,
 		ped_is_hunter
 	)
+	# Periodic reliable keyframe corrects drift after packet loss.
+	if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
+		sync_npc_transforms_keyframe.rpc(
+			guard_positions,
+			guard_rotations,
+			guard_is_elite,
+			ped_positions,
+			ped_rotations,
+			ped_is_hunter
+		)
 
 
-@rpc("reliable")
+@rpc("unreliable_ordered")
 func sync_npc_transforms(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
-	guard_cone_polygons: Array,
+	guard_is_elite: Array,
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array
+) -> void:
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, ped_positions, ped_rotations, ped_is_hunter)
+
+
+@rpc("reliable")
+func sync_npc_transforms_keyframe(
+	guard_positions: PackedVector2Array,
+	guard_rotations: Array,
+	guard_is_elite: Array,
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array
+) -> void:
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, ped_positions, ped_rotations, ped_is_hunter)
+
+
+func _apply_npc_transforms(
+	guard_positions: PackedVector2Array,
+	guard_rotations: Array,
 	guard_is_elite: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
@@ -848,18 +825,14 @@ func sync_npc_transforms(
 	var guards := guards_container.get_children()
 	for i in guards.size():
 		if i < guard_positions.size() and is_instance_valid(guards[i]):
-			guards[i].position = guard_positions[i]
-			guards[i].rotation = guard_rotations[i]
-			if i < guard_is_elite.size() and guards[i].has_method("set_elite_orange"):
-				guards[i].set_elite_orange(bool(guard_is_elite[i]))
-			if i < guard_cone_polygons.size():
-				var cone: Node = guards[i].get_node_or_null("ViewCone")
-				if cone and cone is Polygon2D:
-					var pts = guard_cone_polygons[i]
-					if pts is PackedVector2Array:
-						(cone as Polygon2D).polygon = pts
-					elif pts is Array:
-						(cone as Polygon2D).polygon = PackedVector2Array(pts)
+			var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
+			if guards[i].has_method("apply_remote_state"):
+				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite)
+			else:
+				guards[i].position = guard_positions[i]
+				guards[i].rotation = guard_rotations[i]
+				if guards[i].has_method("set_elite_orange"):
+					guards[i].set_elite_orange(elite)
 	var peds := pedestrians_container.get_children()
 	for i in peds.size():
 		if i < ped_positions.size() and is_instance_valid(peds[i]):
@@ -876,6 +849,12 @@ func _check_guard_sight() -> void:
 	for guard in guards:
 		if not is_instance_valid(guard):
 			continue
+		var exclude_rids: Array[RID] = [guard.get_rid()]
+		for n in get_tree().get_nodes_in_group("npc_world"):
+			if n == guard:
+				continue
+			if n is CollisionObject2D:
+				exclude_rids.append((n as CollisionObject2D).get_rid())
 		var guard_pos: Vector2 = guard.global_position
 		for child in players_container.get_children():
 			var player: CharacterBody2D = child as CharacterBody2D
@@ -907,7 +886,9 @@ func _check_guard_sight() -> void:
 				_seen_by_guard(peer_id)
 				continue
 			var query := PhysicsRayQueryParameters2D.create(guard_pos, player.global_position)
-			query.exclude = [guard.get_rid()]
+			query.exclude = exclude_rids
+			# Keep LOS deterministic: only players + world blockers participate.
+			query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
 			var result: Dictionary = space.intersect_ray(query)
 			if result.is_empty():
 				continue
@@ -1402,8 +1383,6 @@ func _check_player_pedestrian_touch_effects() -> void:
 				touching_now = true
 				break
 		var touching_prev: bool = _player_touching_pedestrian_prev.get(pid, false)
-		if touching_now and not touching_prev:
-			schedule_player_guard_effect_delayed("obstacle_touch", pid)
 		_player_touching_pedestrian_prev[pid] = touching_now
 
 
