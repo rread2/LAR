@@ -39,6 +39,10 @@ const SWIVEL_RAD_PER_SEC := TAU / SWIVEL_DURATION_SEC
 const OBSTACLE_COLLISION_LAYER_VALUE := 1 << 0
 const VISION_BLOCKER_COLLISION_LAYER_VALUE := 1 << 6
 
+## Shared across all guards: one `get_nodes_in_group("npc_world")` walk per physics frame (was N× per frame).
+static var _cone_npc_rid_cache_frame: int = -1
+static var _cone_npc_rid_cache: Array[RID] = []
+
 # Waypoints set by game or level (world position). If empty, guard does not move.
 var waypoints: Array[Vector2] = []
 var _waypoint_index := 0
@@ -266,6 +270,21 @@ func _pick_next_destination() -> void:
 		nav_agent.target_position = waypoints[_waypoint_index]
 
 
+func _cone_ray_exclude_rids() -> Array[RID]:
+	var f := Engine.get_physics_frames()
+	if f == _cone_npc_rid_cache_frame:
+		return _cone_npc_rid_cache
+	_cone_npc_rid_cache_frame = f
+	_cone_npc_rid_cache.clear()
+	var tr := get_tree()
+	if tr == null:
+		return _cone_npc_rid_cache
+	for n in tr.get_nodes_in_group("npc_world"):
+		if n is CollisionObject2D:
+			_cone_npc_rid_cache.append((n as CollisionObject2D).get_rid())
+	return _cone_npc_rid_cache
+
+
 func _update_view_cone() -> void:
 	# Only the server simulates LOS; clients use polygons from sync_npc_transforms.
 	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
@@ -287,12 +306,7 @@ func _update_view_cone() -> void:
 	var cone_angle := half * 2.0
 	var space: PhysicsDirectSpaceState2D = get_world_2d().direct_space_state
 	var pts: PackedVector2Array = [Vector2.ZERO]
-	var exclude_rids: Array[RID] = [get_rid()]
-	for n in get_tree().get_nodes_in_group("npc_world"):
-		if n == self:
-			continue
-		if n is CollisionObject2D:
-			exclude_rids.append((n as CollisionObject2D).get_rid())
+	var exclude_rids: Array[RID] = _cone_ray_exclude_rids()
 	for i in range(CONE_SEGMENTS + 1):
 		var a: float = -half + (cone_angle * float(i) / float(CONE_SEGMENTS))
 		var world_angle: float = _last_facing_rad + a

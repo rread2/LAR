@@ -116,6 +116,10 @@ const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
 const NPC_KEYFRAME_INTERVAL_TICKS := 30
 
+## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
+var _npc_sight_rid_cache_frame: int = -1
+var _npc_sight_rid_cache: Array[RID] = []
+
 var _game_started := false
 ## Server: next time (msec) a random guard may begin a Swivel (1–60 s after previous roll).
 var _next_random_swivel_time_msec: int = 0
@@ -881,20 +885,27 @@ func _apply_npc_transforms(
 				peds[i].queue_redraw()
 
 
+func _npc_sight_exclude_rids_cached() -> Array[RID]:
+	var f := Engine.get_physics_frames()
+	if f == _npc_sight_rid_cache_frame:
+		return _npc_sight_rid_cache
+	_npc_sight_rid_cache_frame = f
+	_npc_sight_rid_cache.clear()
+	for n in get_tree().get_nodes_in_group("npc_world"):
+		if n is CollisionObject2D:
+			_npc_sight_rid_cache.append((n as CollisionObject2D).get_rid())
+	return _npc_sight_rid_cache
+
+
 func _check_guard_sight() -> void:
 	var space := get_world_2d().direct_space_state
+	var exclude_rids: Array[RID] = _npc_sight_exclude_rids_cached()
 	var guards := guards_container.get_children()
 	for guard in guards:
 		if not is_instance_valid(guard):
 			continue
 		if _is_guard_inside_obstacle(guard):
 			continue
-		var exclude_rids: Array[RID] = [guard.get_rid()]
-		for n in get_tree().get_nodes_in_group("npc_world"):
-			if n == guard:
-				continue
-			if n is CollisionObject2D:
-				exclude_rids.append((n as CollisionObject2D).get_rid())
 		var guard_pos: Vector2 = guard.global_position
 		for child in players_container.get_children():
 			var player: CharacterBody2D = child as CharacterBody2D
