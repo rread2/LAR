@@ -115,6 +115,8 @@ const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
 const NPC_KEYFRAME_INTERVAL_TICKS := 30
+const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
+const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
 
 ## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
 var _npc_sight_rid_cache_frame: int = -1
@@ -689,7 +691,14 @@ func _physics_process(_delta: float) -> void:
 		if _game_started and Time.get_ticks_msec() >= _next_random_swivel_time_msec:
 			_try_trigger_random_guard_swivel()
 			_schedule_next_random_swivel_time()
-		_sync_npcs_to_clients()
+		_npc_sync_tick += 1
+		var active_players := 0
+		for child in players_container.get_children():
+			if is_instance_valid(child):
+				active_players += 1
+		var sync_interval := NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY if active_players <= 2 else NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY
+		if _npc_sync_tick % sync_interval == 0:
+			_sync_npcs_to_clients()
 
 
 func _update_camera_follow_local_player() -> void:
@@ -775,7 +784,6 @@ func _update_ui() -> void:
 
 
 func _sync_npcs_to_clients() -> void:
-	_npc_sync_tick += 1
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
@@ -900,6 +908,17 @@ func _npc_sight_exclude_rids_cached() -> Array[RID]:
 func _check_guard_sight() -> void:
 	var space := get_world_2d().direct_space_state
 	var exclude_rids: Array[RID] = _npc_sight_exclude_rids_cached()
+	var active_players: Array = []
+	for child in players_container.get_children():
+		var player: CharacterBody2D = child as CharacterBody2D
+		if not player:
+			continue
+		var peer_id := int(player.name)
+		if _player_eliminated.get(peer_id, true):
+			continue
+		active_players.append(player)
+	if active_players.is_empty():
+		return
 	var guards := guards_container.get_children()
 	for guard in guards:
 		if not is_instance_valid(guard):
@@ -907,13 +926,8 @@ func _check_guard_sight() -> void:
 		if _is_guard_inside_obstacle(guard):
 			continue
 		var guard_pos: Vector2 = guard.global_position
-		for child in players_container.get_children():
-			var player: CharacterBody2D = child as CharacterBody2D
-			if not player:
-				continue
+		for player in active_players:
 			var peer_id := int(player.name)
-			if _player_eliminated.get(peer_id, true):
-				continue
 			var to_player: Vector2 = player.global_position - guard_pos
 			var dist := to_player.length()
 			var sight_limit: float = GUARD_SIGHT_RANGE
