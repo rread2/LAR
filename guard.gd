@@ -15,6 +15,7 @@ const CONE_COLOR_ORANGE_ELITE := Color(0.95, 0.5, 0.15, 0.2)
 const CONE_ANGLE_RAD := TAU / 4.0  # 90 degrees
 const ELITE_CONE_HALF_ANGLE_MULT := 0.75
 const CONE_SEGMENTS := 12
+const VIEW_CONE_UPDATE_INTERVAL_FRAMES := 2
 # Chance when reaching a waypoint: continue forward, turn around, or go to random waypoint
 const CHANCE_CONTINUE := 0.45
 const CHANCE_TURN_AROUND := 0.35
@@ -58,6 +59,7 @@ var _next_patrol_rotation_flip_time := 0  # Time.get_ticks_msec() when we next f
 var _rng: RandomNumberGenerator
 var _elite_orange: bool = false
 var _swivel_radians_remaining: float = 0.0
+var _view_cone_update_phase: int = 0
 
 @onready var nav_agent: NavigationAgent2D = $NavigationAgent2D
 @onready var view_cone: Polygon2D = $ViewCone
@@ -79,28 +81,25 @@ func is_elite_orange_guard() -> bool:
 
 
 func _draw() -> void:
-	# Side-view angry person facing right; node rotation handles actual facing for sync
-	var color := GUARD_COLOR_ORANGE if _elite_orange else GUARD_COLOR
-	# Head
-	draw_circle(Vector2(0.0, -8.0), 5.0, color)
-	# Angry face: furrowed eyebrows (V) and downturned mouth
-	var brow_color := Color(0.5, 0.25, 0.08) if _elite_orange else Color(0.4, 0.1, 0.1)
-	draw_line(Vector2(-2.5, -11.0), Vector2(0.0, -9.5), brow_color)
-	draw_line(Vector2(0.0, -9.5), Vector2(2.5, -11.0), brow_color)
-	draw_line(Vector2(-1.8, -5.5), Vector2(1.8, -4.8), brow_color)
-	# Torso (shoulders to hips)
-	var torso := PackedVector2Array([
-		Vector2(-4.0, -3.0),
-		Vector2(4.0, -3.0),
-		Vector2(5.0, 6.0),
-		Vector2(-5.0, 6.0)
-	])
-	draw_colored_polygon(torso, color)
-	draw_rect(Rect2(-7.0, -2.0, 3.5, 10.0), color)
-	draw_rect(Rect2(3.5, -2.0, 3.5, 10.0), color)
-	# Legs
-	draw_rect(Rect2(-4.0, 6.0, 2.5, 8.0), color)
-	draw_rect(Rect2(1.5, 6.0, 2.5, 8.0), color)
+	# Top-down drone profile. Node rotation still controls facing/sensor direction.
+	var shell := Color(0.95, 0.45, 0.12) if _elite_orange else Color(0.62, 0.67, 0.75)
+	var shell_dark := Color(0.42, 0.20, 0.08) if _elite_orange else Color(0.22, 0.26, 0.33)
+	var rotor_col := Color(0.98, 0.62, 0.22) if _elite_orange else Color(0.78, 0.83, 0.9)
+	var lens := Color(1.0, 0.82, 0.52) if _elite_orange else Color(0.72, 0.9, 1.0)
+
+	# Rotor arms
+	draw_line(Vector2(-8.0, -8.0), Vector2(8.0, 8.0), shell_dark, 2.2)
+	draw_line(Vector2(-8.0, 8.0), Vector2(8.0, -8.0), shell_dark, 2.2)
+	# Rotor pods
+	for p in [Vector2(-9.0, -9.0), Vector2(9.0, -9.0), Vector2(-9.0, 9.0), Vector2(9.0, 9.0)]:
+		draw_circle(p, 3.0, rotor_col)
+		draw_arc(p, 4.3, 0.0, TAU, 16, Color(rotor_col.r, rotor_col.g, rotor_col.b, 0.45), 1.2)
+
+	# Central body and sensor lens
+	draw_circle(Vector2.ZERO, 7.0, shell_dark)
+	draw_circle(Vector2.ZERO, 5.4, shell)
+	draw_circle(Vector2(2.6, 0.0), 1.8, lens)
+	draw_circle(Vector2(-1.6, 0.0), 1.0, Color(0.08, 0.1, 0.14))
 
 
 func _ready() -> void:
@@ -113,6 +112,7 @@ func _ready() -> void:
 	platform_wall_layers = 0
 	_rng = RandomNumberGenerator.new()
 	_rng.seed = hash(name) + Time.get_ticks_msec()
+	_view_cone_update_phase = int(abs(hash(name))) % VIEW_CONE_UPDATE_INTERVAL_FRAMES
 	view_cone.z_index = 11
 	view_cone.color = CONE_COLOR_ORANGE_ELITE if _elite_orange else CONE_COLOR_STANDARD
 	nav_agent.path_desired_distance = 8.0
@@ -133,7 +133,7 @@ func _ready() -> void:
 		_patrol_rotation_dir = 1 if _rng.randf() > 0.5 else -1
 		_next_patrol_rotation_flip_time = Time.get_ticks_msec() + int(_rng.randf_range(PATROL_FLIP_INTERVAL_MIN * 1000.0, PATROL_FLIP_INTERVAL_MAX * 1000.0))
 	_next_state_change_time = Time.get_ticks_msec() + _rng.randf_range(STATE_CHANGE_INTERVAL_MIN * 1000.0, STATE_CHANGE_INTERVAL_MAX * 1000.0)
-	_update_view_cone()
+	_update_view_cone(true)
 
 
 func _set_initial_target() -> void:
@@ -285,10 +285,14 @@ func _cone_ray_exclude_rids() -> Array[RID]:
 	return _cone_npc_rid_cache
 
 
-func _update_view_cone() -> void:
+func _update_view_cone(force: bool = false) -> void:
 	# Only the server simulates LOS; clients use polygons from sync_npc_transforms.
 	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
 		return
+	if not force and VIEW_CONE_UPDATE_INTERVAL_FRAMES > 1:
+		var f := Engine.get_physics_frames()
+		if int(f % VIEW_CONE_UPDATE_INTERVAL_FRAMES) != _view_cone_update_phase:
+			return
 	var inside_q := PhysicsPointQueryParameters2D.new()
 	inside_q.position = global_position
 	inside_q.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE

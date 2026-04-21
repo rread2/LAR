@@ -60,7 +60,7 @@ const LEVEL_PATROL_X_MAX := 6487.0  # level width 6552 minus margin
 const LEVEL_PATROL_Y_MIN := 60.0
 const LEVEL_PATROL_Y_MAX := 1380.0
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
-const NUM_GUARDS := 45
+const NUM_GUARDS := 42
 const NUM_ORANGE_ELITE_GUARDS := 5
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
@@ -627,7 +627,7 @@ func _make_guard_patrol_path(guard_index: int) -> Array:
 func _spawn_pedestrians() -> void:
 	if not multiplayer.is_server():
 		return
-	const N := 40
+	const N := 25
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	for i in N:
