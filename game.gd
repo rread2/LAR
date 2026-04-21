@@ -102,9 +102,9 @@ const SWIVEL_TRIGGER_PROXIMITY_DISTANCE := 420.0
 # Elites use the same Swivel logic; slightly larger radius so “close” matches their longer sight / map placement.
 const SWIVEL_TRIGGER_PROXIMITY_ELITE_EXTRA := 140.0
 const SPRINT_START_ELITE_RADIUS := 420.0
-const SPRINT_START_ELITE_CHANCE := 0.33
+const SPRINT_START_ELITE_CHANCE := 0.48
 const SPRINT_START_SWIVEL_RADIUS := 420.0
-const SPRINT_START_SWIVEL_CHANCE := 0.2
+const SPRINT_START_SWIVEL_CHANCE := 0.35
 const OBSTACLE_TOUCH_SWIVEL_RADIUS := 420.0
 const OBSTACLE_TOUCH_SWIVEL_CHANCE := 0.2
 const OBSTACLE_TOUCH_ELITE_RADIUS := 420.0
@@ -419,6 +419,22 @@ func schedule_player_guard_effect_delayed(effect_kind: String, peer_id: int) -> 
 	})
 
 
+func cancel_player_guard_effect_delayed(effect_kind: String, peer_id: int) -> void:
+	if not multiplayer.is_server() or _delayed_guard_effect_tasks.is_empty():
+		return
+	var remaining: Array = []
+	for task in _delayed_guard_effect_tasks:
+		if typeof(task) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = task
+		var kind: String = str(d.get("kind", ""))
+		var task_peer_id: int = int(d.get("peer_id", 0))
+		if kind == effect_kind and task_peer_id == peer_id:
+			continue
+		remaining.append(task)
+	_delayed_guard_effect_tasks = remaining
+
+
 func _process_delayed_guard_effect_tasks() -> void:
 	if not multiplayer.is_server():
 		return
@@ -449,6 +465,13 @@ func request_schedule_player_guard_effect_delayed(effect_kind: String) -> void:
 	if not multiplayer.is_server():
 		return
 	schedule_player_guard_effect_delayed(effect_kind, multiplayer.get_remote_sender_id())
+
+
+@rpc("any_peer", "reliable")
+func request_cancel_player_guard_effect_delayed(effect_kind: String) -> void:
+	if not multiplayer.is_server():
+		return
+	cancel_player_guard_effect_delayed(effect_kind, multiplayer.get_remote_sender_id())
 
 
 func apply_sprint_start_elite_roll(peer_id: int) -> void:
@@ -752,6 +775,7 @@ func _sync_npcs_to_clients() -> void:
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
+	var guard_view_cones: Array = []
 	var ped_positions := PackedVector2Array()
 	var ped_rotations: Array = []
 	var ped_is_hunter: Array = []
@@ -763,6 +787,10 @@ func _sync_npcs_to_clients() -> void:
 				guard_is_elite.append(g.is_elite_orange_guard())
 			else:
 				guard_is_elite.append(false)
+			if g.has_method("get_view_cone_polygon_for_network"):
+				guard_view_cones.append(g.get_view_cone_polygon_for_network())
+			else:
+				guard_view_cones.append(PackedVector2Array())
 	for p in pedestrians_container.get_children():
 		if is_instance_valid(p):
 			ped_positions.append(p.position)
@@ -772,6 +800,7 @@ func _sync_npcs_to_clients() -> void:
 		guard_positions,
 		guard_rotations,
 		guard_is_elite,
+		guard_view_cones,
 		ped_positions,
 		ped_rotations,
 		ped_is_hunter
@@ -782,6 +811,7 @@ func _sync_npcs_to_clients() -> void:
 			guard_positions,
 			guard_rotations,
 			guard_is_elite,
+			guard_view_cones,
 			ped_positions,
 			ped_rotations,
 			ped_is_hunter
@@ -793,11 +823,12 @@ func sync_npc_transforms(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 @rpc("reliable")
@@ -805,17 +836,19 @@ func sync_npc_transforms_keyframe(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 func _apply_npc_transforms(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
@@ -826,8 +859,13 @@ func _apply_npc_transforms(
 	for i in guards.size():
 		if i < guard_positions.size() and is_instance_valid(guards[i]):
 			var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
+			var cone_poly := PackedVector2Array()
+			if i < guard_view_cones.size():
+				var raw_cone: Variant = guard_view_cones[i]
+				if raw_cone is PackedVector2Array:
+					cone_poly = raw_cone as PackedVector2Array
 			if guards[i].has_method("apply_remote_state"):
-				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite)
+				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, cone_poly)
 			else:
 				guards[i].position = guard_positions[i]
 				guards[i].rotation = guard_rotations[i]
@@ -848,6 +886,8 @@ func _check_guard_sight() -> void:
 	var guards := guards_container.get_children()
 	for guard in guards:
 		if not is_instance_valid(guard):
+			continue
+		if _is_guard_inside_obstacle(guard):
 			continue
 		var exclude_rids: Array[RID] = [guard.get_rid()]
 		for n in get_tree().get_nodes_in_group("npc_world"):
@@ -895,6 +935,19 @@ func _check_guard_sight() -> void:
 			var collider: Object = result.get("collider", null)
 			if collider == player:
 				_seen_by_guard(peer_id)
+
+
+func _is_guard_inside_obstacle(guard: Node2D) -> bool:
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = guard.global_position
+	q.collision_mask = 1 << 0
+	q.exclude = [guard.get_rid()]
+	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
+	for h in hits:
+		var col: Object = h.get("collider", null)
+		if col != null and col.has_method("get_obstacle_size_for_network"):
+			return true
+	return false
 
 
 func _strike_elimination_threshold(peer_id: int) -> int:

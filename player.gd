@@ -6,7 +6,7 @@ const SPRINT_MULTIPLIER := 1.7
 const SPRINT_ENDURANCE_MAX := 100.0
 const SPRINT_DRAIN_PER_SEC := 55.0
 const SPRINT_RECHARGE_PER_SEC := 3.6
-const SPRINT_RECHARGE_DELAY_SEC := 10.0
+const SPRINT_RECHARGE_DELAY_SEC := 5.0
 const DIFFICULT_TERRAIN_SPEED_MULT := 0.6
 const PLAYER_COLOR := Color(0.2, 0.6, 0.9)
 # Solid yellow while immune (drawn directly, not modulate tint)
@@ -39,6 +39,11 @@ var sprint_endurance_ratio: float = 1.0
 var sprint_exhausted: bool = false
 var sprint_recharge_delay_remaining: float = 0.0
 var _was_sprinting_last_frame: bool = false
+# L key: permanent (match-long) triple max + recharge rate, 1 s recharge delay after first use.
+var _endurance_max: float = SPRINT_ENDURANCE_MAX
+var _endurance_recharge_per_sec: float = SPRINT_RECHARGE_PER_SEC
+var _endurance_recharge_delay_sec: float = SPRINT_RECHARGE_DELAY_SEC
+var _endurance_l_boost_applied: bool = false
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
@@ -110,6 +115,16 @@ func _get_game() -> Node:
 	return get_tree().current_scene
 
 
+func _apply_endurance_l_boost() -> void:
+	if _endurance_l_boost_applied:
+		return
+	_endurance_l_boost_applied = true
+	_endurance_max *= 3.0
+	_endurance_recharge_per_sec *= 3.0
+	_endurance_recharge_delay_sec = 1.0
+	sprint_endurance = minf(sprint_endurance * 3.0, _endurance_max)
+
+
 func _guard_hit_screen_and_sound(play_glass_shatter: bool) -> void:
 	if not play_glass_shatter:
 		return
@@ -178,7 +193,7 @@ func _physics_process(delta: float) -> void:
 		var is_moving := input_dir != Vector2.ZERO
 		var sprint_held := Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
 		if sprint_held:
-			sprint_recharge_delay_remaining = SPRINT_RECHARGE_DELAY_SEC
+			sprint_recharge_delay_remaining = _endurance_recharge_delay_sec
 		elif sprint_recharge_delay_remaining > 0.0:
 			sprint_recharge_delay_remaining = maxf(0.0, sprint_recharge_delay_remaining - delta)
 		var can_sprint := sprint_endurance > 0.0
@@ -189,14 +204,20 @@ func _physics_process(delta: float) -> void:
 				g3.schedule_player_guard_effect_delayed("sprint_start", int(name))
 			else:
 				g3.request_schedule_player_guard_effect_delayed.rpc_id(1, "sprint_start")
+		elif not is_sprinting and _was_sprinting_last_frame:
+			var g4 = _get_game()
+			if multiplayer.is_server():
+				g4.cancel_player_guard_effect_delayed("sprint_start", int(name))
+			else:
+				g4.request_cancel_player_guard_effect_delayed.rpc_id(1, "sprint_start")
 		if is_sprinting:
 			effective_speed *= SPRINT_MULTIPLIER
 			sprint_endurance = maxf(0.0, sprint_endurance - SPRINT_DRAIN_PER_SEC * delta)
 		else:
 			if sprint_recharge_delay_remaining <= 0.0:
-				sprint_endurance = minf(SPRINT_ENDURANCE_MAX, sprint_endurance + SPRINT_RECHARGE_PER_SEC * delta)
+				sprint_endurance = minf(_endurance_max, sprint_endurance + _endurance_recharge_per_sec * delta)
 		sprint_exhausted = sprint_endurance <= 0.0
-		sprint_endurance_ratio = sprint_endurance / SPRINT_ENDURANCE_MAX
+		sprint_endurance_ratio = sprint_endurance / _endurance_max
 		_was_sprinting_last_frame = is_sprinting
 		velocity = input_dir.normalized() * effective_speed
 		move_and_slide()
@@ -221,6 +242,8 @@ func _physics_process(delta: float) -> void:
 			var g2 = _get_game()
 			if g2 and g2.has_method("request_guard_swivel_near_players"):
 				g2.request_guard_swivel_near_players()
+		if Input.is_action_just_pressed("boost_endurance_l"):
+			_apply_endurance_l_boost()
 	else:
 		# Server must use the latest synced position for guard sight / raycasts. Lerp looks smooth on
 		# clients watching remote players but lags server truth vs the owning client's real position,

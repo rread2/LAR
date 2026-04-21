@@ -286,13 +286,16 @@ func _serialize_obstacles_for_network() -> Array:
 		if sz == Vector2.ZERO:
 			continue
 		var entry := {"position": obs.position, "size": sz}
+		# Do not nest polygon under `if has_method(ortho)`: that outer branch is always taken for
+		# Obstacle, so `elif points` would never run and clients would only get AABB size (rectangles).
+		var ort: Array = []
 		if obs.has_method("get_obstacle_ortho_rects"):
-			var ort: Array = obs.get_obstacle_ortho_rects()
-			if ort.size() >= 2:
-				entry["ortho_rects"] = _rect_array_to_dict_list(ort)
-				entry["ortho_outline"] = _vec2_array_to_dict_list(obs.get_obstacle_ortho_outline())
-				if obs.has_method("get_obstacle_ortho_rotation"):
-					entry["ortho_rot"] = obs.get_obstacle_ortho_rotation()
+			ort = obs.get_obstacle_ortho_rects()
+		if ort.size() >= 2:
+			entry["ortho_rects"] = _rect_array_to_dict_list(ort)
+			entry["ortho_outline"] = _vec2_array_to_dict_list(obs.get_obstacle_ortho_outline())
+			if obs.has_method("get_obstacle_ortho_rotation"):
+				entry["ortho_rot"] = obs.get_obstacle_ortho_rotation()
 		elif points.size() >= POLY_MIN_SIDES:
 			entry["points"] = _vec2_array_to_dict_list(points)
 		out.append(entry)

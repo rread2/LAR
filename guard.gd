@@ -267,6 +267,9 @@ func _pick_next_destination() -> void:
 
 
 func _update_view_cone() -> void:
+	# Only the server simulates LOS; clients use polygons from sync_npc_transforms.
+	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		return
 	var inside_q := PhysicsPointQueryParameters2D.new()
 	inside_q.position = global_position
 	inside_q.collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
@@ -325,12 +328,17 @@ func get_cone_half_angle() -> float:
 	return half
 
 
-func apply_remote_state(pos: Vector2, rot: float, elite: bool) -> void:
+func get_view_cone_polygon_for_network() -> PackedVector2Array:
+	return view_cone.polygon.duplicate()
+
+
+func apply_remote_state(pos: Vector2, rot: float, elite: bool, view_cone_local: PackedVector2Array = PackedVector2Array()) -> void:
 	position = pos
 	rotation = rot
 	_last_facing_rad = rot
 	set_elite_orange(elite)
-	_update_view_cone()
+	view_cone.polygon = view_cone_local.duplicate()
+	view_cone.z_index = 11
 
 
 func set_waypoints(points: Array) -> void:
