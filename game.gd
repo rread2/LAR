@@ -62,6 +62,7 @@ const LEVEL_PATROL_Y_MAX := 1380.0
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
 const NUM_GUARDS := 42
 const NUM_ORANGE_ELITE_GUARDS := 5
+const NUM_FLYING_GUARDS := 3
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
 
@@ -128,6 +129,7 @@ var _next_random_swivel_time_msec: int = 0
 var _finish_ambush_hunters_done: bool = false
 # T key: each player may activate hunters at most once per game (peer_id -> true if already used)
 var _player_used_f: Dictionary = {}
+var _player_used_m: Dictionary = {}
 var _used_spawn_positions: Array[Vector2] = []
 var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _delayed_guard_effect_tasks: Array = []
@@ -322,6 +324,7 @@ func start_game() -> void:
 	set_finish_zone_position.rpc(_random_finish_zone_position())
 	_finish_ambush_hunters_done = false
 	_player_used_f = {}
+	_player_used_m = {}
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
 	var idx := 0
@@ -542,6 +545,25 @@ func _is_elite_guard_index(guard_index: int) -> bool:
 	return false
 
 
+func _is_flying_guard_index(guard_index: int) -> bool:
+	var flying_total := mini(NUM_FLYING_GUARDS, NUM_GUARDS)
+	if flying_total <= 0:
+		return false
+	var chosen: Array[int] = []
+	var step := float(NUM_GUARDS) / float(flying_total)
+	for f in flying_total:
+		var idx := int(floor((float(f) + 0.5) * step))
+		idx = clampi(idx, 0, NUM_GUARDS - 1)
+		# Keep flying guards visually distinct from orange elites.
+		while _is_elite_guard_index(idx) and chosen.size() < NUM_GUARDS:
+			idx = (idx + 1) % NUM_GUARDS
+		chosen.append(idx)
+	for pick in chosen:
+		if guard_index == pick:
+			return true
+	return false
+
+
 func _spawn_guards() -> void:
 	if not multiplayer.is_server():
 		return
@@ -553,6 +575,8 @@ func _spawn_guards() -> void:
 		guard.set_waypoints(path)
 		if _is_elite_guard_index(i) and guard.has_method("set_elite_orange"):
 			guard.set_elite_orange(true)
+		if _is_flying_guard_index(i) and guard.has_method("set_flying_guard"):
+			guard.set_flying_guard(true)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
 
@@ -563,7 +587,7 @@ func _finish_goal_center() -> Vector2:
 	return Vector2(6422.0, 600.0)
 
 
-func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator) -> Vector2:
+func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false) -> Vector2:
 	var fc := _finish_goal_center()
 	# Band west of and around the finish (stay inside patrol bounds)
 	var x0 := maxf(LEVEL_PATROL_X_MIN, fc.x - 540.0)
@@ -577,10 +601,12 @@ func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator) -> Vector2:
 		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
 	spawn.y = clampf(spawn.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	if allow_obstacle_overlap:
+		return spawn
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
 
 
-func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int) -> Vector2:
+func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int, allow_obstacle_overlap: bool = false) -> Vector2:
 	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
 	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
 	var n := maxi(1, grid_total)
@@ -601,23 +627,48 @@ func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, gri
 	if spawn.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
 		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	if allow_obstacle_overlap:
+		return spawn
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
 
 
-func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int) -> Vector2:
+func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int, allow_obstacle_overlap: bool = false) -> Vector2:
+	if _is_flying_guard_index(guard_index):
+		return _flying_guard_random_spawn_position(rng)
 	var near_finish_count := mini(GUARDS_SPAWN_NEAR_FINISH, NUM_GUARDS)
 	var grid_total := NUM_GUARDS - near_finish_count
 	if guard_index >= grid_total:
-		return _guard_spawn_near_finish_goal(rng)
-	return _guard_grid_spawn_position(rng, guard_index, grid_total)
+		return _guard_spawn_near_finish_goal(rng, allow_obstacle_overlap)
+	return _guard_grid_spawn_position(rng, guard_index, grid_total, allow_obstacle_overlap)
+
+
+func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
+	# Flying guards should be distributed across the map, but never near player spawn.
+	for _i in 96:
+		var spawn := Vector2(
+			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+		)
+		if spawn.distance_to(START_ZONE_CENTER) >= GUARD_MIN_DISTANCE_FROM_START:
+			return spawn
+	# Fallback clamps to the same safe min distance on X.
+	var fallback := Vector2(
+		rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+		rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	)
+	if fallback.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
+		fallback.x = maxf(fallback.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+		fallback.x = clampf(fallback.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	return fallback
 
 
 func _make_guard_patrol_path(guard_index: int) -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("guard_path") + guard_index * 19349663 + Time.get_ticks_msec()
 	var points: Array = []
+	var flying_guard := _is_flying_guard_index(guard_index)
 	# First waypoint = spawn: grid for most guards; last GUARDS_SPAWN_NEAR_FINISH near the goal
-	points.append(_guard_initial_spawn_position(rng, guard_index))
+	points.append(_guard_initial_spawn_position(rng, guard_index, flying_guard))
 	for j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
 		points.append(Vector2(
 			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
@@ -787,6 +838,7 @@ func _sync_npcs_to_clients() -> void:
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
+	var guard_is_flying: Array = []
 	var guard_view_cones: Array = []
 	var ped_positions := PackedVector2Array()
 	var ped_rotations: Array = []
@@ -799,6 +851,10 @@ func _sync_npcs_to_clients() -> void:
 				guard_is_elite.append(g.is_elite_orange_guard())
 			else:
 				guard_is_elite.append(false)
+			if g.has_method("is_flying_guard"):
+				guard_is_flying.append(g.is_flying_guard())
+			else:
+				guard_is_flying.append(false)
 			if g.has_method("get_view_cone_polygon_for_network"):
 				guard_view_cones.append(g.get_view_cone_polygon_for_network())
 			else:
@@ -812,6 +868,7 @@ func _sync_npcs_to_clients() -> void:
 		guard_positions,
 		guard_rotations,
 		guard_is_elite,
+		guard_is_flying,
 		guard_view_cones,
 		ped_positions,
 		ped_rotations,
@@ -823,6 +880,7 @@ func _sync_npcs_to_clients() -> void:
 			guard_positions,
 			guard_rotations,
 			guard_is_elite,
+			guard_is_flying,
 			guard_view_cones,
 			ped_positions,
 			ped_rotations,
@@ -835,12 +893,13 @@ func sync_npc_transforms(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_is_flying: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 @rpc("reliable")
@@ -848,18 +907,20 @@ func sync_npc_transforms_keyframe(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_is_flying: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 func _apply_npc_transforms(
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
+	guard_is_flying: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
@@ -871,18 +932,21 @@ func _apply_npc_transforms(
 	for i in guards.size():
 		if i < guard_positions.size() and is_instance_valid(guards[i]):
 			var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
+			var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
 			var cone_poly := PackedVector2Array()
 			if i < guard_view_cones.size():
 				var raw_cone: Variant = guard_view_cones[i]
 				if raw_cone is PackedVector2Array:
 					cone_poly = raw_cone as PackedVector2Array
 			if guards[i].has_method("apply_remote_state"):
-				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, cone_poly)
+				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, flying, cone_poly)
 			else:
 				guards[i].position = guard_positions[i]
 				guards[i].rotation = guard_rotations[i]
 				if guards[i].has_method("set_elite_orange"):
 					guards[i].set_elite_orange(elite)
+				if guards[i].has_method("set_flying_guard"):
+					guards[i].set_flying_guard(flying)
 	var peds := pedestrians_container.get_children()
 	for i in peds.size():
 		if i < ped_positions.size() and is_instance_valid(peds[i]):
@@ -923,7 +987,7 @@ func _check_guard_sight() -> void:
 	for guard in guards:
 		if not is_instance_valid(guard):
 			continue
-		if _is_guard_inside_obstacle(guard):
+		if (not (guard.has_method("is_flying_guard") and guard.is_flying_guard())) and _is_guard_inside_obstacle(guard):
 			continue
 		var guard_pos: Vector2 = guard.global_position
 		for player in active_players:
@@ -952,8 +1016,12 @@ func _check_guard_sight() -> void:
 				continue
 			var query := PhysicsRayQueryParameters2D.create(guard_pos, player.global_position)
 			query.exclude = exclude_rids
-			# Keep LOS deterministic: only players + world blockers participate.
-			query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
+			# Flying guards ignore world/door blockers for LOS; non-flying guards remain blocked.
+			if guard.has_method("is_flying_guard") and guard.is_flying_guard():
+				query.collision_mask = 1 << 1
+			else:
+				# Keep LOS deterministic: only players + world blockers participate.
+				query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
 			var result: Dictionary = space.intersect_ray(query)
 			if result.is_empty():
 				continue
@@ -996,6 +1064,30 @@ func request_extra_hits() -> void:
 	if not multiplayer.is_server():
 		return
 	apply_extra_hits_for_peer(multiplayer.get_remote_sender_id())
+
+
+func apply_move_speed_boost_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _game_started or _game_won or _game_failed:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	if _player_used_m.get(peer_id, false):
+		return
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node == null or not is_instance_valid(player_node):
+		return
+	_player_used_m[peer_id] = true
+	if player_node.has_method("apply_move_speed_m_boost"):
+		player_node.apply_move_speed_m_boost.rpc()
+
+
+@rpc("any_peer", "reliable")
+func request_move_speed_boost() -> void:
+	if not multiplayer.is_server():
+		return
+	apply_move_speed_boost_for_peer(multiplayer.get_remote_sender_id())
 
 
 func _seen_by_guard(peer_id: int) -> void:

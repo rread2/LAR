@@ -44,6 +44,8 @@ var _endurance_max: float = SPRINT_ENDURANCE_MAX
 var _endurance_recharge_per_sec: float = SPRINT_RECHARGE_PER_SEC
 var _endurance_recharge_delay_sec: float = SPRINT_RECHARGE_DELAY_SEC
 var _endurance_l_boost_applied: bool = false
+var _move_speed_m_boost_applied: bool = false
+var _move_speed_multiplier: float = 1.0
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
@@ -187,6 +189,7 @@ func _physics_process(delta: float) -> void:
 			input_dir.y -= 1.0
 
 		var effective_speed := MOVE_SPEED
+		effective_speed *= _move_speed_multiplier
 		var level_node := get_tree().current_scene.get_node_or_null("Level")
 		if level_node and level_node.has_method("is_position_in_difficult_terrain") and level_node.is_position_in_difficult_terrain(global_position):
 			effective_speed *= DIFFICULT_TERRAIN_SPEED_MULT
@@ -244,6 +247,12 @@ func _physics_process(delta: float) -> void:
 				g2.request_guard_swivel_near_players()
 		if Input.is_action_just_pressed("boost_endurance_l"):
 			_apply_endurance_l_boost()
+		if Input.is_action_just_pressed("boost_speed_m"):
+			var g5 = _get_game()
+			if multiplayer.is_server():
+				g5.apply_move_speed_boost_for_peer(int(name))
+			else:
+				g5.request_move_speed_boost.rpc_id(1)
 	else:
 		# Server must use the latest synced position for guard sight / raycasts. Lerp looks smooth on
 		# clients watching remote players but lags server truth vs the owning client's real position,
@@ -321,3 +330,11 @@ func eliminate() -> void:
 	velocity = Vector2.ZERO
 	modulate = Color(0.5, 0.5, 0.5)
 	queue_redraw()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func apply_move_speed_m_boost() -> void:
+	if _move_speed_m_boost_applied:
+		return
+	_move_speed_m_boost_applied = true
+	_move_speed_multiplier *= 2.0
