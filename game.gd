@@ -60,9 +60,9 @@ const LEVEL_PATROL_X_MAX := 6487.0  # level width 6552 minus margin
 const LEVEL_PATROL_Y_MIN := 60.0
 const LEVEL_PATROL_Y_MAX := 1380.0
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
-const NUM_GUARDS := 42
-const NUM_ORANGE_ELITE_GUARDS := 5
-const NUM_FLYING_GUARDS := 3
+const NUM_GUARDS := 46
+const NUM_ORANGE_ELITE_GUARDS := 7
+const NUM_FLYING_GUARDS := 5
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
 
@@ -115,6 +115,7 @@ const PEDESTRIAN_TOUCH_HALF := Vector2(7.8, 11.4)
 const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
+const FINISH_SPAWN_RIGHTMOST_5_CHANCE := 0.75
 const NPC_KEYFRAME_INTERVAL_TICKS := 30
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
 const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
@@ -228,7 +229,9 @@ func _random_finish_zone_position() -> Vector2:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = Time.get_ticks_usec()
 	var half := _finish_zone_half_extents()
-	var x_min := maxf(LEVEL_PLAY_WIDTH * 0.75, half.x)
+	var use_rightmost_five := rng.randf() < FINISH_SPAWN_RIGHTMOST_5_CHANCE
+	var x_band_ratio := 0.95 if use_rightmost_five else 0.75
+	var x_min := maxf(LEVEL_PLAY_WIDTH * x_band_ratio, half.x)
 	var x_max := LEVEL_PLAY_WIDTH - half.x
 	var y_min := half.y
 	var y_max := LEVEL_PLAY_HEIGHT - half.y

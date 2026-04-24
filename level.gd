@@ -22,9 +22,23 @@ const PERIMETER_MAX := 3000.0
 const BOUNDARY_OBSTACLE_PERIMETER_MIN := 1000.0
 
 # Fewer obstacles, spread out, so multiple paths to finish are possible
-const OBSTACLE_COUNT := 260
+const OBSTACLE_COUNT := 286
 const BOUNDARY_OBSTACLES_PER_EDGE := 3
 const PLACEMENT_ATTEMPTS := 5
+const SPECIAL_OBSTACLE_WIDTH_MIN := 150.0
+const SPECIAL_OBSTACLE_WIDTH_MAX := 300.0
+const SPECIAL_OBSTACLE_HEIGHT_MIN := 500.0
+const SPECIAL_OBSTACLE_HEIGHT_MAX := 700.0
+const SPECIAL_OBSTACLE_MIN_PER_EDGE := 2
+const SPECIAL_OBSTACLE_MAX_PER_EDGE := 5
+const SPECIAL_OBSTACLE_INWARD_SPAWN_CHANCE := 0.15
+const SPECIAL_OBSTACLE_INWARD_OFFSET := 20.0
+const SPECIAL_OBSTACLE_SPAWN_X_TOP := [
+	900.0, 1500.0, 2100.0, 2700.0, 3300.0, 3900.0, 4500.0, 5100.0, 5700.0, 6300.0
+]
+const SPECIAL_OBSTACLE_SPAWN_X_BOTTOM := [
+	1200.0, 1800.0, 2400.0, 3000.0, 3600.0, 4200.0, 4800.0, 5400.0, 6000.0, 6480.0
+]
 # Minimum gap between obstacle edges (increases effective spacing)
 const MIN_GAP_BETWEEN_OBSTACLES := 60.0
 const DIFFICULT_TERRAIN_GROUP_COUNT := 6
@@ -605,6 +619,7 @@ func _rebuild_obstacles_from_entries(entries: Array) -> void:
 		var pts := _dict_list_to_vec2_array(raw_pts)
 		var raw_ort: Variant = (e as Dictionary).get("ortho_rects", [])
 		var ort_rects := _dict_list_to_rect_array(raw_ort)
+		pos = _clamp_obstacle_center_within_bounds(pos, size)
 		var obs := OBSTACLE_SCENE.instantiate()
 		obs.position = pos
 		obs.name = "Obs%d" % count
@@ -645,6 +660,14 @@ func _rects_too_close(pos_a: Vector2, size_a: Vector2, pos_b: Vector2, size_b: V
 	return true
 
 
+func _clamp_obstacle_center_within_bounds(center: Vector2, size: Vector2) -> Vector2:
+	var half := size * 0.5
+	return Vector2(
+		clampf(center.x, half.x, LEVEL_WIDTH - half.x),
+		clampf(center.y, half.y, LEVEL_HEIGHT - half.y)
+	)
+
+
 func _spawn_obstacles() -> void:
 	var obstacles_node: Node2D = $Obstacles
 	var rng := RandomNumberGenerator.new()
@@ -652,6 +675,8 @@ func _spawn_obstacles() -> void:
 
 	var placed: Array = []  # [{ "position": Vector2, "size": Vector2 }, ...]
 	var count := 0
+
+	count = _spawn_special_obstacles(obstacles_node, rng, placed, count)
 
 	for i in OBSTACLE_COUNT:
 		var placed_this: bool = false
@@ -672,6 +697,7 @@ func _spawn_obstacles() -> void:
 				rng.randf_range(cx_min, cx_max),
 				rng.randf_range(cy_min, cy_max)
 			)
+			pos = _clamp_obstacle_center_within_bounds(pos, size)
 			var too_close: bool = false
 			for entry in placed:
 				if _rects_too_close(pos, size, entry["position"], entry["size"]):
@@ -685,6 +711,76 @@ func _spawn_obstacles() -> void:
 				break
 		# If all 5 attempts overlapped, skip this obstacle (no placed_this)
 	_spawn_boundary_obstacles(obstacles_node, rng, placed, count)
+
+
+func _spawn_special_obstacles(obstacles_node: Node2D, rng: RandomNumberGenerator, placed: Array, starting_count: int) -> int:
+	var count := starting_count
+	count = _spawn_special_obstacles_for_edge(
+		obstacles_node,
+		rng,
+		placed,
+		count,
+		SPECIAL_OBSTACLE_SPAWN_X_TOP.duplicate(),
+		true
+	)
+	count = _spawn_special_obstacles_for_edge(
+		obstacles_node,
+		rng,
+		placed,
+		count,
+		SPECIAL_OBSTACLE_SPAWN_X_BOTTOM.duplicate(),
+		false
+	)
+	return count
+
+
+func _spawn_special_obstacles_for_edge(
+	obstacles_node: Node2D,
+	rng: RandomNumberGenerator,
+	placed: Array,
+	starting_count: int,
+	spawn_x_points: Array,
+	touch_top_boundary: bool
+) -> int:
+	var count := starting_count
+	if spawn_x_points.is_empty():
+		return count
+	spawn_x_points.shuffle()
+	var desired_count := rng.randi_range(SPECIAL_OBSTACLE_MIN_PER_EDGE, SPECIAL_OBSTACLE_MAX_PER_EDGE)
+	desired_count = mini(desired_count, spawn_x_points.size())
+	var spawned := 0
+	for x0 in spawn_x_points:
+		var size := Vector2(
+			rng.randf_range(SPECIAL_OBSTACLE_WIDTH_MIN, SPECIAL_OBSTACLE_WIDTH_MAX),
+			rng.randf_range(SPECIAL_OBSTACLE_HEIGHT_MIN, SPECIAL_OBSTACLE_HEIGHT_MAX)
+		)
+		var x := clampf(float(x0), size.x * 0.5, LEVEL_WIDTH - size.x * 0.5)
+		var inward_offset := SPECIAL_OBSTACLE_INWARD_OFFSET if rng.randf() < SPECIAL_OBSTACLE_INWARD_SPAWN_CHANCE else 0.0
+		var center_y := (size.y * 0.5 + inward_offset) if touch_top_boundary else (LEVEL_HEIGHT - size.y * 0.5 - inward_offset)
+		var pos := _clamp_obstacle_center_within_bounds(Vector2(x, center_y), size)
+		var too_close := false
+		for entry in placed:
+			if _rects_overlap(pos, size, entry["position"], entry["size"]):
+				too_close = true
+				break
+		if too_close:
+			continue
+		var generated := {
+			"size": size,
+			"use_poly": false,
+			"poly_ob": PackedVector2Array(),
+			"use_ortho": false,
+			"ortho_ol": PackedVector2Array(),
+			"ortho_rects": [],
+			"ortho_rot": 0.0,
+		}
+		placed.append({"position": pos, "size": size})
+		_spawn_obstacle_instance(obstacles_node, generated, pos, count)
+		count += 1
+		spawned += 1
+		if spawned >= desired_count:
+			break
+	return count
 
 
 func _generate_obstacle_shape(rng: RandomNumberGenerator, perimeter_min: float = PERIMETER_MIN) -> Dictionary:
@@ -798,6 +894,7 @@ func _spawn_boundary_obstacles(obstacles_node: Node2D, rng: RandomNumberGenerato
 					continue
 				var cy := half.y if bool(edge["top"]) else LEVEL_HEIGHT - half.y
 				var pos := Vector2(rng.randf_range(cx_min, cx_max), cy)
+				pos = _clamp_obstacle_center_within_bounds(pos, size)
 				var too_close := false
 				for entry in placed:
 					if _rects_too_close(pos, size, entry["position"], entry["size"]):
