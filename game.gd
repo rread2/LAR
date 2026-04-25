@@ -56,13 +56,15 @@ const IMMUNITY_MSEC := 4000
 
 # Playing area (level) bounds for guard patrol waypoints (X +30%)
 const LEVEL_PATROL_X_MIN := 780.0
-const LEVEL_PATROL_X_MAX := 6487.0  # level width 6552 minus margin
+const LEVEL_PATROL_X_MAX := 6028.36  # level width 6093.36 minus margin
 const LEVEL_PATROL_Y_MIN := 60.0
 const LEVEL_PATROL_Y_MAX := 1380.0
+const GUARD_PATROL_EDGE_SAMPLE_CHANCE := 0.68
+const GUARD_PATROL_EDGE_BAND_RATIO := 0.2
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
-const NUM_GUARDS := 46
-const NUM_ORANGE_ELITE_GUARDS := 7
-const NUM_FLYING_GUARDS := 5
+const NUM_GUARDS := 39
+const NUM_ORANGE_ELITE_GUARDS := 6
+const NUM_FLYING_GUARDS := 4
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
 
@@ -81,8 +83,13 @@ var _game_failed: bool = false
 # Mission 2: briefcase carrier (synced via RPC so all clients agree)
 var _briefcase_carrier_peer_id: int = 1
 var _briefcase: Node2D = null
+var _briefcase_drop_owner_peer_id: int = BRIEFCASE_DROPPED_CARRIER_ID
+var _briefcase_drop_owner_must_reenter_pickup: bool = false
 
 const TRANSFER_DISTANCE := 80.0
+const BRIEFCASE_DROPPED_CARRIER_ID := -1
+const BRIEFCASE_PICKUP_DISTANCE := 28.0
+const BRIEFCASE_DROPPED_Z_INDEX := 500
 # Hunter vs player elimination uses oriented footprint → world AABB (matches side-view art, any rotation)
 # Player: player.gd _draw (wider arms at sides) ~ x∈[-8,8], y∈[-16,18]
 const PLAYER_HUNTER_HIT_HALF := Vector2(8.5, 17.0)
@@ -90,7 +97,7 @@ const PLAYER_HUNTER_HIT_HALF := Vector2(8.5, 17.0)
 const HUNTER_HIT_HALF := Vector2(8.56, 12.84)
 
 # Level size (match level.gd / pedestrian.gd) for spawn clamping
-const LEVEL_PLAY_WIDTH := 6552.0
+const LEVEL_PLAY_WIDTH := 6093.36
 const LEVEL_PLAY_HEIGHT := 1440.0
 # Player within this distance of finish center triggers ambush hunters (once per game)
 const FINISH_APPROACH_DISTANCE := 1050.0
@@ -673,17 +680,59 @@ func _make_guard_patrol_path(guard_index: int) -> Array:
 	# First waypoint = spawn: grid for most guards; last GUARDS_SPAWN_NEAR_FINISH near the goal
 	points.append(_guard_initial_spawn_position(rng, guard_index, flying_guard))
 	for j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
-		points.append(Vector2(
-			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
-			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
-		))
+		points.append(_edge_weighted_patrol_waypoint(rng))
 	return points
+
+
+func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Vector2:
+	var x_min := LEVEL_PATROL_X_MIN
+	var x_max := LEVEL_PATROL_X_MAX
+	var y_min := LEVEL_PATROL_Y_MIN
+	var y_max := LEVEL_PATROL_Y_MAX
+	var patrol_w := x_max - x_min
+	var patrol_h := y_max - y_min
+	var band_w := maxf(60.0, patrol_w * GUARD_PATROL_EDGE_BAND_RATIO)
+	var band_h := maxf(60.0, patrol_h * GUARD_PATROL_EDGE_BAND_RATIO)
+	var p := Vector2(
+		rng.randf_range(x_min, x_max),
+		rng.randf_range(y_min, y_max)
+	)
+	if rng.randf() < GUARD_PATROL_EDGE_SAMPLE_CHANCE:
+		var edge_pick := rng.randi_range(0, 3)
+		match edge_pick:
+			0: # Left edge band
+				p = Vector2(
+					rng.randf_range(x_min, minf(x_max, x_min + band_w)),
+					rng.randf_range(y_min, y_max)
+				)
+			1: # Right edge band
+				p = Vector2(
+					rng.randf_range(maxf(x_min, x_max - band_w), x_max),
+					rng.randf_range(y_min, y_max)
+				)
+			2: # Top edge band
+				p = Vector2(
+					rng.randf_range(x_min, x_max),
+					rng.randf_range(y_min, minf(y_max, y_min + band_h))
+				)
+			_: # Bottom edge band
+				p = Vector2(
+					rng.randf_range(x_min, x_max),
+					rng.randf_range(maxf(y_min, y_max - band_h), y_max)
+				)
+	# Keep non-flying patrol waypoints away from player spawn lane.
+	if p.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
+		p.x = maxf(p.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+	return Vector2(
+		clampf(p.x, x_min, x_max),
+		clampf(p.y, y_min, y_max)
+	)
 
 
 func _spawn_pedestrians() -> void:
 	if not multiplayer.is_server():
 		return
-	const N := 25
+	const N := 15
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	for i in N:
@@ -702,11 +751,14 @@ func _spawn_briefcase() -> void:
 	_briefcase_carrier_peer_id = Lobby.briefcase_carrier_peer_id
 	_briefcase = BRIEFCASE_SCENE.instantiate()
 	_briefcase.name = "Briefcase"
+	_briefcase.z_as_relative = false
 	var carrier_node: Node = players_container.get_node_or_null(str(_briefcase_carrier_peer_id))
 	if carrier_node:
 		carrier_node.add_child(_briefcase)
+		_briefcase.z_index = 0
 	else:
 		players_container.add_child(_briefcase)
+		_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
 	# Clients need to create their own briefcase (server already has it)
 	spawn_briefcase_at_carrier.rpc(_briefcase_carrier_peer_id)
 
@@ -719,11 +771,14 @@ func spawn_briefcase_at_carrier(carrier_peer_id: int) -> void:
 	_briefcase_carrier_peer_id = carrier_peer_id
 	_briefcase = BRIEFCASE_SCENE.instantiate()
 	_briefcase.name = "Briefcase"
+	_briefcase.z_as_relative = false
 	var carrier_node: Node = players_container.get_node_or_null(str(carrier_peer_id))
 	if carrier_node:
 		carrier_node.add_child(_briefcase)
+		_briefcase.z_index = 0
 	else:
 		players_container.add_child(_briefcase)
+		_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
 
 
 func _process(_delta: float) -> void:
@@ -736,6 +791,7 @@ func _physics_process(_delta: float) -> void:
 		return
 	if multiplayer.is_server():
 		_process_delayed_guard_effect_tasks()
+		_update_dropped_briefcase_pickup()
 		_check_player_pedestrian_touch_effects()
 		_check_mission_time_limit()
 		_check_guard_sight()
@@ -829,7 +885,9 @@ func _update_ui() -> void:
 
 	if mission == 2:
 		if local_id == _briefcase_carrier_peer_id:
-			briefcase_label.text = "Carrying briefcase. Press F to transfer."
+			briefcase_label.text = "Carrying briefcase. Press F to drop."
+		elif _briefcase_carrier_peer_id == BRIEFCASE_DROPPED_CARRIER_ID:
+			briefcase_label.text = "Briefcase dropped. Touch it to pick it up."
 		else:
 			briefcase_label.text = ""
 		briefcase_label.show()
@@ -1107,6 +1165,7 @@ func _seen_by_guard(peer_id: int) -> void:
 	var elim_th := _strike_elimination_threshold(peer_id)
 	player_node.apply_guard_strike_feedback.rpc(_player_strikes[peer_id], _player_immune_until[peer_id], _player_strikes[peer_id] < elim_th)
 	if _player_strikes[peer_id] >= elim_th:
+		_drop_briefcase_if_carrier_eliminated(peer_id)
 		_player_eliminated[peer_id] = true
 		player_node.eliminate.rpc()
 
@@ -1123,6 +1182,7 @@ func _check_mission_time_limit() -> void:
 			continue
 		var player_node: Node = players_container.get_node_or_null(str(peer_id))
 		if player_node:
+			_drop_briefcase_if_carrier_eliminated(peer_id)
 			_player_eliminated[peer_id] = true
 			player_node.eliminate.rpc()
 	_mission_deadline_msec = 0
@@ -1188,32 +1248,117 @@ func _return_to_lobby() -> void:
 func request_transfer_briefcase() -> void:
 	if not multiplayer.is_server():
 		return
-	var from_peer: int = multiplayer.get_remote_sender_id()
-	if from_peer != _briefcase_carrier_peer_id:
+	var sender_id := multiplayer.get_remote_sender_id()
+	_request_drop_briefcase_from_peer(sender_id)
+
+
+func request_drop_briefcase_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
 		return
-	if _player_eliminated.get(from_peer, true):
+	_request_drop_briefcase_from_peer(peer_id)
+
+
+func _request_drop_briefcase_from_peer(peer_id: int) -> void:
+	if peer_id != _briefcase_carrier_peer_id:
 		return
-	var carrier_node: Node = players_container.get_node_or_null(str(from_peer))
+	if _player_eliminated.get(peer_id, true):
+		return
+	var carrier_node: Node = players_container.get_node_or_null(str(peer_id))
 	if not carrier_node or not _briefcase or not is_instance_valid(_briefcase):
 		return
-	var carrier_pos: Vector2 = (carrier_node as Node2D).global_position
-	var best_other: Node = null
-	var best_dist := TRANSFER_DISTANCE
+	_drop_briefcase_from_carrier(peer_id)
+
+
+func _drop_briefcase_if_carrier_eliminated(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if Lobby.selected_mission != 2:
+		return
+	if peer_id != _briefcase_carrier_peer_id:
+		return
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var carrier_node := players_container.get_node_or_null(str(peer_id)) as Node2D
+	if carrier_node == null or not is_instance_valid(carrier_node):
+		return
+	_drop_briefcase_from_carrier(peer_id)
+
+
+func _drop_briefcase_from_carrier(carrier_peer_id: int) -> void:
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var carrier_node := players_container.get_node_or_null(str(carrier_peer_id)) as Node2D
+	if carrier_node == null or not is_instance_valid(carrier_node):
+		return
+	var drop_pos := carrier_node.global_position
+	var old_parent := _briefcase.get_parent()
+	if old_parent:
+		old_parent.remove_child(_briefcase)
+	players_container.add_child(_briefcase)
+	_briefcase.global_position = drop_pos
+	_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
+	_briefcase_carrier_peer_id = BRIEFCASE_DROPPED_CARRIER_ID
+	_reset_briefcase_drop_state(carrier_peer_id, true)
+	set_briefcase_dropped.rpc(drop_pos, carrier_peer_id)
+
+
+func _update_dropped_briefcase_pickup() -> void:
+	if _briefcase_carrier_peer_id != BRIEFCASE_DROPPED_CARRIER_ID:
+		return
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var briefcase_pos := _briefcase.global_position
+	var pickup_d_sq := BRIEFCASE_PICKUP_DISTANCE * BRIEFCASE_PICKUP_DISTANCE
 	for child in players_container.get_children():
-		if child == carrier_node:
+		var player_node := child as Node2D
+		if player_node == null or not is_instance_valid(player_node):
 			continue
-		var pid: int = int(child.name)
+		var pid := int(player_node.name)
 		if _player_eliminated.get(pid, true):
 			continue
-		var d: float = (child as Node2D).global_position.distance_to(carrier_pos)
-		if d < best_dist:
-			best_dist = d
-			best_other = child
-	if best_other:
-		_briefcase.get_parent().remove_child(_briefcase)
-		best_other.add_child(_briefcase)
-		_briefcase_carrier_peer_id = int(best_other.name)
-		set_briefcase_carrier.rpc(_briefcase_carrier_peer_id)
+		var dist_sq := player_node.global_position.distance_squared_to(briefcase_pos)
+		if pid == _briefcase_drop_owner_peer_id and _briefcase_drop_owner_must_reenter_pickup:
+			if dist_sq <= pickup_d_sq:
+				continue
+			_briefcase_drop_owner_must_reenter_pickup = false
+		if dist_sq <= pickup_d_sq:
+			_set_briefcase_carrier_internal(pid)
+			set_briefcase_carrier.rpc(pid)
+			return
+
+
+func _set_briefcase_carrier_internal(peer_id: int) -> void:
+	_briefcase_carrier_peer_id = peer_id
+	_reset_briefcase_drop_state(BRIEFCASE_DROPPED_CARRIER_ID, false)
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var new_carrier := players_container.get_node_or_null(str(peer_id))
+	if new_carrier and _briefcase.get_parent() != new_carrier:
+		var old_parent: Node = _briefcase.get_parent()
+		if old_parent:
+			old_parent.remove_child(_briefcase)
+		new_carrier.add_child(_briefcase)
+	_briefcase.position = Vector2.ZERO
+	_briefcase.z_index = 0
+
+
+@rpc("reliable", "call_local")
+func set_briefcase_dropped(world_pos: Vector2, drop_owner_peer_id: int) -> void:
+	_briefcase_carrier_peer_id = BRIEFCASE_DROPPED_CARRIER_ID
+	_reset_briefcase_drop_state(drop_owner_peer_id, true)
+	if not _briefcase or not is_instance_valid(_briefcase):
+		return
+	var old_parent: Node = _briefcase.get_parent()
+	if old_parent:
+		old_parent.remove_child(_briefcase)
+	players_container.add_child(_briefcase)
+	_briefcase.global_position = world_pos
+	_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
+
+
+func _reset_briefcase_drop_state(owner_peer_id: int, must_reenter_pickup: bool) -> void:
+	_briefcase_drop_owner_peer_id = owner_peer_id
+	_briefcase_drop_owner_must_reenter_pickup = must_reenter_pickup
 
 
 @rpc("any_peer", "reliable", "call_local")
@@ -1528,6 +1673,7 @@ func _check_hunter_contact() -> void:
 				continue
 			var player_aabb := _world_hit_aabb(player, PLAYER_HUNTER_HIT_HALF)
 			if hunter_aabb.intersects(player_aabb, true):
+				_drop_briefcase_if_carrier_eliminated(pid)
 				_player_eliminated[pid] = true
 				player.eliminate.rpc()
 				var next: Node2D = _get_nearest_non_eliminated_player(ped_pos)
@@ -1561,15 +1707,7 @@ func _check_player_pedestrian_touch_effects() -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func set_briefcase_carrier(peer_id: int) -> void:
-	_briefcase_carrier_peer_id = peer_id
-	if not _briefcase or not is_instance_valid(_briefcase):
-		return
-	var new_carrier: Node = players_container.get_node_or_null(str(peer_id))
-	if new_carrier and _briefcase.get_parent() != new_carrier:
-		var old_parent: Node = _briefcase.get_parent()
-		if old_parent:
-			old_parent.remove_child(_briefcase)
-		new_carrier.add_child(_briefcase)
+	_set_briefcase_carrier_internal(peer_id)
 
 
 func _spawn_player(peer_id: int, spawn_index: int) -> void:

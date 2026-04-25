@@ -6,7 +6,7 @@ const OBSTACLE_SCENE := preload("res://obstacle.tscn")
 
 # Level size (height doubled)
 const LEVEL_HEIGHT := 1440.0
-const LEVEL_WIDTH := 6552.0
+const LEVEL_WIDTH := 6093.36
 
 # Play area (avoid start left and finish right) — used for random obstacle positions
 const SPAWN_X_MIN := 520.0  # 400 * 1.3
@@ -22,7 +22,7 @@ const PERIMETER_MAX := 3000.0
 const BOUNDARY_OBSTACLE_PERIMETER_MIN := 1000.0
 
 # Fewer obstacles, spread out, so multiple paths to finish are possible
-const OBSTACLE_COUNT := 286
+const OBSTACLE_COUNT := 266
 const BOUNDARY_OBSTACLES_PER_EDGE := 3
 const PLACEMENT_ATTEMPTS := 5
 const SPECIAL_OBSTACLE_WIDTH_MIN := 150.0

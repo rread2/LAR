@@ -227,10 +227,13 @@ func _physics_process(delta: float) -> void:
 
 		update_position.rpc(position)
 
-		# Mission 2: transfer briefcase when adjacent to another player
-		if Lobby.selected_mission == 2 and int(name) == _get_game()._briefcase_carrier_peer_id:
-			if Input.is_action_just_pressed("transfer_briefcase"):
-				_get_game().request_transfer_briefcase.rpc_id(1)
+		# Briefcase drop (F via transfer_briefcase action). Server validates current carrier.
+		if Input.is_action_just_pressed("transfer_briefcase"):
+			var g3 = _get_game()
+			if multiplayer.is_server():
+				g3.request_drop_briefcase_for_peer(int(name))
+			else:
+				g3.request_transfer_briefcase.rpc_id(1)
 		# Activate 2 closest pedestrians per player as hunters (T key)
 		if Input.is_action_just_pressed("activate_hunters"):
 			_get_game().request_activate_hunters.rpc_id(1)
