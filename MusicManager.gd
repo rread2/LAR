@@ -40,3 +40,7 @@ func play_chase() -> void:
 	_ambient_player.stop()
 	if _chase_player.stream:
 		_chase_player.play()
+
+
+func stop_ambient() -> void:
+	_ambient_player.stop()

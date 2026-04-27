@@ -1476,7 +1476,10 @@ func _show_end_summary() -> void:
 		else:
 			end_summary_winners_label.text = ""
 	if end_summary_continue_button:
-		end_summary_continue_button.visible = multiplayer.is_server()
+		if Lobby.single_mission_mode:
+			end_summary_continue_button.visible = multiplayer.is_server()
+		else:
+			end_summary_continue_button.visible = Lobby.is_captain_peer(multiplayer.get_unique_id())
 
 
 func _envelope_winners_summary_text() -> String:

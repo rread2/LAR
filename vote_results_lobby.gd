@@ -20,7 +20,6 @@ func _ready() -> void:
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
 	Lobby.full_game_vote_submissions_updated.connect(_on_full_game_vote_submissions_updated)
-	start_mission_button.visible = multiplayer.is_server()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
@@ -68,13 +67,13 @@ func _refresh_ui() -> void:
 	vote_outcome_label.text = "Vote Passes" if vote_passes else "Vote Fails"
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_is_captain: bool = Lobby.is_captain_peer(local_id)
-	start_mission_button.visible = vote_passes and multiplayer.is_server()
+	start_mission_button.visible = vote_passes and local_is_captain
 	acknowledge_button.visible = (not vote_passes) and local_is_captain
 	if vote_passes:
-		if multiplayer.is_server():
-			status_label.text = "Host can start the mission."
+		if local_is_captain:
+			status_label.text = "Captain can start the mission."
 		else:
-			status_label.text = "Waiting for host to start mission."
+			status_label.text = "Waiting for Captain to start mission."
 	else:
 		if local_is_captain:
 			status_label.text = "Vote failed. Captain can acknowledge and return to round lobby."
@@ -107,7 +106,21 @@ func _on_full_game_vote_submissions_updated() -> void:
 
 
 func _on_start_mission_pressed() -> void:
+	if not _has_multiplayer_peer():
+		return
+	if multiplayer.is_server():
+		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
+			Lobby.load_game.rpc("res://game.tscn")
+		return
+	request_start_mission_from_results.rpc_id(1)
+
+
+@rpc("any_peer", "reliable")
+func request_start_mission_from_results() -> void:
 	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if not Lobby.is_captain_peer(sender_id):
 		return
 	Lobby.load_game.rpc("res://game.tscn")
 
@@ -133,6 +146,7 @@ func request_acknowledge_vote_failure() -> void:
 
 
 func _return_to_round_lobby_for_all() -> void:
+	Lobby.advance_full_game_captain_rotation()
 	Lobby.load_game.rpc("res://full_game_lobby.tscn")
 
 

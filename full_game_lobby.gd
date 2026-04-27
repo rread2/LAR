@@ -13,6 +13,7 @@ extends Control
 
 
 func _ready() -> void:
+	MusicManager.stop_ambient()
 	start_mission_button.pressed.connect(_on_start_mission_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)

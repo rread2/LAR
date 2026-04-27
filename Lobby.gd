@@ -72,6 +72,8 @@ var show_round_lobby_on_next_main_load: bool = false
 var full_game_player_order: Array = []
 ## Server authoritative captain assignment for full game.
 var captain_peer_id: int = 0
+## First captain assigned for this full-game session (start of rotation cycle).
+var initial_full_game_captain_peer_id: int = 0
 ## Server authoritative full-game duty assignment keyed by peer_id ("Mission"/"Support").
 var full_game_mission_states_by_peer: Dictionary = {}
 ## Server authoritative vote choice by peer_id ("Approve"/"Reject").
@@ -128,6 +130,7 @@ func create_game() -> Error:
 	local_primary_state = PRIMARY_STATE_HUMAN
 	full_game_player_order.clear()
 	captain_peer_id = 0
+	initial_full_game_captain_peer_id = 0
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
@@ -148,6 +151,7 @@ func remove_multiplayer_peer() -> void:
 	local_primary_state = PRIMARY_STATE_HUMAN
 	full_game_player_order.clear()
 	captain_peer_id = 0
+	initial_full_game_captain_peer_id = 0
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
@@ -230,6 +234,8 @@ func _on_player_disconnected(id: int) -> void:
 		captain_peer_id = 0
 		if multiplayer.is_server():
 			assign_full_game_captain_if_needed()
+	if initial_full_game_captain_peer_id == id:
+		initial_full_game_captain_peer_id = 0
 	if full_game_mission_states_by_peer.has(id):
 		full_game_mission_states_by_peer.erase(id)
 		if multiplayer.is_server():
@@ -380,6 +386,7 @@ func _on_server_disconnected() -> void:
 	local_primary_state = PRIMARY_STATE_HUMAN
 	full_game_player_order.clear()
 	captain_peer_id = 0
+	initial_full_game_captain_peer_id = 0
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
@@ -465,6 +472,30 @@ func assign_full_game_captain_if_needed() -> void:
 			return
 		first_pid = int(ordered_now[0])
 	captain_peer_id = first_pid
+	if initial_full_game_captain_peer_id == 0:
+		initial_full_game_captain_peer_id = captain_peer_id
+	_broadcast_captain_assignment()
+
+
+func advance_full_game_captain_rotation() -> void:
+	if not multiplayer.is_server():
+		return
+	var ordered_ids: Array = get_full_game_ordered_peer_ids()
+	if ordered_ids.is_empty():
+		return
+	if captain_peer_id == 0 or not players.has(captain_peer_id):
+		assign_full_game_captain_if_needed()
+		return
+	var current_idx: int = ordered_ids.find(captain_peer_id)
+	if current_idx < 0:
+		# Fallback: continue from initial captain if available.
+		current_idx = ordered_ids.find(initial_full_game_captain_peer_id)
+	if current_idx < 0:
+		current_idx = -1
+	var next_idx: int = (current_idx + 1) % ordered_ids.size()
+	captain_peer_id = int(ordered_ids[next_idx])
+	if initial_full_game_captain_peer_id == 0 and not ordered_ids.is_empty():
+		initial_full_game_captain_peer_id = int(ordered_ids[0])
 	_broadcast_captain_assignment()
 
 
@@ -965,6 +996,7 @@ func advance_full_game_round() -> void:
 	if single_mission_mode:
 		return
 	full_game_rounds_completed += 1
+	advance_full_game_captain_rotation()
 	set_selected_mission((selected_mission % 3) + 1)
 	full_game_consecutive_vote_failures = 0
 	reset_full_game_vote_progress()
