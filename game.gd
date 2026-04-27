@@ -1584,10 +1584,9 @@ func _on_end_summary_continue_pressed() -> void:
 		return
 	if multiplayer.is_server():
 		var full_game_round_lobby: bool = not Lobby.single_mission_mode
-		var round_count: int = Lobby.full_game_rounds_completed
-		if full_game_round_lobby:
-			round_count += 1
-		continue_to_lobby.rpc(full_game_round_lobby, round_count)
+		if full_game_round_lobby and _game_won:
+			Lobby.advance_full_game_round()
+		continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
 	else:
 		request_continue_to_lobby.rpc_id(1)
 
@@ -1597,7 +1596,7 @@ func request_continue_to_lobby() -> void:
 	if not multiplayer.is_server():
 		return
 	var full_game_round_lobby: bool = not Lobby.single_mission_mode
-	if not Lobby.single_mission_mode:
+	if full_game_round_lobby and _game_won:
 		Lobby.advance_full_game_round()
 	continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
 

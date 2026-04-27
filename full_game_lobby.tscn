@@ -33,6 +33,11 @@ layout_mode = 2
 text = "Upcoming mission: 1"
 horizontal_alignment = 1
 
+[node name="AssignmentRuleLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+
 [node name="PlayersLabel" type="Label" parent="CenterContainer/VBoxContainer"]
 layout_mode = 2
 text = "Players:"

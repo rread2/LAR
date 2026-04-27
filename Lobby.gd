@@ -429,9 +429,24 @@ func assign_full_game_primary_states_if_needed() -> void:
 		return
 	var peer_ids := players.keys()
 	peer_ids.sort()
-	for pid_v in peer_ids:
-		var pid: int = int(pid_v)
-		_set_primary_state_for_peer(pid, _random_primary_state())
+	if peer_ids.size() >= 5 and peer_ids.size() <= 10:
+		# Full-game balancing rules:
+		# - 5 players: 3 Human, 2 Hybrid
+		# - 6 players: 4 Human, 2 Hybrid
+		# - 7 players: 4 Human, 3 Hybrid
+		# - 8 players: 5 Human, 3 Hybrid
+		# - 9 players: 6 Human, 3 Hybrid
+		# - 10 players: 6 Human, 4 Hybrid
+		peer_ids.shuffle()
+		var hybrid_target: int = 2 if peer_ids.size() <= 6 else (3 if peer_ids.size() <= 9 else 4)
+		for i in peer_ids.size():
+			var pid: int = int(peer_ids[i])
+			var state_name: String = PRIMARY_STATE_HYBRID if i < hybrid_target else PRIMARY_STATE_HUMAN
+			_set_primary_state_for_peer(pid, state_name)
+	else:
+		for pid_v in peer_ids:
+			var pid: int = int(pid_v)
+			_set_primary_state_for_peer(pid, _random_primary_state())
 	for pid_v in peer_ids:
 		_send_primary_state_to_peer(int(pid_v))
 
@@ -516,6 +531,36 @@ func get_full_game_mission_state_for_peer(peer_id: int) -> String:
 	if state_name != FULL_GAME_MISSION_STATE_SUPPORT:
 		return FULL_GAME_MISSION_STATE_MISSION
 	return FULL_GAME_MISSION_STATE_SUPPORT
+
+
+func is_five_player_mission_one_duty_rule_required() -> bool:
+	return (
+		not single_mission_mode
+		and selected_mission == 1
+		and players.size() == 5
+	)
+
+
+func get_full_game_duty_state_counts() -> Dictionary:
+	var active_count: int = 0
+	var support_count: int = 0
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_SUPPORT:
+			support_count += 1
+		else:
+			active_count += 1
+	return {
+		"active": active_count,
+		"support": support_count
+	}
+
+
+func is_five_player_mission_one_duty_rule_satisfied() -> bool:
+	if not is_five_player_mission_one_duty_rule_required():
+		return true
+	var counts: Dictionary = get_full_game_duty_state_counts()
+	return int(counts.get("active", 0)) == 2 and int(counts.get("support", 0)) == 3
 
 
 func _set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: String) -> void:

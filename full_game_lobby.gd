@@ -2,6 +2,7 @@ extends Control
 
 @onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
 @onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
+@onready var assignment_rule_label: Label = $CenterContainer/VBoxContainer/AssignmentRuleLabel
 @onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
@@ -44,6 +45,7 @@ func _ready() -> void:
 func _refresh_ui() -> void:
 	title_label.text = "Round %d" % (Lobby.full_game_rounds_completed + 1)
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
+	_update_assignment_rule_label()
 	primary_state_label.text = "Role: %s" % Lobby.get_local_primary_state()
 	_assignments_visibility_refresh()
 	var captain_name: String = "Unassigned"
@@ -151,6 +153,9 @@ func _on_assignment_state_selected(index: int, peer_id: int) -> void:
 func _on_start_mission_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
+	if not Lobby.is_five_player_mission_one_duty_rule_satisfied():
+		status_label.text = "For Mission 1 with 5 players, assign exactly 2 Active and 3 Support."
+		return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
 			Lobby.load_game.rpc("res://voting_lobby_1.tscn")
@@ -165,6 +170,8 @@ func request_start_vote() -> void:
 	var sender_id: int = multiplayer.get_remote_sender_id()
 	if not Lobby.is_captain_peer(sender_id):
 		return
+	if not Lobby.is_five_player_mission_one_duty_rule_satisfied():
+		return
 	Lobby.load_game.rpc("res://voting_lobby_1.tscn")
 
 
@@ -176,3 +183,13 @@ func _has_multiplayer_peer() -> bool:
 	if mp == null:
 		return false
 	return mp.multiplayer_peer != null
+
+
+func _update_assignment_rule_label() -> void:
+	if not Lobby.is_five_player_mission_one_duty_rule_required():
+		assignment_rule_label.text = ""
+		return
+	var counts: Dictionary = Lobby.get_full_game_duty_state_counts()
+	var active_count: int = int(counts.get("active", 0))
+	var support_count: int = int(counts.get("support", 0))
+	assignment_rule_label.text = "Mission 1 (5 players): Captain must assign exactly 2 Active and 3 Support. Current: %d Active / %d Support" % [active_count, support_count]
