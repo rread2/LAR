@@ -27,6 +27,13 @@ const PLAYER_COLORS := {
 	"Brown": Color(0.5, 0.3, 0.18),
 	"Lavender": Color(0.72, 0.58, 0.95)
 }
+const ROLE_HUMAN_MISSION := "Human - Active"
+const ROLE_HUMAN_SUPPORT := "Human - Support"
+const ROLE_HYBRID_MISSION := "Hybrid - Active"
+const ROLE_HYBRID_SUPPORT := "Hybrid - Support"
+
+enum PlayerOriginState { HUMAN, HYBRID }
+enum PlayerDutyState { MISSION, SUPPORT }
 
 var strikes: int = 0
 var immune_until_msec: int = 0
@@ -46,6 +53,10 @@ var _endurance_recharge_delay_sec: float = SPRINT_RECHARGE_DELAY_SEC
 var _endurance_l_boost_applied: bool = false
 var _move_speed_m_boost_applied: bool = false
 var _move_speed_multiplier: float = 1.0
+var origin_state: PlayerOriginState = PlayerOriginState.HUMAN
+var duty_state: PlayerDutyState = PlayerDutyState.MISSION
+var single_mission_role_active: bool = false
+var role_state_name: String = ROLE_HUMAN_MISSION
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
@@ -115,6 +126,14 @@ func _draw() -> void:
 
 func _get_game() -> Node:
 	return get_tree().current_scene
+
+
+func _can_trigger_hunter_transformation() -> bool:
+	return origin_state == PlayerOriginState.HYBRID and duty_state == PlayerDutyState.MISSION
+
+
+func _can_trigger_guard_swivel() -> bool:
+	return origin_state == PlayerOriginState.HYBRID and duty_state == PlayerDutyState.MISSION
 
 
 func _apply_endurance_l_boost() -> void:
@@ -236,7 +255,8 @@ func _physics_process(delta: float) -> void:
 				g3.request_transfer_briefcase.rpc_id(1)
 		# Activate 2 closest pedestrians per player as hunters (T key)
 		if Input.is_action_just_pressed("activate_hunters"):
-			_get_game().request_activate_hunters.rpc_id(1)
+			if _can_trigger_hunter_transformation():
+				_get_game().request_activate_hunters.rpc_id(1)
 		# P: +5 guard hits before elimination (server-authoritative)
 		if Input.is_action_just_pressed("extra_hits"):
 			var g = _get_game()
@@ -246,7 +266,7 @@ func _physics_process(delta: float) -> void:
 				g.request_extra_hits.rpc_id(1)
 		if Input.is_action_just_pressed("trigger_guard_swivel"):
 			var g2 = _get_game()
-			if g2 and g2.has_method("request_guard_swivel_near_players"):
+			if g2 and g2.has_method("request_guard_swivel_near_players") and _can_trigger_guard_swivel():
 				g2.request_guard_swivel_near_players()
 		if Input.is_action_just_pressed("boost_endurance_l"):
 			_apply_endurance_l_boost()
@@ -290,6 +310,45 @@ func set_spawn_position(pos: Vector2) -> void:
 func set_player_color_by_name(color_name: String) -> void:
 	player_color = PLAYER_COLORS.get(color_name, PLAYER_COLOR)
 	queue_redraw()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
+	single_mission_role_active = is_single_mission_mode
+	if not is_single_mission_mode:
+		origin_state = PlayerOriginState.HUMAN
+		duty_state = PlayerDutyState.MISSION
+		role_state_name = ROLE_HUMAN_MISSION
+		return
+	match role_name:
+		ROLE_HYBRID_MISSION:
+			origin_state = PlayerOriginState.HYBRID
+			duty_state = PlayerDutyState.MISSION
+			role_state_name = ROLE_HYBRID_MISSION
+		ROLE_HYBRID_SUPPORT:
+			origin_state = PlayerOriginState.HYBRID
+			duty_state = PlayerDutyState.SUPPORT
+			role_state_name = ROLE_HYBRID_SUPPORT
+		ROLE_HUMAN_SUPPORT:
+			origin_state = PlayerOriginState.HUMAN
+			duty_state = PlayerDutyState.SUPPORT
+			role_state_name = ROLE_HUMAN_SUPPORT
+		_:
+			origin_state = PlayerOriginState.HUMAN
+			duty_state = PlayerDutyState.MISSION
+			role_state_name = ROLE_HUMAN_MISSION
+
+
+@rpc("any_peer", "call_local", "reliable")
+func apply_primary_state(primary_state_name: String, mission_state_name: String = "Mission") -> void:
+	single_mission_role_active = false
+	duty_state = PlayerDutyState.SUPPORT if str(mission_state_name) == "Support" else PlayerDutyState.MISSION
+	if str(primary_state_name).to_lower() == "hybrid":
+		origin_state = PlayerOriginState.HYBRID
+		role_state_name = ROLE_HYBRID_SUPPORT if duty_state == PlayerDutyState.SUPPORT else ROLE_HYBRID_MISSION
+	else:
+		origin_state = PlayerOriginState.HUMAN
+		role_state_name = ROLE_HUMAN_SUPPORT if duty_state == PlayerDutyState.SUPPORT else ROLE_HUMAN_MISSION
 
 
 @rpc("any_peer", "call_local", "reliable")

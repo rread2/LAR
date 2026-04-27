@@ -5,18 +5,26 @@ extends Node2D
 @onready var guard_spawner: MultiplayerSpawner = $GuardSpawner
 @onready var guards_container: Node2D = $Guards
 @onready var pedestrians_container: Node2D = $Pedestrians
+@onready var envelopes_container: Node2D = $Envelopes
 @onready var level: Node2D = $Level
 @onready var start_zone: Area2D = $Level/StartZone
 @onready var finish_zone: Area2D = $Level/FinishZone
 @onready var pedestrian_spawner: MultiplayerSpawner = $PedestrianSpawner
 @onready var camera: Camera2D = $Camera2D
 @onready var mission_label: Label = $GameUI/TopLeft/MissionLabel
+@onready var duty_state_label: Label = $GameUI/TopLeft/DutyStateLabel
 @onready var strikes_label: Label = $GameUI/TopLeft/StrikesLabel
 @onready var briefcase_label: Label = $GameUI/TopLeft/BriefcaseLabel
 @onready var status_label: Label = $GameUI/TopLeft/StatusLabel
 @onready var top_left_ui: Control = $GameUI/TopLeft
 @onready var mission_timer_label: Label = $GameUI/TopRight/MissionTimerLabel
+@onready var envelope_counts_label: Label = $GameUI/TopRight/EnvelopeCountsLabel
 @onready var center_status: Label = $GameUI/CenterStatus
+@onready var end_summary_backdrop: ColorRect = $EndSummaryLayer/Backdrop
+@onready var end_summary_panel: PanelContainer = $EndSummaryLayer/Panel
+@onready var end_summary_title_label: Label = $EndSummaryLayer/Panel/VBox/ResultTitleLabel
+@onready var end_summary_winners_label: Label = $EndSummaryLayer/Panel/VBox/EnvelopeWinnersLabel
+@onready var end_summary_continue_button: Button = $EndSummaryLayer/Panel/VBox/ContinueButton
 @onready var _hit_flash_rect: ColorRect = $HitFlashLayer/FlashRect
 @onready var _victory_sound: AudioStreamPlayer = $VictorySound
 var _endurance_label: Label
@@ -26,11 +34,16 @@ const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
 const BRIEFCASE_SCENE := preload("res://briefcase.tscn")
 const PEDESTRIAN_SCENE := preload("res://pedestrian.tscn")
+const ENVELOPE_SCENE := preload("res://envelope.tscn")
 const PLAYER_SPAWN_MARGIN := 64.0
 const PLAYER_SPAWN_SEPARATION := 48.0
 const PLAYER_SPAWN_HALF_EXTENT := Vector2(16.0, 16.0)
 const GUARD_SPAWN_OBSTACLE_PAD := 14.0
 const PEDESTRIAN_SPAWN_OBSTACLE_PAD := 12.0
+const ENVELOPE_SPAWN_OBSTACLE_PAD := 10.0
+const NUM_ENVELOPES := 10
+const ENVELOPE_PICKUP_DISTANCE := 22.0
+const ENVELOPE_Z_INDEX := 700
 const MULTIPLAYER_SPAWN_OFFSETS: Array[Vector2] = [
 	Vector2(0, 0),
 	Vector2(1, 0),
@@ -142,6 +155,7 @@ var _used_spawn_positions: Array[Vector2] = []
 var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _delayed_guard_effect_tasks: Array = []
 var _player_touching_pedestrian_prev: Dictionary = {}
+var _player_envelope_counts: Dictionary = {}
 var _mission_deadline_msec: int = 0
 var _mission_timer_last_flash_total_sec: int = -1
 var _npc_sync_tick: int = 0
@@ -187,8 +201,14 @@ func _create_victory_stream() -> AudioStreamWAV:
 
 func _ready() -> void:
 	_runtime_rng.randomize()
+	# Ensure clients have the latest authoritative lobby snapshot (names/colors)
+	# after scene load so in-game UI (e.g. envelope scoreboard) shows player names.
+	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		Lobby.request_lobby_snapshot.rpc_id(1)
 	if _victory_sound:
 		_victory_sound.stream = _create_victory_stream()
+	if end_summary_continue_button:
+		end_summary_continue_button.pressed.connect(_on_end_summary_continue_pressed)
 	spawner.add_spawnable_scene("res://player.tscn")
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
 	pedestrian_spawner.add_spawnable_scene("res://pedestrian.tscn")
@@ -304,24 +324,41 @@ func _check_win_condition() -> void:
 	var mission: int = Lobby.selected_mission
 	if mission == 1:
 		for pid in _players_in_finish:
-			if not _player_eliminated.get(pid, true):
+			if _can_player_activate_win_condition(int(pid)):
 				_game_won = true
 				_emit_game_won()
 				return
 	elif mission == 2:
 		# Briefcase is with carrier; carrier in finish = briefcase in finish
-		if _players_in_finish.has(_briefcase_carrier_peer_id) and not _player_eliminated.get(_briefcase_carrier_peer_id, true):
+		if _players_in_finish.has(_briefcase_carrier_peer_id) and _can_player_activate_win_condition(_briefcase_carrier_peer_id):
 			_game_won = true
 			_emit_game_won()
 	elif mission == 3:
 		var count := 0
 		for pid in _players_in_finish:
-			if not _player_eliminated.get(pid, true):
+			if _can_player_activate_win_condition(int(pid)):
 				count += 1
 				if count >= 2:
 					_game_won = true
 					_emit_game_won()
 					return
+
+
+func _can_player_activate_win_condition(peer_id: int) -> bool:
+	if _player_eliminated.get(peer_id, true):
+		return false
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node != null and player_node.get("duty_state") != null:
+		return int(player_node.get("duty_state")) != 1
+	# Fallback to lobby role string if the player node is not yet available.
+	var info: Variant = Lobby.players.get(peer_id, null)
+	if info is Dictionary:
+		if not Lobby.single_mission_mode:
+			return Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
+		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+		if role_name.find("support") != -1:
+			return false
+	return true
 
 
 func start_game() -> void:
@@ -337,17 +374,20 @@ func start_game() -> void:
 	_player_used_m = {}
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
+	_player_envelope_counts.clear()
 	var idx := 0
 	for peer_id in Lobby.players:
 		_player_strikes[peer_id] = 0
 		_player_immune_until[peer_id] = 0
 		_player_eliminated[peer_id] = false
 		_player_touching_pedestrian_prev[peer_id] = false
+		_player_envelope_counts[peer_id] = 0
 		_spawn_player(peer_id, idx)
 		idx += 1
 	_spawn_guards()
 	_schedule_next_random_swivel_time()
 	_spawn_pedestrians()
+	_spawn_envelopes()
 	if Lobby.selected_mission == 2:
 		_spawn_briefcase()
 	_mission_deadline_msec = Time.get_ticks_msec() + int(MISSION_TIME_LIMIT_SEC * 1000.0)
@@ -388,7 +428,32 @@ func request_guard_swivel_near_players() -> void:
 func request_guard_swivel_near_players_server() -> void:
 	if not multiplayer.is_server():
 		return
+	var from_peer: int = multiplayer.get_remote_sender_id()
+	if not _can_peer_trigger_hybrid_mission_ability(from_peer):
+		return
 	_try_begin_swivel_for_guard_near_any_player()
+
+
+func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
+	if peer_id == 0:
+		return false
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node != null and player_node.get("origin_state") != null:
+		var origin_state: int = int(player_node.get("origin_state"))
+		var duty_state: int = int(player_node.get("duty_state")) if player_node.get("duty_state") != null else 0
+		return origin_state != 0 and duty_state == 0
+	var info: Variant = Lobby.players.get(peer_id, null)
+	if info is Dictionary:
+		if not Lobby.single_mission_mode:
+			return (
+				Lobby.get_primary_state_for_peer(peer_id) == Lobby.PRIMARY_STATE_HYBRID
+				and Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
+			)
+		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+		var is_hybrid: bool = role_name.find("hybrid") != -1
+		var is_support: bool = role_name.find("support") != -1
+		return is_hybrid and not is_support
+	return false
 
 
 func _try_begin_swivel_for_guard_near_any_player() -> void:
@@ -747,8 +812,125 @@ func _spawn_pedestrians() -> void:
 		pedestrians_container.add_child(ped)
 
 
+func _spawn_envelopes() -> void:
+	if not multiplayer.is_server():
+		return
+	while envelopes_container.get_child_count() > 0:
+		var c := envelopes_container.get_child(0)
+		envelopes_container.remove_child(c)
+		c.queue_free()
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var spawned_positions: Array[Vector2] = []
+	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
+	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
+	var aspect := patrol_w / patrol_h
+	var cols := maxi(1, int(round(sqrt(float(NUM_ENVELOPES) * aspect))))
+	var rows := int(ceil(float(NUM_ENVELOPES) / float(cols)))
+	var cell_w := patrol_w / float(cols)
+	var cell_h := patrol_h / float(rows)
+	var cell_indices: Array[int] = []
+	for i in range(cols * rows):
+		cell_indices.append(i)
+	cell_indices.shuffle()
+	for i in NUM_ENVELOPES:
+		var cell_pick := cell_indices[i % cell_indices.size()]
+		var col := cell_pick % cols
+		var row := cell_pick / cols
+		var x0 := LEVEL_PATROL_X_MIN + float(col) * cell_w
+		var x1 := x0 + cell_w
+		var y0 := LEVEL_PATROL_Y_MIN + float(row) * cell_h
+		var y1 := y0 + cell_h
+		var placed := false
+		for _attempt in 80:
+			var base := Vector2(
+				rng.randf_range(x0, x1),
+				rng.randf_range(y0, y1)
+			)
+			var candidate := _resolve_point_outside_obstacles(base, ENVELOPE_SPAWN_OBSTACLE_PAD, rng)
+			candidate.x = clampf(candidate.x, x0, x1)
+			candidate.y = clampf(candidate.y, y0, y1)
+			if _is_point_inside_obstacle_collision(candidate):
+				continue
+			spawned_positions.append(candidate)
+			placed = true
+			break
+		if not placed:
+			for _fallback in 160:
+				var candidate2 := Vector2(
+					rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+					rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+				)
+				candidate2 = _resolve_point_outside_obstacles(candidate2, ENVELOPE_SPAWN_OBSTACLE_PAD, rng)
+				if _is_point_inside_obstacle_collision(candidate2):
+					continue
+				spawned_positions.append(candidate2)
+				break
+	_rebuild_envelopes_from_positions(spawned_positions)
+	sync_envelopes_layout.rpc(spawned_positions)
+
+
+func _rebuild_envelopes_from_positions(positions: Array) -> void:
+	while envelopes_container.get_child_count() > 0:
+		var c := envelopes_container.get_child(0)
+		envelopes_container.remove_child(c)
+		c.queue_free()
+	var idx := 0
+	for p in positions:
+		var env := ENVELOPE_SCENE.instantiate()
+		env.name = "Envelope%d" % idx
+		env.position = p as Vector2
+		env.z_as_relative = false
+		env.z_index = ENVELOPE_Z_INDEX
+		envelopes_container.add_child(env)
+		idx += 1
+
+
+@rpc("reliable")
+func sync_envelopes_layout(positions: Array) -> void:
+	if multiplayer.is_server():
+		return
+	_rebuild_envelopes_from_positions(positions)
+
+
+func _update_envelope_pickups() -> void:
+	if envelopes_container.get_child_count() == 0:
+		return
+	var pickup_d_sq := ENVELOPE_PICKUP_DISTANCE * ENVELOPE_PICKUP_DISTANCE
+	for player_child in players_container.get_children():
+		var player := player_child as Node2D
+		if player == null or not is_instance_valid(player):
+			continue
+		var pid := int(player.name)
+		if _player_eliminated.get(pid, true):
+			continue
+		var player_pos := player.global_position
+		for env in envelopes_container.get_children():
+			var envelope := env as Node2D
+			if envelope == null or not is_instance_valid(envelope):
+				continue
+			if player_pos.distance_squared_to(envelope.global_position) > pickup_d_sq:
+				continue
+			var count := int(_player_envelope_counts.get(pid, 0)) + 1
+			_player_envelope_counts[pid] = count
+			envelope_collected.rpc(envelope.name, pid, count)
+			return
+
+
+@rpc("reliable", "call_local")
+func envelope_collected(envelope_name: String, collector_peer_id: int, collector_count: int) -> void:
+	var envelope_node := envelopes_container.get_node_or_null(envelope_name)
+	if envelope_node:
+		envelope_node.queue_free()
+	_player_envelope_counts[collector_peer_id] = collector_count
+	if multiplayer.get_unique_id() == collector_peer_id:
+		print("Envelope collected. Total envelopes: %d" % collector_count)
+
+
 func _spawn_briefcase() -> void:
-	_briefcase_carrier_peer_id = Lobby.briefcase_carrier_peer_id
+	_briefcase_carrier_peer_id = _first_eligible_briefcase_carrier(Lobby.briefcase_carrier_peer_id)
+	if _briefcase_carrier_peer_id == 0:
+		return
 	_briefcase = BRIEFCASE_SCENE.instantiate()
 	_briefcase.name = "Briefcase"
 	_briefcase.z_as_relative = false
@@ -792,6 +974,7 @@ func _physics_process(_delta: float) -> void:
 	if multiplayer.is_server():
 		_process_delayed_guard_effect_tasks()
 		_update_dropped_briefcase_pickup()
+		_update_envelope_pickups()
 		_check_player_pedestrian_touch_effects()
 		_check_mission_time_limit()
 		_check_guard_sight()
@@ -845,6 +1028,17 @@ func _update_ui() -> void:
 		else:
 			mission_timer_label.text = "3:00"
 			_mission_timer_last_flash_total_sec = -1
+	if envelope_counts_label:
+		var rows: Array[String] = []
+		for peer_id in Lobby.players.keys():
+			var count := int(_player_envelope_counts.get(peer_id, 0))
+			var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
+			var player_name := str(info.get("name", "")).strip_edges()
+			if player_name.is_empty():
+				player_name = "Player %s" % str(peer_id)
+			rows.append("%s: %d" % [player_name, count])
+		rows.sort()
+		envelope_counts_label.text = "Envelopes\n%s" % "\n".join(rows)
 	if _game_won:
 		center_status.text = "Mission complete!"
 		center_status.show()
@@ -857,6 +1051,9 @@ func _update_ui() -> void:
 
 	var local_id: int = multiplayer.get_unique_id()
 	var local_player = players_container.get_node_or_null(str(local_id))
+	var local_state_name: String = _resolve_local_duty_state_name(local_id, local_player)
+	if duty_state_label:
+		duty_state_label.text = "State: %s" % local_state_name
 	if local_player and local_player.get("strikes") != null:
 		var max_s: int = 3
 		if local_player.get("elimination_strike_threshold") != null:
@@ -893,6 +1090,21 @@ func _update_ui() -> void:
 		briefcase_label.show()
 	else:
 		briefcase_label.hide()
+
+
+func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String:
+	if local_player != null and local_player.get("duty_state") != null:
+		return "Support" if int(local_player.get("duty_state")) == 1 else "Active"
+	if not Lobby.single_mission_mode:
+		if Lobby.get_full_game_mission_state_for_peer(local_id) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+			return "Support"
+		return "Active"
+	var info: Variant = Lobby.players.get(local_id, null)
+	if info is Dictionary:
+		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+		if role_name.find("support") != -1:
+			return "Support"
+	return "Active"
 
 
 func _sync_npcs_to_clients() -> void:
@@ -1236,12 +1448,163 @@ func _end_game() -> void:
 	guards_container.set_physics_process(false)
 	pedestrians_container.set_process(false)
 	pedestrians_container.set_physics_process(false)
-	# Return to lobby after a short delay so players see the result
-	get_tree().create_timer(3.0).timeout.connect(_return_to_lobby)
+	_show_end_summary()
 
 
-func _return_to_lobby() -> void:
-	get_tree().change_scene_to_file("res://main.tscn")
+func _return_to_lobby(show_round_lobby: bool = false) -> void:
+	if show_round_lobby:
+		get_tree().change_scene_to_file("res://full_game_lobby.tscn")
+	else:
+		get_tree().change_scene_to_file("res://main.tscn")
+
+
+func _show_end_summary() -> void:
+	if end_summary_backdrop:
+		end_summary_backdrop.visible = true
+	if end_summary_panel:
+		end_summary_panel.visible = true
+	if end_summary_title_label:
+		end_summary_title_label.text = "Mission Success" if _game_won else "Mission Failed"
+	if end_summary_winners_label:
+		if Lobby.single_mission_mode:
+			var winners_text := _envelope_winners_summary_text()
+			end_summary_winners_label.text = "%s\n%s\n%s" % [
+				winners_text,
+				_origin_state_counts_summary_text(),
+				_duty_state_report_summary_text()
+			]
+		else:
+			end_summary_winners_label.text = ""
+	if end_summary_continue_button:
+		end_summary_continue_button.visible = multiplayer.is_server()
+
+
+func _envelope_winners_summary_text() -> String:
+	var max_count := -1
+	for pid in Lobby.players.keys():
+		max_count = maxi(max_count, int(_player_envelope_counts.get(pid, 0)))
+	if max_count < 0:
+		max_count = 0
+	var winner_names: Array[String] = []
+	for pid in Lobby.players.keys():
+		var count := int(_player_envelope_counts.get(pid, 0))
+		if count != max_count:
+			continue
+		var info: Dictionary = Lobby.players[pid] if Lobby.players[pid] is Dictionary else {}
+		var player_name := str(info.get("name", "")).strip_edges()
+		if player_name.is_empty():
+			player_name = "Player %s" % str(pid)
+		winner_names.append(player_name)
+	winner_names.sort()
+	if winner_names.size() <= 1:
+		var single_name := winner_names[0] if winner_names.size() == 1 else "No player"
+		return "Top envelope collector: %s (%d)" % [single_name, max_count]
+	return "Top envelope collectors (tie): %s (%d each)" % [", ".join(winner_names), max_count]
+
+
+func _origin_state_counts_summary_text() -> String:
+	var human_count: int = 0
+	var hybrid_count: int = 0
+	for pid_v in Lobby.players.keys():
+		var pid: int = int(pid_v)
+		var player_node: Node = players_container.get_node_or_null(str(pid))
+		if player_node != null and player_node.get("origin_state") != null:
+			if int(player_node.get("origin_state")) == 0:
+				human_count += 1
+			else:
+				hybrid_count += 1
+			continue
+		var info: Variant = Lobby.players.get(pid, null)
+		if info is Dictionary:
+			if not Lobby.single_mission_mode:
+				if Lobby.get_primary_state_for_peer(pid) == Lobby.PRIMARY_STATE_HYBRID:
+					hybrid_count += 1
+				else:
+					human_count += 1
+				continue
+			var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+			if role_name.find("hybrid") != -1:
+				hybrid_count += 1
+			else:
+				human_count += 1
+		else:
+			human_count += 1
+	return "Human players: %d\nHybrid players: %d" % [human_count, hybrid_count]
+
+
+func _duty_state_report_summary_text() -> String:
+	var mission_players: Array[String] = []
+	var support_players: Array[String] = []
+	for pid_v in Lobby.players.keys():
+		var pid: int = int(pid_v)
+		var player_name: String = _player_display_name(pid)
+		var player_node: Node = players_container.get_node_or_null(str(pid))
+		if player_node != null and player_node.get("duty_state") != null:
+			if int(player_node.get("duty_state")) == 1:
+				support_players.append(player_name)
+			else:
+				mission_players.append(player_name)
+			continue
+		var info: Variant = Lobby.players.get(pid, null)
+		if info is Dictionary:
+			if not Lobby.single_mission_mode:
+				if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+					support_players.append(player_name)
+				else:
+					mission_players.append(player_name)
+				continue
+			var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+			if role_name.find("support") != -1:
+				support_players.append(player_name)
+			else:
+				mission_players.append(player_name)
+		else:
+			mission_players.append(player_name)
+	mission_players.sort()
+	support_players.sort()
+	var mission_text: String = ", ".join(mission_players) if not mission_players.is_empty() else "None"
+	var support_text: String = ", ".join(support_players) if not support_players.is_empty() else "None"
+	return "Active state players: %s\nSupport state players: %s" % [mission_text, support_text]
+
+
+func _player_display_name(peer_id: int) -> String:
+	var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
+	var player_name := str(info.get("name", "")).strip_edges()
+	if player_name.is_empty():
+		player_name = "Player %s" % str(peer_id)
+	return player_name
+
+
+func _on_end_summary_continue_pressed() -> void:
+	if multiplayer.multiplayer_peer == null:
+		_return_to_lobby(false)
+		return
+	if multiplayer.is_server():
+		var full_game_round_lobby: bool = not Lobby.single_mission_mode
+		var round_count: int = Lobby.full_game_rounds_completed
+		if full_game_round_lobby:
+			round_count += 1
+		continue_to_lobby.rpc(full_game_round_lobby, round_count)
+	else:
+		request_continue_to_lobby.rpc_id(1)
+
+
+@rpc("any_peer", "reliable")
+func request_continue_to_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	var full_game_round_lobby: bool = not Lobby.single_mission_mode
+	if not Lobby.single_mission_mode:
+		Lobby.advance_full_game_round()
+	continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
+
+
+@rpc("call_local", "reliable")
+func continue_to_lobby(show_round_lobby: bool = false, full_game_rounds_completed: int = 0) -> void:
+	Lobby.show_round_lobby_on_next_main_load = false
+	if show_round_lobby:
+		Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed)
+	_return_to_lobby(show_round_lobby)
 
 
 @rpc("any_peer", "reliable")
@@ -1259,6 +1622,8 @@ func request_drop_briefcase_for_peer(peer_id: int) -> void:
 
 
 func _request_drop_briefcase_from_peer(peer_id: int) -> void:
+	if not _can_player_carry_or_pickup_briefcase(peer_id):
+		return
 	if peer_id != _briefcase_carrier_peer_id:
 		return
 	if _player_eliminated.get(peer_id, true):
@@ -1282,6 +1647,36 @@ func _drop_briefcase_if_carrier_eliminated(peer_id: int) -> void:
 	if carrier_node == null or not is_instance_valid(carrier_node):
 		return
 	_drop_briefcase_from_carrier(peer_id)
+
+
+func _first_eligible_briefcase_carrier(preferred_peer_id: int) -> int:
+	if preferred_peer_id != 0 and _can_player_carry_or_pickup_briefcase(preferred_peer_id):
+		return preferred_peer_id
+	var peer_ids := Lobby.players.keys()
+	peer_ids.sort()
+	for pid_v in peer_ids:
+		var pid: int = int(pid_v)
+		if _can_player_carry_or_pickup_briefcase(pid):
+			return pid
+	return 0
+
+
+func _can_player_carry_or_pickup_briefcase(peer_id: int) -> bool:
+	if peer_id == 0:
+		return false
+	if _player_eliminated.get(peer_id, false):
+		return false
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node != null and player_node.get("duty_state") != null:
+		return int(player_node.get("duty_state")) != 1
+	var info: Variant = Lobby.players.get(peer_id, null)
+	if info is Dictionary:
+		if not Lobby.single_mission_mode:
+			return Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
+		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+		if role_name.find("support") != -1:
+			return false
+	return true
 
 
 func _drop_briefcase_from_carrier(carrier_peer_id: int) -> void:
@@ -1315,6 +1710,8 @@ func _update_dropped_briefcase_pickup() -> void:
 			continue
 		var pid := int(player_node.name)
 		if _player_eliminated.get(pid, true):
+			continue
+		if not _can_player_carry_or_pickup_briefcase(pid):
 			continue
 		var dist_sq := player_node.global_position.distance_squared_to(briefcase_pos)
 		if pid == _briefcase_drop_owner_peer_id and _briefcase_drop_owner_must_reenter_pickup:
@@ -1367,6 +1764,26 @@ func request_activate_hunters() -> void:
 	if not multiplayer.is_server():
 		return
 	var from_peer: int = multiplayer.get_remote_sender_id()
+	var from_player: Node = players_container.get_node_or_null(str(from_peer))
+	if from_player != null and from_player.get("origin_state") != null:
+		var origin_state: int = int(from_player.get("origin_state"))
+		var duty_state: int = int(from_player.get("duty_state")) if from_player.get("duty_state") != null else 0
+		# Only Hybrid Mission is allowed to trigger hunter conversion.
+		if origin_state == 0 or duty_state == 1:
+			return
+	else:
+		# Fallback to lobby role when player node is unavailable.
+		var info: Variant = Lobby.players.get(from_peer, null)
+		if info is Dictionary:
+			if not Lobby.single_mission_mode:
+				if Lobby.get_primary_state_for_peer(from_peer) != Lobby.PRIMARY_STATE_HYBRID:
+					return
+				if Lobby.get_full_game_mission_state_for_peer(from_peer) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+					return
+			else:
+				var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+				if role_name.find("human") != -1 or role_name.find("support") != -1:
+					return
 	if _player_used_f.get(from_peer, false):
 		return
 	_player_used_f[from_peer] = true
@@ -1504,6 +1921,18 @@ func _point_inside_any_obstacle_expand(p: Vector2, pad: float) -> bool:
 			continue
 		var c: Vector2 = (obs as Node2D).global_position
 		if absf(p.x - c.x) <= h.x + pad and absf(p.y - c.y) <= h.y + pad:
+			return true
+	return false
+
+
+func _is_point_inside_obstacle_collision(p: Vector2) -> bool:
+	var q := PhysicsPointQueryParameters2D.new()
+	q.position = p
+	q.collision_mask = 1 << 0
+	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
+	for h in hits:
+		var col: Object = h.get("collider", null)
+		if col != null and col.has_method("get_obstacle_size_for_network"):
 			return true
 	return false
 
@@ -1729,6 +2158,18 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	var color_name := str(player_info.get("color", "Cyan"))
 	if player.has_method("set_player_color_by_name"):
 		player.set_player_color_by_name.rpc(color_name)
+	if Lobby.single_mission_mode:
+		if player.has_method("apply_lobby_role"):
+			var role_name := str(player_info.get("role", "Human - Active"))
+			player.apply_lobby_role.rpc(role_name, true)
+	else:
+		if player.has_method("apply_primary_state"):
+			player.apply_primary_state.rpc(
+				Lobby.get_primary_state_for_peer(peer_id),
+				Lobby.get_full_game_mission_state_for_peer(peer_id)
+			)
+		elif player.has_method("apply_lobby_role"):
+			player.apply_lobby_role.rpc("Human - Active", false)
 	# Ensure every peer (including the owning authority client) gets the exact spawn transform.
 	if player.has_method("set_spawn_position"):
 		player.set_spawn_position.rpc(player.position)

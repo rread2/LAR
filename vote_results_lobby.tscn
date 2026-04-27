@@ -1,0 +1,73 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://vote_results_lobby.gd" id="1_vote_results_lobby"]
+
+[node name="VoteResultsLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_vote_results_lobby")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Vote Results"
+horizontal_alignment = 1
+
+[node name="MissionLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Upcoming mission: 1"
+horizontal_alignment = 1
+
+[node name="CaptainLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Captain: Unassigned"
+horizontal_alignment = 1
+
+[node name="PlayersLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Players:"
+horizontal_alignment = 1
+
+[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/VBoxContainer"]
+custom_minimum_size = Vector2(608, 220)
+layout_mode = 2
+scroll_horizontal_enabled = true
+scroll_vertical_enabled = false
+
+[node name="PlayerList" type="ItemList" parent="CenterContainer/VBoxContainer/PlayerListScroll"]
+custom_minimum_size = Vector2(928, 220)
+layout_mode = 2
+
+[node name="VoteOutcomeLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Vote Fails"
+horizontal_alignment = 1
+
+[node name="StartMissionButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Start Mission"
+
+[node name="AcknowledgeButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Acknowledge"
+visible = false
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1

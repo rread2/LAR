@@ -1,10 +1,11 @@
-[gd_scene load_steps=7 format=3 uid="uid://dgame1scene"]
+[gd_scene load_steps=8 format=3 uid="uid://dgame1scene"]
 
 [ext_resource type="Script" uid="uid://cybwq3oq324lw" path="res://game.gd" id="1_game"]
 [ext_resource type="PackedScene" uid="uid://level1scene" path="res://level.tscn" id="2_level"]
 [ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
 [ext_resource type="PackedScene" uid="uid://pedestrian1scene" path="res://pedestrian.tscn" id="4_pedestrian"]
 [ext_resource type="Shader" path="res://fog_of_war.gdshader" id="5_fog_shader"]
+[ext_resource type="PackedScene" path="res://envelope.tscn" id="6_envelope"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_fog"]
 shader = ExtResource("5_fog_shader")
@@ -17,6 +18,8 @@ script = ExtResource("1_game")
 [node name="Guards" type="Node2D" parent="."]
 
 [node name="Pedestrians" type="Node2D" parent="."]
+
+[node name="Envelopes" type="Node2D" parent="."]
 
 [node name="Camera2D" type="Camera2D" parent="." unique_id=123934662]
 position = Vector2(640, 360)
@@ -45,6 +48,12 @@ offset_bottom = 140.0
 [node name="MissionLabel" type="Label" parent="GameUI/TopLeft"]
 layout_mode = 2
 text = "Mission 1"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="DutyStateLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = "State: Active"
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
@@ -81,6 +90,13 @@ grow_horizontal = 0
 [node name="MissionTimerLabel" type="Label" parent="GameUI/TopRight"]
 layout_mode = 2
 text = "3:00"
+horizontal_alignment = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="EnvelopeCountsLabel" type="Label" parent="GameUI/TopRight"]
+layout_mode = 2
+text = "Envelopes"
 horizontal_alignment = 2
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
@@ -139,6 +155,56 @@ color = Color(1, 1, 1, 1)
 modulate = Color(1, 1, 1, 0)
 
 [node name="VictorySound" type="AudioStreamPlayer" parent="."]
+
+[node name="EndSummaryLayer" type="CanvasLayer" parent="."]
+layer = 120
+
+[node name="Backdrop" type="ColorRect" parent="EndSummaryLayer"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 0.72)
+
+[node name="Panel" type="PanelContainer" parent="EndSummaryLayer"]
+visible = false
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -280.0
+offset_top = -120.0
+offset_right = 280.0
+offset_bottom = 120.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="VBox" type="VBoxContainer" parent="EndSummaryLayer/Panel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ResultTitleLabel" type="Label" parent="EndSummaryLayer/Panel/VBox"]
+layout_mode = 2
+text = "Mission Result"
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_font_sizes/font_size = 30
+
+[node name="EnvelopeWinnersLabel" type="Label" parent="EndSummaryLayer/Panel/VBox"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 2
+theme_override_colors/font_color = Color(1, 0.92, 0.75, 1)
+theme_override_font_sizes/font_size = 20
+
+[node name="ContinueButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
+layout_mode = 2
+text = "Continue"
 
 [node name="MultiplayerSpawner" type="MultiplayerSpawner" parent="." unique_id=804091903]
 spawn_path = NodePath("../Players")
