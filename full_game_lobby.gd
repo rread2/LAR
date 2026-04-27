@@ -2,10 +2,13 @@ extends Control
 
 @onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
 @onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
+@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
 @onready var assignment_rule_label: Label = $CenterContainer/VBoxContainer/AssignmentRuleLabel
 @onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
+@onready var briefcase_carrier_label: Label = $CenterContainer/VBoxContainer/BriefcaseCarrierLabel
+@onready var briefcase_carrier_option: OptionButton = $CenterContainer/VBoxContainer/BriefcaseCarrierOption
 @onready var primary_state_label: Label = $CenterContainer/VBoxContainer/PrimaryStateLabel
 @onready var assignments_label: Label = $CenterContainer/VBoxContainer/AssignmentsLabel
 @onready var assignments_container: VBoxContainer = $CenterContainer/VBoxContainer/AssignmentsContainer
@@ -23,6 +26,9 @@ func _ready() -> void:
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
+	Lobby.briefcase_carrier_updated.connect(_on_briefcase_carrier_updated)
+	Lobby.mission_results_updated.connect(_on_mission_results_updated)
+	briefcase_carrier_option.item_selected.connect(_on_briefcase_carrier_selected)
 	if multiplayer.is_server() and Lobby.full_game_rounds_completed == 0:
 		Lobby.assign_full_game_primary_states_if_needed()
 		Lobby.assign_full_game_player_order_if_needed()
@@ -39,12 +45,15 @@ func _ready() -> void:
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
 		Lobby.request_full_game_mission_states_snapshot.rpc_id(1)
+		Lobby.request_briefcase_carrier_snapshot.rpc_id(1)
+		Lobby.request_mission_results_snapshot.rpc_id(1)
 	_refresh_ui()
 
 
 func _refresh_ui() -> void:
 	title_label.text = "Round %d" % (Lobby.full_game_rounds_completed + 1)
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
+	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	_update_assignment_rule_label()
 	primary_state_label.text = "Role: %s" % Lobby.get_local_primary_state()
 	_assignments_visibility_refresh()
@@ -57,6 +66,7 @@ func _refresh_ui() -> void:
 	captain_label.text = "Captain: %s" % captain_name
 	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	start_mission_button.visible = Lobby.is_captain_peer(local_pid)
+	_refresh_briefcase_carrier_ui(local_pid)
 	player_list.clear()
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	for peer_id in peer_ids:
@@ -73,9 +83,9 @@ func _refresh_ui() -> void:
 		player_list.add_item(text)
 	_refresh_assignment_rows()
 	if Lobby.is_captain_peer(local_pid):
-		status_label.text = "Captain can start voting."
+		status_label.text = "Assign mission roles."
 	else:
-		status_label.text = "Waiting for Captain to start vote."
+		status_label.text = "Waiting for the captain to assign mission roles."
 
 
 func _on_lobby_players_updated() -> void:
@@ -103,6 +113,14 @@ func _on_captain_assignment_updated() -> void:
 
 
 func _on_full_game_mission_states_updated() -> void:
+	_refresh_ui()
+
+
+func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
+	_refresh_ui()
+
+
+func _on_briefcase_carrier_updated() -> void:
 	_refresh_ui()
 
 
@@ -153,8 +171,13 @@ func _on_assignment_state_selected(index: int, peer_id: int) -> void:
 func _on_start_mission_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if not Lobby.is_five_player_mission_one_duty_rule_satisfied():
-		status_label.text = "For Mission 1 with 5 players, assign exactly 2 Active and 3 Support."
+	if not Lobby.is_five_player_round_duty_rule_satisfied():
+		var required_now: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
+		status_label.text = "For Round %d with 5 players, assign exactly %d Active and %d Support." % [
+			Lobby.full_game_rounds_completed + 1,
+			int(required_now.get("active", 0)),
+			int(required_now.get("support", 0))
+		]
 		return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
@@ -170,7 +193,7 @@ func request_start_vote() -> void:
 	var sender_id: int = multiplayer.get_remote_sender_id()
 	if not Lobby.is_captain_peer(sender_id):
 		return
-	if not Lobby.is_five_player_mission_one_duty_rule_satisfied():
+	if not Lobby.is_five_player_round_duty_rule_satisfied():
 		return
 	Lobby.load_game.rpc("res://voting_lobby_1.tscn")
 
@@ -186,10 +209,62 @@ func _has_multiplayer_peer() -> bool:
 
 
 func _update_assignment_rule_label() -> void:
-	if not Lobby.is_five_player_mission_one_duty_rule_required():
+	if not Lobby.is_five_player_round_duty_rule_required():
 		assignment_rule_label.text = ""
 		return
 	var counts: Dictionary = Lobby.get_full_game_duty_state_counts()
 	var active_count: int = int(counts.get("active", 0))
 	var support_count: int = int(counts.get("support", 0))
-	assignment_rule_label.text = "Mission 1 (5 players): Captain must assign exactly 2 Active and 3 Support. Current: %d Active / %d Support" % [active_count, support_count]
+	var required: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
+	assignment_rule_label.text = "Round %d (5 players): Captain must assign exactly %d Active and %d Support. Current: %d Active / %d Support" % [
+		Lobby.full_game_rounds_completed + 1,
+		int(required.get("active", 0)),
+		int(required.get("support", 0)),
+		active_count,
+		support_count
+	]
+
+
+func _refresh_briefcase_carrier_ui(local_pid: int) -> void:
+	var mission_two: bool = Lobby.selected_mission == 2
+	briefcase_carrier_label.visible = mission_two
+	briefcase_carrier_option.visible = mission_two
+	if not mission_two:
+		return
+	var can_edit: bool = Lobby.is_captain_peer(local_pid)
+	briefcase_carrier_option.disabled = not can_edit
+	briefcase_carrier_option.clear()
+	var ordered_ids: Array = Lobby.get_full_game_ordered_peer_ids()
+	var selected_idx: int = -1
+	for pid_v in ordered_ids:
+		var pid: int = int(pid_v)
+		if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+			continue
+		var info: Dictionary = Lobby.players[pid] if Lobby.players[pid] is Dictionary else {}
+		var name_str: String = str(info.get("name", "")).strip_edges()
+		if name_str.is_empty():
+			name_str = "Player %d" % pid
+		briefcase_carrier_option.add_item("Player %d: %s" % [pid, name_str], pid)
+		if pid == Lobby.briefcase_carrier_peer_id:
+			selected_idx = briefcase_carrier_option.item_count - 1
+	if briefcase_carrier_option.item_count == 0:
+		briefcase_carrier_option.disabled = true
+		return
+	if selected_idx < 0:
+		selected_idx = 0
+		var fallback_pid: int = briefcase_carrier_option.get_item_id(selected_idx)
+		if multiplayer.is_server():
+			Lobby.set_briefcase_carrier_for_peer(fallback_pid)
+	briefcase_carrier_option.set_block_signals(true)
+	briefcase_carrier_option.selected = selected_idx
+	briefcase_carrier_option.set_block_signals(false)
+
+
+func _on_briefcase_carrier_selected(index: int) -> void:
+	if index < 0 or index >= briefcase_carrier_option.item_count:
+		return
+	var chosen_pid: int = briefcase_carrier_option.get_item_id(index)
+	if multiplayer.is_server():
+		Lobby.set_briefcase_carrier_for_peer(chosen_pid)
+	else:
+		Lobby.request_set_briefcase_carrier.rpc_id(1, chosen_pid)

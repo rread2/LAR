@@ -33,6 +33,11 @@ layout_mode = 2
 text = "Upcoming mission: 1"
 horizontal_alignment = 1
 
+[node name="MissionRecordLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Missions Passed: 0 | Failed: 0"
+horizontal_alignment = 1
+
 [node name="AssignmentRuleLabel" type="Label" parent="CenterContainer/VBoxContainer"]
 layout_mode = 2
 text = ""
@@ -62,6 +67,16 @@ horizontal_alignment = 1
 layout_mode = 2
 text = "Captain: Unassigned"
 horizontal_alignment = 1
+
+[node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Starting briefcase carrier:"
+horizontal_alignment = 1
+visible = false
+
+[node name="BriefcaseCarrierOption" type="OptionButton" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
 
 [node name="AssignmentsLabel" type="Label" parent="CenterContainer/VBoxContainer"]
 layout_mode = 2

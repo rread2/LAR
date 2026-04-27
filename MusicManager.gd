@@ -44,3 +44,8 @@ func play_chase() -> void:
 
 func stop_ambient() -> void:
 	_ambient_player.stop()
+
+
+func stop_all() -> void:
+	_ambient_player.stop()
+	_chase_player.stop()

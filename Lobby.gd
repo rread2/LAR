@@ -12,6 +12,8 @@ signal lobby_players_updated
 signal game_mode_updated(single_mission_enabled: bool)
 ## Emitted when host changes selected mission.
 signal mission_selection_updated(selected_mission_id: int)
+## Emitted when mission pass/fail counters change.
+signal mission_results_updated(passed_count: int, failed_count: int)
 ## Emitted when local player's private full-game primary state is updated.
 signal primary_state_updated(state_name: String)
 ## Emitted when the shared full-game lobby player order changes.
@@ -20,6 +22,8 @@ signal full_game_player_order_updated
 signal captain_assignment_updated
 ## Emitted when full-game mission state assignments change.
 signal full_game_mission_states_updated
+## Emitted when briefcase carrier assignment changes.
+signal briefcase_carrier_updated
 ## Emitted when full-game vote submissions change.
 signal full_game_vote_submissions_updated
 ## Emitted when revealed primary states are synced for final results.
@@ -59,6 +63,9 @@ var players_loaded: int = 0
 var primary_states_by_peer: Dictionary = {}
 ## Local player's private primary state; each peer only receives their own state.
 var local_primary_state: String = PRIMARY_STATE_HUMAN
+## Server-authoritative mission result counters for current session.
+var missions_passed_count: int = 0
+var missions_failed_count: int = 0
 
 # Mission selection (1, 2, or 3). Host sets this before Start Game.
 var selected_mission: int = 1
@@ -138,6 +145,8 @@ func create_game() -> Error:
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
 	revealed_primary_states_by_peer.clear()
+	missions_passed_count = 0
+	missions_failed_count = 0
 	players[1] = player_info
 	player_connected.emit(1, player_info)
 	lobby_players_updated.emit()
@@ -159,6 +168,8 @@ func remove_multiplayer_peer() -> void:
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
 	revealed_primary_states_by_peer.clear()
+	missions_passed_count = 0
+	missions_failed_count = 0
 
 
 @rpc("call_local", "reliable")
@@ -267,6 +278,7 @@ func _request_full_lobby_after_connect() -> void:
 	request_lobby_snapshot.rpc_id(1)
 	request_game_mode_snapshot.rpc_id(1)
 	request_selected_mission_snapshot.rpc_id(1)
+	request_mission_results_snapshot.rpc_id(1)
 
 
 ## Array snapshot avoids Dictionary key/value quirks over RPC (int keys / nested dicts).
@@ -394,6 +406,8 @@ func _on_server_disconnected() -> void:
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
 	revealed_primary_states_by_peer.clear()
+	missions_passed_count = 0
+	missions_failed_count = 0
 	server_disconnected.emit()
 
 
@@ -533,10 +547,16 @@ func get_full_game_mission_state_for_peer(peer_id: int) -> String:
 	return FULL_GAME_MISSION_STATE_SUPPORT
 
 
-func is_five_player_mission_one_duty_rule_required() -> bool:
+func is_five_player_round_duty_rule_required() -> bool:
 	return (
 		not single_mission_mode
-		and selected_mission == 1
+		and (
+			full_game_rounds_completed == 0
+			or full_game_rounds_completed == 1
+			or full_game_rounds_completed == 2
+			or full_game_rounds_completed == 3
+			or full_game_rounds_completed == 4
+		)
 		and players.size() == 5
 	)
 
@@ -556,11 +576,29 @@ func get_full_game_duty_state_counts() -> Dictionary:
 	}
 
 
-func is_five_player_mission_one_duty_rule_satisfied() -> bool:
-	if not is_five_player_mission_one_duty_rule_required():
+func get_five_player_required_active_support_counts_for_current_round() -> Dictionary:
+	if full_game_rounds_completed == 0:
+		return {"active": 2, "support": 3}
+	if full_game_rounds_completed == 2:
+		return {"active": 2, "support": 3}
+	if (
+		full_game_rounds_completed == 1
+		or full_game_rounds_completed == 3
+		or full_game_rounds_completed == 4
+	):
+		return {"active": 3, "support": 2}
+	return {"active": 0, "support": 0}
+
+
+func is_five_player_round_duty_rule_satisfied() -> bool:
+	if not is_five_player_round_duty_rule_required():
 		return true
 	var counts: Dictionary = get_full_game_duty_state_counts()
-	return int(counts.get("active", 0)) == 2 and int(counts.get("support", 0)) == 3
+	var required: Dictionary = get_five_player_required_active_support_counts_for_current_round()
+	return (
+		int(counts.get("active", 0)) == int(required.get("active", 0))
+		and int(counts.get("support", 0)) == int(required.get("support", 0))
+	)
 
 
 func _set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: String) -> void:
@@ -576,6 +614,26 @@ func set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: Stri
 		return
 	_set_full_game_mission_state_for_peer(pid, mission_state_name)
 	_broadcast_full_game_mission_states()
+
+
+func set_briefcase_carrier_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var pid: int = int(peer_id)
+	if not players.has(pid):
+		return
+	briefcase_carrier_peer_id = pid
+	_broadcast_briefcase_carrier()
+
+
+@rpc("any_peer", "reliable")
+func request_set_briefcase_carrier(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != captain_peer_id:
+		return
+	set_briefcase_carrier_for_peer(peer_id)
 
 
 func reset_full_game_vote_progress() -> void:
@@ -674,6 +732,12 @@ func _reveal_primary_states_for_final_results() -> void:
 	_broadcast_revealed_primary_states()
 
 
+func reveal_primary_states_for_results() -> void:
+	if not multiplayer.is_server():
+		return
+	_reveal_primary_states_for_final_results()
+
+
 func get_revealed_primary_state_for_peer(peer_id: int) -> String:
 	var pid: int = int(peer_id)
 	var state_name: String = str(revealed_primary_states_by_peer.get(pid, PRIMARY_STATE_HUMAN))
@@ -722,6 +786,44 @@ func request_revealed_primary_states_snapshot() -> void:
 	if requester == 0:
 		return
 	relay_revealed_primary_states.rpc_id(requester, _revealed_primary_states_snapshot_for_network())
+
+
+func record_mission_outcome(mission_passed: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if mission_passed:
+		missions_passed_count += 1
+	else:
+		missions_failed_count += 1
+	_broadcast_mission_results()
+
+
+func _broadcast_mission_results() -> void:
+	if not multiplayer.is_server():
+		return
+	relay_mission_results(missions_passed_count, missions_failed_count)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_mission_results.rpc_id(pid, missions_passed_count, missions_failed_count)
+
+
+@rpc("any_peer", "reliable")
+func relay_mission_results(passed_count: int, failed_count: int) -> void:
+	missions_passed_count = maxi(0, int(passed_count))
+	missions_failed_count = maxi(0, int(failed_count))
+	mission_results_updated.emit(missions_passed_count, missions_failed_count)
+
+
+@rpc("any_peer", "reliable")
+func request_mission_results_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_mission_results.rpc_id(requester, missions_passed_count, missions_failed_count)
 
 
 func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
@@ -833,6 +935,17 @@ func _broadcast_captain_assignment() -> void:
 		relay_captain_assignment.rpc_id(pid, captain_peer_id)
 
 
+func _broadcast_briefcase_carrier() -> void:
+	if not multiplayer.is_server():
+		return
+	relay_briefcase_carrier(briefcase_carrier_peer_id)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_briefcase_carrier.rpc_id(pid, briefcase_carrier_peer_id)
+
+
 func _full_game_mission_states_snapshot_for_network() -> Array:
 	var out: Array = []
 	for pid_v in full_game_mission_states_by_peer.keys():
@@ -914,6 +1027,22 @@ func request_captain_assignment_snapshot() -> void:
 	if requester == 0:
 		return
 	relay_captain_assignment.rpc_id(requester, captain_peer_id)
+
+
+@rpc("any_peer", "reliable")
+func relay_briefcase_carrier(peer_id: int) -> void:
+	briefcase_carrier_peer_id = int(peer_id)
+	briefcase_carrier_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_briefcase_carrier_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_briefcase_carrier.rpc_id(requester, briefcase_carrier_peer_id)
 
 
 @rpc("any_peer", "reliable")
@@ -1035,13 +1164,14 @@ func set_selected_mission(mission_id: int) -> void:
 	relay_selected_mission.rpc(selected_mission)
 
 
-func advance_full_game_round() -> void:
+func advance_full_game_round(mission_passed: bool = true) -> void:
 	if not multiplayer.is_server():
 		return
 	if single_mission_mode:
 		return
 	full_game_rounds_completed += 1
 	advance_full_game_captain_rotation()
-	set_selected_mission((selected_mission % 3) + 1)
+	if mission_passed:
+		set_selected_mission((selected_mission % 3) + 1)
 	full_game_consecutive_vote_failures = 0
 	reset_full_game_vote_progress()

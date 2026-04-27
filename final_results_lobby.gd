@@ -2,6 +2,7 @@ extends Control
 
 @onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
 @onready var result_label: Label = $CenterContainer/VBoxContainer/ResultLabel
+@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
 @onready var humans_label: Label = $CenterContainer/VBoxContainer/HumansLabel
 @onready var hybrids_label: Label = $CenterContainer/VBoxContainer/HybridsLabel
 @onready var players_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
@@ -10,25 +11,30 @@ extends Control
 
 
 func _ready() -> void:
+	MusicManager.stop_all()
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
 	Lobby.revealed_primary_states_updated.connect(_on_revealed_primary_states_updated)
+	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	acknowledge_button.visible = multiplayer.is_server()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_revealed_primary_states_snapshot.rpc_id(1)
+		Lobby.request_mission_results_snapshot.rpc_id(1)
 	_refresh_ui()
 
 
 func _refresh_ui() -> void:
 	title_label.text = "Final Results"
 	result_label.text = "Hybrids Win"
+	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	var humans: Array[String] = []
 	var hybrids: Array[String] = []
 	players_list.clear()
-	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
+	var peer_ids := Lobby.players.keys()
+	peer_ids.sort()
 	for peer_id in peer_ids:
 		var pid: int = int(peer_id)
 		var info: Dictionary = Lobby.players[pid] if Lobby.players[pid] is Dictionary else {}
@@ -73,6 +79,10 @@ func _on_full_game_player_order_updated() -> void:
 
 
 func _on_revealed_primary_states_updated() -> void:
+	_refresh_ui()
+
+
+func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
 	_refresh_ui()
 
 

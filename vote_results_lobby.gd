@@ -2,6 +2,7 @@ extends Control
 
 @onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
 @onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
+@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
 @onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
@@ -20,6 +21,7 @@ func _ready() -> void:
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
 	Lobby.full_game_vote_submissions_updated.connect(_on_full_game_vote_submissions_updated)
+	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
@@ -27,12 +29,14 @@ func _ready() -> void:
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
 		Lobby.request_full_game_mission_states_snapshot.rpc_id(1)
 		Lobby.request_full_game_vote_submissions_snapshot.rpc_id(1)
+		Lobby.request_mission_results_snapshot.rpc_id(1)
 	_refresh_ui()
 
 
 func _refresh_ui() -> void:
 	title_label.text = "Vote Results"
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
+	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	players_label.text = "Players:"
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
@@ -102,6 +106,10 @@ func _on_full_game_mission_states_updated() -> void:
 
 
 func _on_full_game_vote_submissions_updated() -> void:
+	_refresh_ui()
+
+
+func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
 	_refresh_ui()
 
 

@@ -7,6 +7,7 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var join_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/JoinButton
 @onready var ip_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/IPEdit
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
+@onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerList
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 @onready var name_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NameLabel
@@ -63,6 +64,7 @@ func _ready() -> void:
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
+	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	_setup_role_option()
 	_refresh_color_options()
 	_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
@@ -139,6 +141,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_update_full_game_status_ui_visibility()
 			_refresh_lobby_lists_and_colors()
 	_update_color_lobby_hint()
+	_update_mission_record_label()
 
 
 func _restore_or_set_initial_lobby_state() -> void:
@@ -445,6 +448,10 @@ func _on_mission_selection_updated(selected_mission_id: int) -> void:
 		mission_option.selected = clampi(selected_mission_id, 1, 3) - 1
 
 
+func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
+	_update_mission_record_label()
+
+
 func _update_role_ui_visibility() -> void:
 	var is_in_lobby: bool = multiplayer.multiplayer_peer != null
 	var show_role: bool = is_in_lobby and Lobby.single_mission_mode
@@ -550,6 +557,7 @@ func _on_join_pressed() -> void:
 
 func _on_connected_to_server() -> void:
 	status_label.text = "Waiting for host to start."
+	Lobby.request_mission_results_snapshot.rpc_id(1)
 	_set_lobby_state(LobbyState.CLIENT)
 
 
@@ -562,3 +570,10 @@ func _on_server_disconnected() -> void:
 	if is_instance_valid(status_label):
 		status_label.text = "Disconnected from server."
 	_set_lobby_state(LobbyState.NORMAL)
+
+
+func _update_mission_record_label() -> void:
+	if not is_instance_valid(mission_record_label):
+		return
+	mission_record_label.visible = false
+	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]

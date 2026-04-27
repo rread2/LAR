@@ -1,0 +1,58 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://humans_win_lobby.gd" id="1_humans_win_lobby"]
+
+[node name="HumansWinLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_humans_win_lobby")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Final Results"
+horizontal_alignment = 1
+
+[node name="ResultLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Humans Win"
+horizontal_alignment = 1
+
+[node name="HybridsLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Hybrids: None"
+horizontal_alignment = 1
+
+[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/VBoxContainer"]
+custom_minimum_size = Vector2(608, 220)
+layout_mode = 2
+scroll_horizontal_enabled = true
+scroll_vertical_enabled = false
+
+[node name="PlayerList" type="ItemList" parent="CenterContainer/VBoxContainer/PlayerListScroll"]
+custom_minimum_size = Vector2(928, 220)
+layout_mode = 2
+
+[node name="AcknowledgeButton" type="Button" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = "Acknowledge"
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1

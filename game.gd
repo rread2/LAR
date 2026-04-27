@@ -108,6 +108,7 @@ const BRIEFCASE_DROPPED_Z_INDEX := 500
 const PLAYER_HUNTER_HIT_HALF := Vector2(8.5, 17.0)
 # Hunter: pedestrian _draw_hunter + Y-flip → visual ~ x∈[-8,8], y∈[-13,11]
 const HUNTER_HIT_HALF := Vector2(8.56, 12.84)
+const PLAYER_CONE_HIT_RADIUS := 19.0
 
 # Level size (match level.gd / pedestrian.gd) for spawn clamping
 const LEVEL_PLAY_WIDTH := 6093.36
@@ -136,9 +137,9 @@ const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
 const FINISH_SPAWN_RIGHTMOST_5_CHANCE := 0.75
-const NPC_KEYFRAME_INTERVAL_TICKS := 30
+const NPC_KEYFRAME_INTERVAL_TICKS := 20
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
-const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
+const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 1
 
 ## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
 var _npc_sight_rid_cache_frame: int = -1
@@ -1270,7 +1271,7 @@ func _check_guard_sight() -> void:
 			var sight_limit: float = GUARD_SIGHT_RANGE
 			if guard.has_method("get_sight_range"):
 				sight_limit = guard.get_sight_range()
-			if dist > sight_limit:
+			if dist > sight_limit + PLAYER_CONE_HIT_RADIUS:
 				continue
 			# Only count as seen if player is inside the guard's cone of vision
 			if guard.has_method("get_facing_angle") and guard.has_method("get_cone_half_angle"):
@@ -1282,24 +1283,39 @@ func _check_guard_sight() -> void:
 					diff -= TAU
 				while diff < -PI:
 					diff += TAU
-				if abs(diff) > half_cone:
+				var cone_margin: float = 0.0
+				if dist > 1.0:
+					cone_margin = asin(clampf(PLAYER_CONE_HIT_RADIUS / dist, 0.0, 1.0))
+				if abs(diff) > (half_cone + cone_margin):
 					continue
 			if dist < 1.0:
 				_seen_by_guard(peer_id)
 				continue
-			var query := PhysicsRayQueryParameters2D.create(guard_pos, player.global_position)
-			query.exclude = exclude_rids
-			# Flying guards ignore world/door blockers for LOS; non-flying guards remain blocked.
-			if guard.has_method("is_flying_guard") and guard.is_flying_guard():
-				query.collision_mask = 1 << 1
-			else:
-				# Keep LOS deterministic: only players + world blockers participate.
-				query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
-			var result: Dictionary = space.intersect_ray(query)
-			if result.is_empty():
-				continue
-			var collider: Object = result.get("collider", null)
-			if collider == player:
+			var dir_to_player: Vector2 = to_player / dist
+			var perp: Vector2 = Vector2(-dir_to_player.y, dir_to_player.x)
+			var ray_targets: Array[Vector2] = [
+				player.global_position,
+				player.global_position + perp * PLAYER_CONE_HIT_RADIUS,
+				player.global_position - perp * PLAYER_CONE_HIT_RADIUS
+			]
+			var has_los := false
+			for target in ray_targets:
+				var query := PhysicsRayQueryParameters2D.create(guard_pos, target)
+				query.exclude = exclude_rids
+				# Flying guards ignore world/door blockers for LOS; non-flying guards remain blocked.
+				if guard.has_method("is_flying_guard") and guard.is_flying_guard():
+					query.collision_mask = 1 << 1
+				else:
+					# Keep LOS deterministic: only players + world blockers participate.
+					query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
+				var result: Dictionary = space.intersect_ray(query)
+				if result.is_empty():
+					continue
+				var collider: Object = result.get("collider", null)
+				if collider == player:
+					has_los = true
+					break
+			if has_los:
 				_seen_by_guard(peer_id)
 
 
@@ -1429,6 +1445,8 @@ func _emit_game_won() -> void:
 func game_won() -> void:
 	_game_won = true
 	_mission_deadline_msec = 0
+	if multiplayer.is_server():
+		Lobby.record_mission_outcome(true)
 	if _victory_sound and _victory_sound.stream:
 		_victory_sound.play()
 	_end_game()
@@ -1438,6 +1456,8 @@ func game_won() -> void:
 func game_failed() -> void:
 	_game_failed = true
 	_mission_deadline_msec = 0
+	if multiplayer.is_server():
+		Lobby.record_mission_outcome(false)
 	_end_game()
 
 
@@ -1466,15 +1486,15 @@ func _show_end_summary() -> void:
 	if end_summary_title_label:
 		end_summary_title_label.text = "Mission Success" if _game_won else "Mission Failed"
 	if end_summary_winners_label:
+		var winners_text := _envelope_winners_summary_text()
 		if Lobby.single_mission_mode:
-			var winners_text := _envelope_winners_summary_text()
 			end_summary_winners_label.text = "%s\n%s\n%s" % [
 				winners_text,
 				_origin_state_counts_summary_text(),
 				_duty_state_report_summary_text()
 			]
 		else:
-			end_summary_winners_label.text = ""
+			end_summary_winners_label.text = winners_text
 	if end_summary_continue_button:
 		if Lobby.single_mission_mode:
 			end_summary_continue_button.visible = multiplayer.is_server()
@@ -1583,9 +1603,17 @@ func _on_end_summary_continue_pressed() -> void:
 		_return_to_lobby(false)
 		return
 	if multiplayer.is_server():
+		if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
+			Lobby.reveal_primary_states_for_results()
+			Lobby.load_game.rpc("res://final_results_lobby.tscn")
+			return
+		if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
+			Lobby.reveal_primary_states_for_results()
+			Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+			return
 		var full_game_round_lobby: bool = not Lobby.single_mission_mode
-		if full_game_round_lobby and _game_won:
-			Lobby.advance_full_game_round()
+		if full_game_round_lobby:
+			Lobby.advance_full_game_round(_game_won)
 		continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
 	else:
 		request_continue_to_lobby.rpc_id(1)
@@ -1595,9 +1623,17 @@ func _on_end_summary_continue_pressed() -> void:
 func request_continue_to_lobby() -> void:
 	if not multiplayer.is_server():
 		return
+	if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://final_results_lobby.tscn")
+		return
+	if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+		return
 	var full_game_round_lobby: bool = not Lobby.single_mission_mode
-	if full_game_round_lobby and _game_won:
-		Lobby.advance_full_game_round()
+	if full_game_round_lobby:
+		Lobby.advance_full_game_round(_game_won)
 	continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
 
 
