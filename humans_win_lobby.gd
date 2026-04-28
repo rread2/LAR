@@ -1,11 +1,11 @@
 extends Control
 
-@onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
-@onready var result_label: Label = $CenterContainer/VBoxContainer/ResultLabel
-@onready var hybrids_label: Label = $CenterContainer/VBoxContainer/HybridsLabel
-@onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
-@onready var acknowledge_button: Button = $CenterContainer/VBoxContainer/AcknowledgeButton
-@onready var status_label: Label = $CenterContainer/VBoxContainer/StatusLabel
+@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var result_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ResultLabel
+@onready var hybrids_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridsLabel
+@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
+@onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:

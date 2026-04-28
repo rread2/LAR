@@ -1,14 +1,14 @@
 extends Control
 
-@onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
-@onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
-@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
-@onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
-@onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
-@onready var vote_choice_option: OptionButton = $CenterContainer/VBoxContainer/VoteChoiceOption
-@onready var submit_vote_button: Button = $CenterContainer/VBoxContainer/SubmitVoteButton
-@onready var status_label: Label = $CenterContainer/VBoxContainer/StatusLabel
+@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
+@onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
+@onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
+@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var vote_choice_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceOption
+@onready var submit_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SubmitVoteButton
+@onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 var _local_vote_choice: String = "Approve"
 

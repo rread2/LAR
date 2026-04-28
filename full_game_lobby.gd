@@ -1,19 +1,19 @@
 extends Control
 
-@onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
-@onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
-@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
-@onready var assignment_rule_label: Label = $CenterContainer/VBoxContainer/AssignmentRuleLabel
-@onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
-@onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
-@onready var briefcase_carrier_label: Label = $CenterContainer/VBoxContainer/BriefcaseCarrierLabel
-@onready var briefcase_carrier_option: OptionButton = $CenterContainer/VBoxContainer/BriefcaseCarrierOption
-@onready var primary_state_label: Label = $CenterContainer/VBoxContainer/PrimaryStateLabel
-@onready var assignments_label: Label = $CenterContainer/VBoxContainer/AssignmentsLabel
-@onready var assignments_container: VBoxContainer = $CenterContainer/VBoxContainer/AssignmentsContainer
-@onready var start_mission_button: Button = $CenterContainer/VBoxContainer/StartMissionButton
-@onready var status_label: Label = $CenterContainer/VBoxContainer/StatusLabel
+@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
+@onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
+@onready var assignment_rule_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentRuleLabel
+@onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
+@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var briefcase_carrier_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierLabel
+@onready var briefcase_carrier_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierOption
+@onready var primary_state_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PrimaryStateLabel
+@onready var assignments_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsLabel
+@onready var assignments_container: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsContainer
+@onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
+@onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
@@ -173,8 +173,9 @@ func _on_start_mission_pressed() -> void:
 		return
 	if not Lobby.is_five_player_round_duty_rule_satisfied():
 		var required_now: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
-		status_label.text = "For Round %d with 5 players, assign exactly %d Active and %d Support." % [
+		status_label.text = "For Round %d with %d players, assign exactly %d Active and %d Support." % [
 			Lobby.full_game_rounds_completed + 1,
+			Lobby.players.size(),
 			int(required_now.get("active", 0)),
 			int(required_now.get("support", 0))
 		]
@@ -216,8 +217,9 @@ func _update_assignment_rule_label() -> void:
 	var active_count: int = int(counts.get("active", 0))
 	var support_count: int = int(counts.get("support", 0))
 	var required: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
-	assignment_rule_label.text = "Round %d (5 players): Captain must assign exactly %d Active and %d Support. Current: %d Active / %d Support" % [
+	assignment_rule_label.text = "Round %d (%d players): Captain must assign exactly %d Active and %d Support. Current: %d Active / %d Support" % [
 		Lobby.full_game_rounds_completed + 1,
+		Lobby.players.size(),
 		int(required.get("active", 0)),
 		int(required.get("support", 0)),
 		active_count,

@@ -1,15 +1,15 @@
 extends Control
 
-@onready var title_label: Label = $CenterContainer/VBoxContainer/TitleLabel
-@onready var mission_label: Label = $CenterContainer/VBoxContainer/MissionLabel
-@onready var mission_record_label: Label = $CenterContainer/VBoxContainer/MissionRecordLabel
-@onready var captain_label: Label = $CenterContainer/VBoxContainer/CaptainLabel
-@onready var players_label: Label = $CenterContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/VBoxContainer/PlayerListScroll/PlayerList
-@onready var vote_outcome_label: Label = $CenterContainer/VBoxContainer/VoteOutcomeLabel
-@onready var start_mission_button: Button = $CenterContainer/VBoxContainer/StartMissionButton
-@onready var acknowledge_button: Button = $CenterContainer/VBoxContainer/AcknowledgeButton
-@onready var status_label: Label = $CenterContainer/VBoxContainer/StatusLabel
+@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
+@onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
+@onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
+@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var vote_outcome_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/VoteOutcomeLabel
+@onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
+@onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
+@onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:

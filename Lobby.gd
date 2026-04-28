@@ -548,6 +548,7 @@ func get_full_game_mission_state_for_peer(peer_id: int) -> String:
 
 
 func is_five_player_round_duty_rule_required() -> bool:
+	var player_count: int = players.size()
 	return (
 		not single_mission_mode
 		and (
@@ -557,7 +558,59 @@ func is_five_player_round_duty_rule_required() -> bool:
 			or full_game_rounds_completed == 3
 			or full_game_rounds_completed == 4
 		)
-		and players.size() == 5
+		and (
+			player_count == 5
+			or (
+				player_count == 6
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+					or full_game_rounds_completed == 4
+				)
+			)
+			or (
+				player_count == 7
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+					or full_game_rounds_completed == 4
+				)
+			)
+			or (
+				player_count == 8
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+					or full_game_rounds_completed == 4
+				)
+			)
+			or (
+				player_count == 9
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+					or full_game_rounds_completed == 4
+				)
+			)
+			or (
+				player_count == 10
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+					or full_game_rounds_completed == 4
+				)
+			)
+		)
 	)
 
 
@@ -577,6 +630,65 @@ func get_full_game_duty_state_counts() -> Dictionary:
 
 
 func get_five_player_required_active_support_counts_for_current_round() -> Dictionary:
+	var player_count: int = players.size()
+	if player_count == 6 and full_game_rounds_completed == 0:
+		return {"active": 2, "support": 4}
+	if player_count == 6 and full_game_rounds_completed == 1:
+		return {"active": 3, "support": 3}
+	if player_count == 6 and full_game_rounds_completed == 2:
+		return {"active": 4, "support": 2}
+	if player_count == 6 and full_game_rounds_completed == 3:
+		return {"active": 3, "support": 3}
+	if player_count == 6 and full_game_rounds_completed == 4:
+		return {"active": 4, "support": 2}
+	if player_count == 7 and full_game_rounds_completed == 0:
+		return {"active": 2, "support": 5}
+	if (
+		player_count == 7
+		and (full_game_rounds_completed == 1 or full_game_rounds_completed == 2)
+	):
+		return {"active": 3, "support": 4}
+	if (
+		player_count == 7
+		and (full_game_rounds_completed == 3 or full_game_rounds_completed == 4)
+	):
+		return {"active": 4, "support": 3}
+	if player_count == 8 and full_game_rounds_completed == 0:
+		return {"active": 3, "support": 5}
+	if (
+		player_count == 8
+		and (full_game_rounds_completed == 1 or full_game_rounds_completed == 2)
+	):
+		return {"active": 4, "support": 4}
+	if (
+		player_count == 8
+		and (full_game_rounds_completed == 3 or full_game_rounds_completed == 4)
+	):
+		return {"active": 5, "support": 3}
+	if player_count == 9 and full_game_rounds_completed == 0:
+		return {"active": 3, "support": 6}
+	if (
+		player_count == 9
+		and (full_game_rounds_completed == 1 or full_game_rounds_completed == 2)
+	):
+		return {"active": 4, "support": 5}
+	if (
+		player_count == 9
+		and (full_game_rounds_completed == 3 or full_game_rounds_completed == 4)
+	):
+		return {"active": 5, "support": 4}
+	if player_count == 10 and full_game_rounds_completed == 0:
+		return {"active": 3, "support": 7}
+	if (
+		player_count == 10
+		and (full_game_rounds_completed == 1 or full_game_rounds_completed == 2)
+	):
+		return {"active": 4, "support": 6}
+	if (
+		player_count == 10
+		and (full_game_rounds_completed == 3 or full_game_rounds_completed == 4)
+	):
+		return {"active": 5, "support": 5}
 	if full_game_rounds_completed == 0:
 		return {"active": 2, "support": 3}
 	if full_game_rounds_completed == 2:

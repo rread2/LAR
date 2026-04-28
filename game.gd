@@ -438,6 +438,8 @@ func request_guard_swivel_near_players_server() -> void:
 func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 	if peer_id == 0:
 		return false
+	if _is_full_game_round4_hybrid_ability_disabled():
+		return false
 	var player_node: Node = players_container.get_node_or_null(str(peer_id))
 	if player_node != null and player_node.get("origin_state") != null:
 		var origin_state: int = int(player_node.get("origin_state"))
@@ -455,6 +457,28 @@ func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 		var is_support: bool = role_name.find("support") != -1
 		return is_hybrid and not is_support
 	return false
+
+
+func _is_full_game_round4_hybrid_ability_disabled() -> bool:
+	if Lobby.single_mission_mode:
+		return false
+	var player_count: int = Lobby.players.size()
+	# Round 4 only, and only for 7-10 player full-game matches.
+	if player_count < 7 or player_count > 10 or Lobby.full_game_rounds_completed != 3:
+		return false
+	return _count_full_game_active_hybrids() < 2
+
+
+func _count_full_game_active_hybrids() -> int:
+	var active_hybrid_count: int = 0
+	for pid_v in Lobby.players.keys():
+		var pid: int = int(pid_v)
+		if Lobby.get_primary_state_for_peer(pid) != Lobby.PRIMARY_STATE_HYBRID:
+			continue
+		if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+			continue
+		active_hybrid_count += 1
+	return active_hybrid_count
 
 
 func _try_begin_swivel_for_guard_near_any_player() -> void:
@@ -1802,6 +1826,8 @@ func request_activate_hunters() -> void:
 	if not multiplayer.is_server():
 		return
 	var from_peer: int = multiplayer.get_remote_sender_id()
+	if _is_full_game_round4_hybrid_ability_disabled():
+		return
 	var from_player: Node = players_container.get_node_or_null(str(from_peer))
 	if from_player != null and from_player.get("origin_state") != null:
 		var origin_state: int = int(from_player.get("origin_state"))
