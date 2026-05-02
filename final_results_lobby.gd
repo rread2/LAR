@@ -44,7 +44,7 @@ func _refresh_ui() -> void:
 		var state_name: String = Lobby.get_revealed_primary_state_for_peer(pid)
 		var row: String = "Player %d: %s (%s)" % [pid, name_str, state_name]
 		players_list.add_item(row)
-		if state_name == Lobby.PRIMARY_STATE_HYBRID:
+		if Lobby.is_hybrid_primary_state(state_name):
 			hybrids.append(name_str)
 		else:
 			humans.append(name_str)

@@ -73,6 +73,12 @@ layout_mode = 2
 text = "Captain: Unassigned"
 horizontal_alignment = 1
 
+[node name="CaptainHistoryLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Captains so far: none yet."
+horizontal_alignment = 1
+autowrap_mode = 2
+
 [node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = "Starting briefcase carrier:"
@@ -80,6 +86,16 @@ horizontal_alignment = 1
 visible = false
 
 [node name="BriefcaseCarrierOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
+[node name="SuppressedPlayerLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Suppressed this mission (Captain; Active duty only):"
+horizontal_alignment = 1
+visible = false
+
+[node name="SuppressedPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 visible = false
 

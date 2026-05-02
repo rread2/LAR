@@ -57,6 +57,8 @@ var origin_state: PlayerOriginState = PlayerOriginState.HUMAN
 var duty_state: PlayerDutyState = PlayerDutyState.MISSION
 var single_mission_role_active: bool = false
 var role_state_name: String = ROLE_HUMAN_MISSION
+## Full-game primary label from `apply_primary_state` (e.g. Hybrid Basic); used for four-player Suppressed rules.
+var full_game_primary_state_name: String = ""
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
@@ -134,6 +136,14 @@ func _can_trigger_hunter_transformation() -> bool:
 
 func _can_trigger_guard_swivel() -> bool:
 	return origin_state == PlayerOriginState.HYBRID and duty_state == PlayerDutyState.MISSION
+
+
+func _is_suppressed_basic_hybrid_hybrid_inputs_disabled() -> bool:
+	if Lobby.single_mission_mode or Lobby.players.size() != 4:
+		return false
+	if int(Lobby.full_game_suppressed_peer_id) != int(name):
+		return false
+	return full_game_primary_state_name == Lobby.PRIMARY_STATE_HYBRID_BASIC
 
 
 func _apply_endurance_l_boost() -> void:
@@ -255,7 +265,7 @@ func _physics_process(delta: float) -> void:
 				g3.request_transfer_briefcase.rpc_id(1)
 		# Activate 2 closest pedestrians per player as hunters (T key)
 		if Input.is_action_just_pressed("activate_hunters"):
-			if _can_trigger_hunter_transformation():
+			if not _is_suppressed_basic_hybrid_hybrid_inputs_disabled() and _can_trigger_hunter_transformation():
 				_get_game().request_activate_hunters.rpc_id(1)
 		# P: +5 guard hits before elimination (server-authoritative)
 		if Input.is_action_just_pressed("extra_hits"):
@@ -266,7 +276,12 @@ func _physics_process(delta: float) -> void:
 				g.request_extra_hits.rpc_id(1)
 		if Input.is_action_just_pressed("trigger_guard_swivel"):
 			var g2 = _get_game()
-			if g2 and g2.has_method("request_guard_swivel_near_players") and _can_trigger_guard_swivel():
+			if (
+				g2
+				and g2.has_method("request_guard_swivel_near_players")
+				and not _is_suppressed_basic_hybrid_hybrid_inputs_disabled()
+				and _can_trigger_guard_swivel()
+			):
 				g2.request_guard_swivel_near_players()
 		if Input.is_action_just_pressed("boost_endurance_l"):
 			_apply_endurance_l_boost()
@@ -314,6 +329,7 @@ func set_player_color_by_name(color_name: String) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
+	full_game_primary_state_name = ""
 	single_mission_role_active = is_single_mission_mode
 	if not is_single_mission_mode:
 		origin_state = PlayerOriginState.HUMAN
@@ -341,9 +357,11 @@ func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func apply_primary_state(primary_state_name: String, mission_state_name: String = "Mission") -> void:
+	full_game_primary_state_name = str(primary_state_name).strip_edges()
 	single_mission_role_active = false
 	duty_state = PlayerDutyState.SUPPORT if str(mission_state_name) == "Support" else PlayerDutyState.MISSION
-	if str(primary_state_name).to_lower() == "hybrid":
+	var ps_lower: String = str(primary_state_name).to_lower().strip_edges()
+	if ps_lower == "hybrid" or ps_lower.begins_with("hybrid "):
 		origin_state = PlayerOriginState.HYBRID
 		role_state_name = ROLE_HYBRID_SUPPORT if duty_state == PlayerDutyState.SUPPORT else ROLE_HYBRID_MISSION
 	else:

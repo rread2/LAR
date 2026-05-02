@@ -20,12 +20,18 @@ signal primary_state_updated(state_name: String)
 signal full_game_player_order_updated
 ## Emitted when Captain assignment is updated.
 signal captain_assignment_updated
+## Emitted when the ordered full-game captain history list is synced.
+signal full_game_captain_history_updated
 ## Emitted when full-game mission state assignments change.
 signal full_game_mission_states_updated
 ## Emitted when briefcase carrier assignment changes.
 signal briefcase_carrier_updated
+## Emitted when four-player full-game "Suppressed" pick changes.
+signal full_game_suppressed_player_updated
 ## Emitted when full-game vote submissions change.
 signal full_game_vote_submissions_updated
+## Emitted when four-player "Last Chance" vote submissions change.
+signal full_game_last_chance_submissions_updated
 ## Emitted when revealed primary states are synced for final results.
 signal revealed_primary_states_updated
 
@@ -34,6 +40,9 @@ const DEFAULT_SERVER_IP = "127.0.0.1"
 const MAX_CONNECTIONS = 20
 const PRIMARY_STATE_HUMAN := "Human"
 const PRIMARY_STATE_HYBRID := "Hybrid"
+## Distinct full-game assignments; gameplay treats these the same as `PRIMARY_STATE_HYBRID` via `is_hybrid_primary_state`.
+const PRIMARY_STATE_HYBRID_BASIC := "Hybrid Basic"
+const PRIMARY_STATE_HYBRID_ELITE := "Hybrid Elite"
 const PRIMARY_STATE_OPTIONS: PackedStringArray = [
 	PRIMARY_STATE_HUMAN,
 	PRIMARY_STATE_HYBRID
@@ -59,7 +68,7 @@ var player_info: Dictionary = {
 }
 
 var players_loaded: int = 0
-## Server authoritative full-game primary state (Human/Hybrid) keyed by peer_id.
+## Server authoritative full-game primary state (Human, Hybrid, Hybrid Basic, Hybrid Elite) keyed by peer_id.
 var primary_states_by_peer: Dictionary = {}
 ## Local player's private primary state; each peer only receives their own state.
 var local_primary_state: String = PRIMARY_STATE_HUMAN
@@ -81,6 +90,10 @@ var full_game_player_order: Array = []
 var captain_peer_id: int = 0
 ## First captain assigned for this full-game session (start of rotation cycle).
 var initial_full_game_captain_peer_id: int = 0
+## Ordered peer_ids who have become captain this session (synced for lobby UI).
+var full_game_captain_history: Array = []
+## Four-player: who has already had a captain turn in the current eligibility cycle (server-only).
+var full_game_captain_term_served: Dictionary = {}
 ## Server authoritative full-game duty assignment keyed by peer_id ("Mission"/"Support").
 var full_game_mission_states_by_peer: Dictionary = {}
 ## Server authoritative vote choice by peer_id ("Approve"/"Reject").
@@ -93,11 +106,19 @@ var full_game_vote_results_transitioned: bool = false
 var full_game_vote_history: Array = []
 ## Consecutive failed vote-results count in current round.
 var full_game_consecutive_vote_failures: int = 0
+## Four-player Last Chance lobby: each player submits once before Game Over.
+var full_game_last_chance_submitted_by_peer: Dictionary = {}
+## After submit: chooser_peer_id -> [hybrid_guess_peer_id, hybrid_guess_peer_id] (sorted ascending).
+var full_game_last_chance_hybrid_picks_by_peer: Dictionary = {}
+var full_game_last_chance_sealed: bool = false
+var full_game_last_chance_session_active: bool = false
 ## Revealed primary states for final results display (synced to all clients when needed).
 var revealed_primary_states_by_peer: Dictionary = {}
 
 # For Mission 2 only: peer_id of the player who carries the briefcase. Host sets in lobby.
 var briefcase_carrier_peer_id: int = 1
+## Four-player full game: captain picks one peer to be Suppressed for the upcoming mission (`0` = not chosen yet).
+var full_game_suppressed_peer_id: int = 0
 
 
 func _ready() -> void:
@@ -138,15 +159,22 @@ func create_game() -> Error:
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
+	full_game_captain_history.clear()
+	full_game_captain_term_served.clear()
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
+	full_game_last_chance_submitted_by_peer.clear()
+	full_game_last_chance_hybrid_picks_by_peer.clear()
+	full_game_last_chance_sealed = false
+	full_game_last_chance_session_active = false
 	revealed_primary_states_by_peer.clear()
 	missions_passed_count = 0
 	missions_failed_count = 0
+	full_game_suppressed_peer_id = 0
 	players[1] = player_info
 	player_connected.emit(1, player_info)
 	lobby_players_updated.emit()
@@ -161,20 +189,43 @@ func remove_multiplayer_peer() -> void:
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
+	full_game_captain_history.clear()
+	full_game_captain_term_served.clear()
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
+	full_game_last_chance_submitted_by_peer.clear()
+	full_game_last_chance_hybrid_picks_by_peer.clear()
+	full_game_last_chance_sealed = false
+	full_game_last_chance_session_active = false
 	revealed_primary_states_by_peer.clear()
 	missions_passed_count = 0
 	missions_failed_count = 0
+	full_game_suppressed_peer_id = 0
 
 
 @rpc("call_local", "reliable")
 func load_game(game_scene_path: String) -> void:
 	get_tree().change_scene_to_file(game_scene_path)
+
+
+## Four-player full game: Captain submits next captain from post-mission "Captain Chooses" lobby.
+@rpc("any_peer", "reliable")
+func request_continue_full_game_from_captain_chooses_lobby(next_captain_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if not is_captain_peer(sender_id):
+		return
+	if players.size() != 4:
+		load_game.rpc("res://full_game_lobby.tscn")
+		return
+	if not try_apply_four_player_captain_successor(int(next_captain_peer_id)):
+		return
+	load_game.rpc("res://full_game_lobby.tscn")
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -223,6 +274,14 @@ func _register_player(new_player_info: Dictionary) -> void:
 			full_game_vote_submitted_by_peer[new_player_id] = false
 			full_game_vote_choice_by_peer[new_player_id] = "Approve"
 		_broadcast_full_game_vote_submissions()
+	if (
+		multiplayer.is_server()
+		and full_game_last_chance_session_active
+		and not full_game_last_chance_sealed
+	):
+		if not full_game_last_chance_submitted_by_peer.has(new_player_id):
+			full_game_last_chance_submitted_by_peer[new_player_id] = false
+			_broadcast_full_game_last_chance_submissions()
 	if multiplayer.is_server() and captain_peer_id != 0:
 		relay_captain_assignment.rpc_id(new_player_id, captain_peer_id)
 	player_connected.emit(new_player_id, info)
@@ -255,8 +314,30 @@ func _on_player_disconnected(id: int) -> void:
 		full_game_vote_submitted_by_peer.erase(id)
 	if full_game_vote_choice_by_peer.has(id):
 		full_game_vote_choice_by_peer.erase(id)
+	if full_game_last_chance_submitted_by_peer.has(id):
+		full_game_last_chance_submitted_by_peer.erase(id)
+	if full_game_last_chance_hybrid_picks_by_peer.has(id):
+		full_game_last_chance_hybrid_picks_by_peer.erase(id)
+	if multiplayer.is_server() and full_game_last_chance_session_active and not full_game_last_chance_sealed:
+		var disc_id: int = int(id)
+		for pick_peer_v in full_game_last_chance_hybrid_picks_by_peer.keys().duplicate():
+			var pick_peer: int = int(pick_peer_v)
+			var arr: Variant = full_game_last_chance_hybrid_picks_by_peer.get(pick_peer, null)
+			if arr is not Array or (arr as Array).size() != 2:
+				continue
+			var ha: int = int((arr as Array)[0])
+			var hb: int = int((arr as Array)[1])
+			if ha == disc_id or hb == disc_id:
+				full_game_last_chance_hybrid_picks_by_peer.erase(pick_peer)
+				full_game_last_chance_submitted_by_peer[pick_peer] = false
 	if multiplayer.is_server() and (not full_game_vote_submitted_by_peer.is_empty() or not full_game_vote_choice_by_peer.is_empty()):
 		_broadcast_full_game_vote_submissions()
+	if multiplayer.is_server() and full_game_last_chance_session_active and not full_game_last_chance_sealed:
+		_broadcast_full_game_last_chance_submissions()
+		_try_finish_full_game_last_chance_if_complete()
+	if multiplayer.is_server() and full_game_suppressed_peer_id == id:
+		full_game_suppressed_peer_id = 0
+		_broadcast_full_game_suppressed_player()
 	player_disconnected.emit(id)
 	if multiplayer.is_server():
 		lobby_players_updated.emit()
@@ -399,15 +480,22 @@ func _on_server_disconnected() -> void:
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
+	full_game_captain_history.clear()
+	full_game_captain_term_served.clear()
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
 	full_game_consecutive_vote_failures = 0
+	full_game_last_chance_submitted_by_peer.clear()
+	full_game_last_chance_hybrid_picks_by_peer.clear()
+	full_game_last_chance_sealed = false
+	full_game_last_chance_session_active = false
 	revealed_primary_states_by_peer.clear()
 	missions_passed_count = 0
 	missions_failed_count = 0
+	full_game_suppressed_peer_id = 0
 	server_disconnected.emit()
 
 
@@ -416,24 +504,65 @@ func _random_primary_state() -> String:
 	return PRIMARY_STATE_OPTIONS[idx]
 
 
+func is_hybrid_primary_state(state_name: String) -> bool:
+	var s: String = str(state_name).strip_edges()
+	return (
+		s == PRIMARY_STATE_HYBRID
+		or s == PRIMARY_STATE_HYBRID_BASIC
+		or s == PRIMARY_STATE_HYBRID_ELITE
+	)
+
+
+func is_basic_hybrid_primary_state(state_name: String) -> bool:
+	return str(state_name).strip_edges() == PRIMARY_STATE_HYBRID_BASIC
+
+
+func is_peer_suppressed_basic_hybrid(peer_id: int) -> bool:
+	if single_mission_mode or players.size() != 4:
+		return false
+	if int(full_game_suppressed_peer_id) != int(peer_id):
+		return false
+	return is_basic_hybrid_primary_state(get_primary_state_for_peer(peer_id))
+
+
+func is_full_game_four_player_suppressed_target_valid(peer_id: int) -> bool:
+	var pid: int = int(peer_id)
+	if pid == 0 or not players.has(pid):
+		return false
+	return get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_MISSION
+
+
+func is_full_game_suppressed_pick_valid() -> bool:
+	if single_mission_mode or players.size() != 4:
+		return true
+	var sid: int = int(full_game_suppressed_peer_id)
+	return sid != 0 and is_full_game_four_player_suppressed_target_valid(sid)
+
+
+func _is_valid_primary_state(state_name: String) -> bool:
+	var s: String = str(state_name).strip_edges()
+	return s == PRIMARY_STATE_HUMAN or is_hybrid_primary_state(s)
+
+
 func _set_primary_state_for_peer(peer_id: int, state_name: String) -> void:
-	var normalized: String = str(state_name)
-	if normalized != PRIMARY_STATE_HUMAN and normalized != PRIMARY_STATE_HYBRID:
+	var normalized: String = str(state_name).strip_edges()
+	if not _is_valid_primary_state(normalized):
 		normalized = PRIMARY_STATE_HUMAN
 	primary_states_by_peer[peer_id] = normalized
 
 
 func get_primary_state_for_peer(peer_id: int) -> String:
-	var state_name: String = str(primary_states_by_peer.get(peer_id, PRIMARY_STATE_HUMAN))
-	if state_name != PRIMARY_STATE_HUMAN and state_name != PRIMARY_STATE_HYBRID:
+	var state_name: String = str(primary_states_by_peer.get(peer_id, PRIMARY_STATE_HUMAN)).strip_edges()
+	if not _is_valid_primary_state(state_name):
 		return PRIMARY_STATE_HUMAN
 	return state_name
 
 
 func get_local_primary_state() -> String:
-	if local_primary_state != PRIMARY_STATE_HUMAN and local_primary_state != PRIMARY_STATE_HYBRID:
+	var s: String = str(local_primary_state).strip_edges()
+	if not _is_valid_primary_state(s):
 		return PRIMARY_STATE_HUMAN
-	return local_primary_state
+	return s
 
 
 func assign_full_game_primary_states_if_needed() -> void:
@@ -443,7 +572,18 @@ func assign_full_game_primary_states_if_needed() -> void:
 		return
 	var peer_ids := players.keys()
 	peer_ids.sort()
-	if peer_ids.size() >= 5 and peer_ids.size() <= 10:
+	if peer_ids.size() == 4:
+		# Two Human, one Hybrid Basic, one Hybrid Elite (order randomized among peers).
+		peer_ids.shuffle()
+		var four_player_states: Array[String] = [
+			PRIMARY_STATE_HUMAN,
+			PRIMARY_STATE_HUMAN,
+			PRIMARY_STATE_HYBRID_BASIC,
+			PRIMARY_STATE_HYBRID_ELITE
+		]
+		for i in peer_ids.size():
+			_set_primary_state_for_peer(int(peer_ids[i]), four_player_states[i])
+	elif peer_ids.size() >= 5 and peer_ids.size() <= 10:
 		# Full-game balancing rules:
 		# - 5 players: 3 Human, 2 Hybrid
 		# - 6 players: 4 Human, 2 Hybrid
@@ -503,6 +643,7 @@ func assign_full_game_captain_if_needed() -> void:
 	captain_peer_id = first_pid
 	if initial_full_game_captain_peer_id == 0:
 		initial_full_game_captain_peer_id = captain_peer_id
+	_append_full_game_captain_milestone(int(captain_peer_id))
 	_broadcast_captain_assignment()
 
 
@@ -515,6 +656,7 @@ func advance_full_game_captain_rotation() -> void:
 	if captain_peer_id == 0 or not players.has(captain_peer_id):
 		assign_full_game_captain_if_needed()
 		return
+	var old_captain: int = int(captain_peer_id)
 	var current_idx: int = ordered_ids.find(captain_peer_id)
 	if current_idx < 0:
 		# Fallback: continue from initial captain if available.
@@ -525,6 +667,8 @@ func advance_full_game_captain_rotation() -> void:
 	captain_peer_id = int(ordered_ids[next_idx])
 	if initial_full_game_captain_peer_id == 0 and not ordered_ids.is_empty():
 		initial_full_game_captain_peer_id = int(ordered_ids[0])
+	if old_captain != captain_peer_id:
+		_append_full_game_captain_milestone(int(captain_peer_id))
 	_broadcast_captain_assignment()
 
 
@@ -559,7 +703,16 @@ func is_five_player_round_duty_rule_required() -> bool:
 			or full_game_rounds_completed == 4
 		)
 		and (
-			player_count == 5
+			(
+				player_count == 4
+				and (
+					full_game_rounds_completed == 0
+					or full_game_rounds_completed == 1
+					or full_game_rounds_completed == 2
+					or full_game_rounds_completed == 3
+				)
+			)
+			or player_count == 5
 			or (
 				player_count == 6
 				and (
@@ -631,6 +784,11 @@ func get_full_game_duty_state_counts() -> Dictionary:
 
 func get_five_player_required_active_support_counts_for_current_round() -> Dictionary:
 	var player_count: int = players.size()
+	if player_count == 4:
+		if full_game_rounds_completed == 0 or full_game_rounds_completed == 2:
+			return {"active": 2, "support": 2}
+		if full_game_rounds_completed == 1 or full_game_rounds_completed == 3:
+			return {"active": 3, "support": 1}
 	if player_count == 6 and full_game_rounds_completed == 0:
 		return {"active": 2, "support": 4}
 	if player_count == 6 and full_game_rounds_completed == 1:
@@ -726,6 +884,19 @@ func set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: Stri
 		return
 	_set_full_game_mission_state_for_peer(pid, mission_state_name)
 	_broadcast_full_game_mission_states()
+	_clear_four_player_suppressed_if_peer_no_longer_active()
+
+
+func _clear_four_player_suppressed_if_peer_no_longer_active() -> void:
+	if not multiplayer.is_server() or single_mission_mode or players.size() != 4:
+		return
+	var sid: int = int(full_game_suppressed_peer_id)
+	if sid == 0:
+		return
+	if get_full_game_mission_state_for_peer(sid) == FULL_GAME_MISSION_STATE_MISSION:
+		return
+	full_game_suppressed_peer_id = 0
+	_broadcast_full_game_suppressed_player()
 
 
 func set_briefcase_carrier_for_peer(peer_id: int) -> void:
@@ -746,6 +917,36 @@ func request_set_briefcase_carrier(peer_id: int) -> void:
 	if sender != captain_peer_id:
 		return
 	set_briefcase_carrier_for_peer(peer_id)
+
+
+func reset_full_game_suppressed_peer_for_mission() -> void:
+	if not multiplayer.is_server():
+		return
+	full_game_suppressed_peer_id = 0
+	_broadcast_full_game_suppressed_player()
+
+
+func set_full_game_suppressed_peer_for_mission(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode or players.size() != 4:
+		return
+	var pid: int = int(peer_id)
+	if pid != 0:
+		if not players.has(pid) or not is_full_game_four_player_suppressed_target_valid(pid):
+			return
+	full_game_suppressed_peer_id = pid
+	_broadcast_full_game_suppressed_player()
+
+
+@rpc("any_peer", "reliable")
+func request_set_full_game_suppressed_peer_for_mission(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != captain_peer_id:
+		return
+	set_full_game_suppressed_peer_for_mission(peer_id)
 
 
 func reset_full_game_vote_progress() -> void:
@@ -852,17 +1053,20 @@ func reveal_primary_states_for_results() -> void:
 
 func get_revealed_primary_state_for_peer(peer_id: int) -> String:
 	var pid: int = int(peer_id)
-	var state_name: String = str(revealed_primary_states_by_peer.get(pid, PRIMARY_STATE_HUMAN))
-	return PRIMARY_STATE_HYBRID if state_name == PRIMARY_STATE_HYBRID else PRIMARY_STATE_HUMAN
+	var state_name: String = str(revealed_primary_states_by_peer.get(pid, PRIMARY_STATE_HUMAN)).strip_edges()
+	if not _is_valid_primary_state(state_name):
+		return PRIMARY_STATE_HUMAN
+	return state_name
 
 
 func _revealed_primary_states_snapshot_for_network() -> Array:
 	var out: Array = []
 	for pid_v in revealed_primary_states_by_peer.keys():
 		var pid: int = int(pid_v)
+		var state_name: String = get_revealed_primary_state_for_peer(pid)
 		out.append({
 			"peer_id": pid,
-			"state_name": get_revealed_primary_state_for_peer(pid)
+			"state_name": state_name
 		})
 	out.sort_custom(func(a, b): return int(a["peer_id"]) < int(b["peer_id"]))
 	return out
@@ -886,7 +1090,10 @@ func relay_revealed_primary_states(entries: Array) -> void:
 	for e in entries:
 		if e is Dictionary and e.has("peer_id") and e.has("state_name"):
 			var pid: int = int(e["peer_id"])
-			revealed_primary_states_by_peer[pid] = PRIMARY_STATE_HYBRID if str(e["state_name"]) == PRIMARY_STATE_HYBRID else PRIMARY_STATE_HUMAN
+			var incoming: String = str(e["state_name"]).strip_edges()
+			revealed_primary_states_by_peer[pid] = (
+				incoming if _is_valid_primary_state(incoming) else PRIMARY_STATE_HUMAN
+			)
 	revealed_primary_states_updated.emit()
 
 
@@ -991,6 +1198,272 @@ func request_set_full_game_mission_state(peer_id: int, mission_state_name: Strin
 
 func is_captain_peer(peer_id: int) -> bool:
 	return captain_peer_id != 0 and int(peer_id) == captain_peer_id
+
+
+func get_full_game_captain_history_summary() -> String:
+	if full_game_captain_history.is_empty():
+		return "Captains so far: none yet."
+	var parts: Array[String] = []
+	for pid_v in full_game_captain_history:
+		var pid: int = int(pid_v)
+		parts.append(_player_display_name_for_order(pid))
+	return "Captains so far: %s" % " → ".join(parts)
+
+
+func _append_full_game_captain_milestone(peer_id: int) -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	var p: int = int(peer_id)
+	if p == 0 or not players.has(p):
+		return
+	if not full_game_captain_history.is_empty() and int(full_game_captain_history[-1]) == p:
+		return
+	full_game_captain_history.append(p)
+	if players.size() == 4:
+		full_game_captain_term_served[p] = true
+	_broadcast_full_game_captain_history()
+
+
+func _broadcast_full_game_captain_history() -> void:
+	if not multiplayer.is_server():
+		return
+	var snap: Array = full_game_captain_history.duplicate()
+	relay_full_game_captain_history(snap)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_captain_history.rpc_id(pid, snap)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_captain_history(entries: Array) -> void:
+	full_game_captain_history.clear()
+	for e in entries:
+		full_game_captain_history.append(int(e))
+	full_game_captain_history_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_captain_history_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_captain_history.rpc_id(requester, full_game_captain_history.duplicate())
+
+
+func _get_four_player_successor_eligible_strict() -> Array[int]:
+	var out: Array[int] = []
+	var cur: int = int(captain_peer_id)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == cur:
+			continue
+		if not bool(full_game_captain_term_served.get(pid, false)):
+			out.append(pid)
+	out.sort()
+	return out
+
+
+func get_four_player_next_captain_choices() -> Array[int]:
+	var strict: Array[int] = _get_four_player_successor_eligible_strict()
+	if not strict.is_empty():
+		return strict
+	var out: Array[int] = []
+	var cur: int = int(captain_peer_id)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid != cur:
+			out.append(pid)
+	out.sort()
+	return out
+
+
+func is_valid_four_player_captain_successor(successor_peer_id: int) -> bool:
+	if single_mission_mode or players.size() != 4:
+		return false
+	var s: int = int(successor_peer_id)
+	if s == 0 or not players.has(s):
+		return false
+	if s == int(captain_peer_id):
+		return false
+	return get_four_player_next_captain_choices().has(s)
+
+
+func try_apply_four_player_captain_successor(successor_peer_id: int) -> bool:
+	if not multiplayer.is_server() or single_mission_mode or players.size() != 4:
+		return false
+	var successor: int = int(successor_peer_id)
+	if not is_valid_four_player_captain_successor(successor):
+		return false
+	var strict: Array[int] = _get_four_player_successor_eligible_strict()
+	if strict.is_empty():
+		full_game_captain_term_served.clear()
+	captain_peer_id = successor
+	_append_full_game_captain_milestone(successor)
+	_broadcast_captain_assignment()
+	return true
+
+
+## Four-player: after two failed rounds with no mission passed yet, if the first two captains were both Hybrids, Humans win (early end).
+func should_four_player_two_failures_two_hybrid_captains_humans_win() -> bool:
+	if single_mission_mode or players.size() != 4:
+		return false
+	if missions_failed_count != 2 or missions_passed_count != 0:
+		return false
+	if full_game_captain_history.size() < 2:
+		return false
+	var c1: int = int(full_game_captain_history[0])
+	var c2: int = int(full_game_captain_history[1])
+	return is_hybrid_primary_state(get_primary_state_for_peer(c1)) and is_hybrid_primary_state(
+		get_primary_state_for_peer(c2)
+	)
+
+
+## Four-player full game: after the second mission failure, go to Last Chance unless the early Humans-win rule applies.
+func should_four_player_last_chance_after_two_failures() -> bool:
+	if single_mission_mode or players.size() != 4:
+		return false
+	if missions_failed_count != 2:
+		return false
+	if should_four_player_two_failures_two_hybrid_captains_humans_win():
+		return false
+	return true
+
+
+func reset_full_game_last_chance_progress() -> void:
+	if not multiplayer.is_server():
+		return
+	full_game_last_chance_submitted_by_peer.clear()
+	full_game_last_chance_hybrid_picks_by_peer.clear()
+	full_game_last_chance_sealed = false
+	full_game_last_chance_session_active = true
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		full_game_last_chance_submitted_by_peer[pid] = false
+	_broadcast_full_game_last_chance_submissions()
+
+
+func ensure_full_game_last_chance_progress_if_needed() -> void:
+	if not multiplayer.is_server() or not full_game_last_chance_session_active or full_game_last_chance_sealed:
+		return
+	var changed: bool = false
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if not full_game_last_chance_submitted_by_peer.has(pid):
+			full_game_last_chance_submitted_by_peer[pid] = false
+			changed = true
+	if changed:
+		_broadcast_full_game_last_chance_submissions()
+
+
+func is_full_game_last_chance_submitted(peer_id: int) -> bool:
+	return bool(full_game_last_chance_submitted_by_peer.get(int(peer_id), false))
+
+
+func get_full_game_last_chance_hybrid_picks_for_peer(peer_id: int) -> Array:
+	var pid: int = int(peer_id)
+	var arr: Variant = full_game_last_chance_hybrid_picks_by_peer.get(pid, null)
+	if arr is Array and (arr as Array).size() == 2:
+		return [int((arr as Array)[0]), int((arr as Array)[1])]
+	return []
+
+
+func _is_valid_last_chance_hybrid_pair(hybrid_a: int, hybrid_b: int) -> bool:
+	var a: int = int(hybrid_a)
+	var b: int = int(hybrid_b)
+	if a == b or a <= 0 or b <= 0:
+		return false
+	if not players.has(a) or not players.has(b):
+		return false
+	return true
+
+
+func get_full_game_last_chance_submitted_count() -> int:
+	var count: int = 0
+	for pid_v in players.keys():
+		if is_full_game_last_chance_submitted(int(pid_v)):
+			count += 1
+	return count
+
+
+func _all_full_game_last_chance_submitted() -> bool:
+	if players.is_empty():
+		return false
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if not bool(full_game_last_chance_submitted_by_peer.get(pid, false)):
+			return false
+	return true
+
+
+## Four-player Last Chance: Humans win if both Human players each named exactly the two Hybrid players; otherwise Hybrids win.
+func _last_chance_vote_results_in_humans_win() -> bool:
+	if single_mission_mode or players.size() != 4:
+		return false
+	var hybrid_peers: Array = []
+	var human_peers: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		var st: String = get_primary_state_for_peer(pid)
+		if is_hybrid_primary_state(st):
+			hybrid_peers.append(pid)
+		else:
+			human_peers.append(pid)
+	human_peers.sort()
+	hybrid_peers.sort()
+	if human_peers.size() != 2 or hybrid_peers.size() != 2:
+		return false
+	var exp_lo: int = int(hybrid_peers[0])
+	var exp_hi: int = int(hybrid_peers[1])
+	for hp_v in human_peers:
+		var hp: int = int(hp_v)
+		var picks: Array = get_full_game_last_chance_hybrid_picks_for_peer(hp)
+		if picks.size() != 2:
+			return false
+		if int(picks[0]) != exp_lo or int(picks[1]) != exp_hi:
+			return false
+	return true
+
+
+func _try_finish_full_game_last_chance_if_complete() -> void:
+	if not multiplayer.is_server():
+		return
+	if not full_game_last_chance_session_active or full_game_last_chance_sealed:
+		return
+	if not _all_full_game_last_chance_submitted():
+		return
+	full_game_last_chance_sealed = true
+	full_game_last_chance_session_active = false
+	reveal_primary_states_for_results()
+	if _last_chance_vote_results_in_humans_win():
+		load_game.rpc("res://humans_win_lobby.tscn")
+	else:
+		load_game.rpc("res://final_results_lobby.tscn")
+
+
+func submit_full_game_last_chance_vote_for_peer(peer_id: int, hybrid_a: int, hybrid_b: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not full_game_last_chance_session_active or full_game_last_chance_sealed:
+		return
+	var pid: int = int(peer_id)
+	if not players.has(pid):
+		return
+	if not _is_valid_last_chance_hybrid_pair(hybrid_a, hybrid_b):
+		return
+	var a: int = int(hybrid_a)
+	var b: int = int(hybrid_b)
+	if a > b:
+		var t: int = a
+		a = b
+		b = t
+	full_game_last_chance_hybrid_picks_by_peer[pid] = [a, b]
+	full_game_last_chance_submitted_by_peer[pid] = true
+	_broadcast_full_game_last_chance_submissions()
+	_try_finish_full_game_last_chance_if_complete()
 
 
 func _player_display_name_for_order(peer_id: int) -> String:
@@ -1147,6 +1620,23 @@ func relay_briefcase_carrier(peer_id: int) -> void:
 	briefcase_carrier_updated.emit()
 
 
+func _broadcast_full_game_suppressed_player() -> void:
+	if not multiplayer.is_server():
+		return
+	relay_full_game_suppressed_player(full_game_suppressed_peer_id)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_suppressed_player.rpc_id(pid, full_game_suppressed_peer_id)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_suppressed_player(peer_id: int) -> void:
+	full_game_suppressed_peer_id = int(peer_id)
+	full_game_suppressed_player_updated.emit()
+
+
 @rpc("any_peer", "reliable")
 func request_briefcase_carrier_snapshot() -> void:
 	if not multiplayer.is_server():
@@ -1155,6 +1645,16 @@ func request_briefcase_carrier_snapshot() -> void:
 	if requester == 0:
 		return
 	relay_briefcase_carrier.rpc_id(requester, briefcase_carrier_peer_id)
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_suppressed_player_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_suppressed_player.rpc_id(requester, full_game_suppressed_peer_id)
 
 
 @rpc("any_peer", "reliable")
@@ -1199,6 +1699,74 @@ func request_full_game_vote_submissions_snapshot() -> void:
 	relay_full_game_vote_submissions.rpc_id(requester, _full_game_vote_submissions_snapshot_for_network())
 
 
+func _full_game_last_chance_snapshot_for_network() -> Array:
+	var out: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		var picks: Array = get_full_game_last_chance_hybrid_picks_for_peer(pid)
+		var ha: int = 0
+		var hb: int = 0
+		if picks.size() >= 2:
+			ha = int(picks[0])
+			hb = int(picks[1])
+		out.append({"peer_id": pid, "submitted": is_full_game_last_chance_submitted(pid), "hybrid_pick_a": ha, "hybrid_pick_b": hb})
+	out.sort_custom(func(a, b): return int(a["peer_id"]) < int(b["peer_id"]))
+	return out
+
+
+func _broadcast_full_game_last_chance_submissions() -> void:
+	if not multiplayer.is_server():
+		return
+	var snap: Array = _full_game_last_chance_snapshot_for_network()
+	relay_full_game_last_chance_submissions(snap)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_last_chance_submissions.rpc_id(pid, snap)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_last_chance_submissions(entries: Array) -> void:
+	full_game_last_chance_submitted_by_peer.clear()
+	full_game_last_chance_hybrid_picks_by_peer.clear()
+	for e in entries:
+		if e is Dictionary and e.has("peer_id"):
+			var pid: int = int(e["peer_id"])
+			full_game_last_chance_submitted_by_peer[pid] = bool(e.get("submitted", false))
+			var ha: int = int(e.get("hybrid_pick_a", 0))
+			var hb: int = int(e.get("hybrid_pick_b", 0))
+			if ha != 0 and hb != 0:
+				var a: int = ha
+				var b: int = hb
+				if a > b:
+					var t: int = a
+					a = b
+					b = t
+				full_game_last_chance_hybrid_picks_by_peer[pid] = [a, b]
+	full_game_last_chance_submissions_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_last_chance_submissions_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_last_chance_submissions.rpc_id(requester, _full_game_last_chance_snapshot_for_network())
+
+
+@rpc("any_peer", "reliable")
+func request_submit_full_game_last_chance_vote(hybrid_a: int, hybrid_b: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	submit_full_game_last_chance_vote_for_peer(sender, hybrid_a, hybrid_b)
+
+
 func _send_primary_state_to_peer(peer_id: int) -> void:
 	var state_name: String = get_primary_state_for_peer(peer_id)
 	if peer_id == 1:
@@ -1209,7 +1777,8 @@ func _send_primary_state_to_peer(peer_id: int) -> void:
 
 @rpc("any_peer", "reliable")
 func relay_primary_state(state_name: String) -> void:
-	local_primary_state = PRIMARY_STATE_HYBRID if state_name == PRIMARY_STATE_HYBRID else PRIMARY_STATE_HUMAN
+	var incoming: String = str(state_name).strip_edges()
+	local_primary_state = incoming if _is_valid_primary_state(incoming) else PRIMARY_STATE_HUMAN
 	primary_state_updated.emit(local_primary_state)
 
 
@@ -1282,7 +1851,8 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 	if single_mission_mode:
 		return
 	full_game_rounds_completed += 1
-	advance_full_game_captain_rotation()
+	if players.size() != 4:
+		advance_full_game_captain_rotation()
 	if mission_passed:
 		set_selected_mission((selected_mission % 3) + 1)
 	full_game_consecutive_vote_failures = 0

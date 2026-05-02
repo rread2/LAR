@@ -345,13 +345,11 @@ func _check_win_condition() -> void:
 					return
 
 
-func _can_player_activate_win_condition(peer_id: int) -> bool:
-	if _player_eliminated.get(peer_id, true):
-		return false
+## True if this peer is on Active (mission) duty, not Support — any mode / player count.
+func _peer_has_active_duty(peer_id: int) -> bool:
 	var player_node: Node = players_container.get_node_or_null(str(peer_id))
 	if player_node != null and player_node.get("duty_state") != null:
 		return int(player_node.get("duty_state")) != 1
-	# Fallback to lobby role string if the player node is not yet available.
 	var info: Variant = Lobby.players.get(peer_id, null)
 	if info is Dictionary:
 		if not Lobby.single_mission_mode:
@@ -360,6 +358,12 @@ func _can_player_activate_win_condition(peer_id: int) -> bool:
 		if role_name.find("support") != -1:
 			return false
 	return true
+
+
+func _can_player_activate_win_condition(peer_id: int) -> bool:
+	if _player_eliminated.get(peer_id, true):
+		return false
+	return _peer_has_active_duty(peer_id)
 
 
 func start_game() -> void:
@@ -438,6 +442,8 @@ func request_guard_swivel_near_players_server() -> void:
 func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 	if peer_id == 0:
 		return false
+	if Lobby.is_peer_suppressed_basic_hybrid(peer_id):
+		return false
 	if _is_full_game_round4_hybrid_ability_disabled():
 		return false
 	var player_node: Node = players_container.get_node_or_null(str(peer_id))
@@ -449,7 +455,7 @@ func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 	if info is Dictionary:
 		if not Lobby.single_mission_mode:
 			return (
-				Lobby.get_primary_state_for_peer(peer_id) == Lobby.PRIMARY_STATE_HYBRID
+				Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(peer_id))
 				and Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
 			)
 		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
@@ -473,7 +479,7 @@ func _count_full_game_active_hybrids() -> int:
 	var active_hybrid_count: int = 0
 	for pid_v in Lobby.players.keys():
 		var pid: int = int(pid_v)
-		if Lobby.get_primary_state_for_peer(pid) != Lobby.PRIMARY_STATE_HYBRID:
+		if not Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid)):
 			continue
 		if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
 			continue
@@ -1054,16 +1060,7 @@ func _update_ui() -> void:
 			mission_timer_label.text = "3:00"
 			_mission_timer_last_flash_total_sec = -1
 	if envelope_counts_label:
-		var rows: Array[String] = []
-		for peer_id in Lobby.players.keys():
-			var count := int(_player_envelope_counts.get(peer_id, 0))
-			var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-			var player_name := str(info.get("name", "")).strip_edges()
-			if player_name.is_empty():
-				player_name = "Player %s" % str(peer_id)
-			rows.append("%s: %d" % [player_name, count])
-		rows.sort()
-		envelope_counts_label.text = "Envelopes\n%s" % "\n".join(rows)
+		envelope_counts_label.text = _envelope_counts_label_text()
 	if _game_won:
 		center_status.text = "Mission complete!"
 		center_status.show()
@@ -1448,6 +1445,20 @@ func _check_game_failed() -> void:
 	# Only check after game has started and player state is initialized
 	if not _game_started:
 		return
+	var active_duty_roster: int = 0
+	var active_alive: int = 0
+	for peer_id in Lobby.players:
+		var pid: int = int(peer_id)
+		if not _peer_has_active_duty(pid):
+			continue
+		active_duty_roster += 1
+		if not _player_eliminated.get(pid, false):
+			active_alive += 1
+	# All Active-duty players eliminated → fail (Support alone cannot complete the mission).
+	if active_duty_roster > 0 and active_alive == 0:
+		_game_failed = true
+		game_failed.rpc()
+		return
 	var remaining: int = 0
 	for peer_id in Lobby.players:
 		if not _player_eliminated.get(peer_id, false):
@@ -1511,19 +1522,34 @@ func _show_end_summary() -> void:
 		end_summary_title_label.text = "Mission Success" if _game_won else "Mission Failed"
 	if end_summary_winners_label:
 		var winners_text := _envelope_winners_summary_text()
+		var env_block := _envelope_counts_label_text()
 		if Lobby.single_mission_mode:
-			end_summary_winners_label.text = "%s\n%s\n%s" % [
+			end_summary_winners_label.text = "%s\n\n%s\n%s\n%s" % [
+				env_block,
 				winners_text,
 				_origin_state_counts_summary_text(),
 				_duty_state_report_summary_text()
 			]
 		else:
-			end_summary_winners_label.text = winners_text
+			end_summary_winners_label.text = "%s\n\n%s" % [env_block, winners_text]
 	if end_summary_continue_button:
 		if Lobby.single_mission_mode:
 			end_summary_continue_button.visible = multiplayer.is_server()
 		else:
 			end_summary_continue_button.visible = Lobby.is_captain_peer(multiplayer.get_unique_id())
+
+
+func _envelope_counts_label_text() -> String:
+	var rows: Array[String] = []
+	for peer_id in Lobby.players.keys():
+		var count := int(_player_envelope_counts.get(peer_id, 0))
+		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
+		var player_name := str(info.get("name", "")).strip_edges()
+		if player_name.is_empty():
+			player_name = "Player %s" % str(peer_id)
+		rows.append("%s: %d" % [player_name, count])
+	rows.sort()
+	return "Envelopes\n%s" % "\n".join(rows)
 
 
 func _envelope_winners_summary_text() -> String:
@@ -1564,7 +1590,7 @@ func _origin_state_counts_summary_text() -> String:
 		var info: Variant = Lobby.players.get(pid, null)
 		if info is Dictionary:
 			if not Lobby.single_mission_mode:
-				if Lobby.get_primary_state_for_peer(pid) == Lobby.PRIMARY_STATE_HYBRID:
+				if Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid)):
 					hybrid_count += 1
 				else:
 					human_count += 1
@@ -1635,10 +1661,26 @@ func _on_end_summary_continue_pressed() -> void:
 			Lobby.reveal_primary_states_for_results()
 			Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 			return
+		if (
+			not Lobby.single_mission_mode
+			and not _game_won
+			and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
+		):
+			Lobby.reveal_primary_states_for_results()
+			Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+			return
+		if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
+			Lobby.load_game.rpc("res://last_chance_lobby.tscn")
+			return
 		var full_game_round_lobby: bool = not Lobby.single_mission_mode
 		if full_game_round_lobby:
 			Lobby.advance_full_game_round(_game_won)
-		continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
+			if Lobby.players.size() == 4:
+				continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
+			else:
+				continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
+		else:
+			continue_to_lobby.rpc(false, Lobby.full_game_rounds_completed)
 	else:
 		request_continue_to_lobby.rpc_id(1)
 
@@ -1655,10 +1697,26 @@ func request_continue_to_lobby() -> void:
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 		return
+	if (
+		not Lobby.single_mission_mode
+		and not _game_won
+		and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
+	):
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+		return
+	if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
+		Lobby.load_game.rpc("res://last_chance_lobby.tscn")
+		return
 	var full_game_round_lobby: bool = not Lobby.single_mission_mode
 	if full_game_round_lobby:
 		Lobby.advance_full_game_round(_game_won)
-	continue_to_lobby.rpc(full_game_round_lobby, Lobby.full_game_rounds_completed)
+		if Lobby.players.size() == 4:
+			continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
+		else:
+			continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
+	else:
+		continue_to_lobby.rpc(false, Lobby.full_game_rounds_completed)
 
 
 @rpc("call_local", "reliable")
@@ -1667,6 +1725,13 @@ func continue_to_lobby(show_round_lobby: bool = false, full_game_rounds_complete
 	if show_round_lobby:
 		Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed)
 	_return_to_lobby(show_round_lobby)
+
+
+@rpc("call_local", "reliable")
+func continue_to_captain_chooses_lobby(full_game_rounds_completed_param: int) -> void:
+	Lobby.show_round_lobby_on_next_main_load = false
+	Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed_param)
+	get_tree().change_scene_to_file("res://captain_chooses_lobby.tscn")
 
 
 @rpc("any_peer", "reliable")
@@ -1840,7 +1905,7 @@ func request_activate_hunters() -> void:
 		var info: Variant = Lobby.players.get(from_peer, null)
 		if info is Dictionary:
 			if not Lobby.single_mission_mode:
-				if Lobby.get_primary_state_for_peer(from_peer) != Lobby.PRIMARY_STATE_HYBRID:
+				if not Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(from_peer)):
 					return
 				if Lobby.get_full_game_mission_state_for_peer(from_peer) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
 					return
@@ -1848,6 +1913,8 @@ func request_activate_hunters() -> void:
 				var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
 				if role_name.find("human") != -1 or role_name.find("support") != -1:
 					return
+	if Lobby.is_peer_suppressed_basic_hybrid(from_peer):
+		return
 	if _player_used_f.get(from_peer, false):
 		return
 	_player_used_f[from_peer] = true

@@ -1,0 +1,79 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://last_chance_lobby.gd" id="1_last_chance"]
+
+[node name="LastChanceLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_last_chance")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
+layout_mode = 2
+custom_minimum_size = Vector2(840, 700)
+scroll_horizontal_enabled = false
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Last Chance"
+horizontal_alignment = 1
+
+[node name="MissionRecordLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Missions Passed: 0 | Failed: 0"
+horizontal_alignment = 1
+
+[node name="BodyLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 2
+
+[node name="HybridInstructionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Choose who you think are hybrids."
+horizontal_alignment = 1
+autowrap_mode = 2
+
+[node name="HybridCheckboxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Players:"
+horizontal_alignment = 1
+
+[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(608, 220)
+layout_mode = 2
+scroll_horizontal_enabled = true
+scroll_vertical_enabled = false
+
+[node name="PlayerList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll"]
+custom_minimum_size = Vector2(928, 220)
+layout_mode = 2
+
+[node name="SubmitVoteButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Submit Vote"
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1

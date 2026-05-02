@@ -7,8 +7,11 @@ extends Control
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var captain_history_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainHistoryLabel
 @onready var briefcase_carrier_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierLabel
 @onready var briefcase_carrier_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierOption
+@onready var suppressed_player_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/SuppressedPlayerLabel
+@onready var suppressed_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/SuppressedPlayerOption
 @onready var primary_state_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PrimaryStateLabel
 @onready var assignments_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsLabel
 @onready var assignments_container: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsContainer
@@ -25,10 +28,13 @@ func _ready() -> void:
 	Lobby.primary_state_updated.connect(_on_primary_state_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
+	Lobby.full_game_captain_history_updated.connect(_on_full_game_captain_history_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
 	Lobby.briefcase_carrier_updated.connect(_on_briefcase_carrier_updated)
+	Lobby.full_game_suppressed_player_updated.connect(_on_full_game_suppressed_player_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	briefcase_carrier_option.item_selected.connect(_on_briefcase_carrier_selected)
+	suppressed_player_option.item_selected.connect(_on_suppressed_player_selected)
 	if multiplayer.is_server() and Lobby.full_game_rounds_completed == 0:
 		Lobby.assign_full_game_primary_states_if_needed()
 		Lobby.assign_full_game_player_order_if_needed()
@@ -37,6 +43,8 @@ func _ready() -> void:
 	if multiplayer.is_server():
 		# Each time the round lobby is entered, reopen voting for all players.
 		Lobby.reset_full_game_vote_progress()
+		if not Lobby.single_mission_mode and Lobby.players.size() == 4:
+			Lobby.reset_full_game_suppressed_peer_for_mission()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
@@ -44,8 +52,10 @@ func _ready() -> void:
 		Lobby.request_primary_state_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
+		Lobby.request_full_game_captain_history_snapshot.rpc_id(1)
 		Lobby.request_full_game_mission_states_snapshot.rpc_id(1)
 		Lobby.request_briefcase_carrier_snapshot.rpc_id(1)
+		Lobby.request_full_game_suppressed_player_snapshot.rpc_id(1)
 		Lobby.request_mission_results_snapshot.rpc_id(1)
 	_refresh_ui()
 
@@ -64,9 +74,13 @@ func _refresh_ui() -> void:
 		if captain_name.is_empty():
 			captain_name = "Player %d" % Lobby.captain_peer_id
 	captain_label.text = "Captain: %s" % captain_name
+	captain_history_label.visible = not Lobby.single_mission_mode
+	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	start_mission_button.visible = Lobby.is_captain_peer(local_pid)
+	start_mission_button.text = "Start Mission" if _is_four_player_full_game() else "Start Vote"
 	_refresh_briefcase_carrier_ui(local_pid)
+	_refresh_suppressed_player_ui(local_pid)
 	player_list.clear()
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	for peer_id in peer_ids:
@@ -83,9 +97,17 @@ func _refresh_ui() -> void:
 		player_list.add_item(text)
 	_refresh_assignment_rows()
 	if Lobby.is_captain_peer(local_pid):
-		status_label.text = "Assign mission roles."
+		status_label.text = (
+			"Choose who is Suppressed this mission, then start."
+			if _is_four_player_full_game()
+			else "Assign mission roles."
+		)
 	else:
-		status_label.text = "Waiting for the captain to assign mission roles."
+		status_label.text = (
+			"Waiting for the captain to choose the Suppressed player and start the mission."
+			if _is_four_player_full_game()
+			else "Waiting for the captain to assign mission roles."
+		)
 
 
 func _on_lobby_players_updated() -> void:
@@ -112,6 +134,10 @@ func _on_captain_assignment_updated() -> void:
 	_refresh_ui()
 
 
+func _on_full_game_captain_history_updated() -> void:
+	_refresh_ui()
+
+
 func _on_full_game_mission_states_updated() -> void:
 	_refresh_ui()
 
@@ -121,6 +147,10 @@ func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void
 
 
 func _on_briefcase_carrier_updated() -> void:
+	_refresh_ui()
+
+
+func _on_full_game_suppressed_player_updated() -> void:
 	_refresh_ui()
 
 
@@ -180,6 +210,16 @@ func _on_start_mission_pressed() -> void:
 			int(required_now.get("support", 0))
 		]
 		return
+	if _is_four_player_full_game() and not Lobby.is_full_game_suppressed_pick_valid():
+		status_label.text = "Captain must choose who is Suppressed for this mission."
+		return
+	if _is_four_player_full_game():
+		if multiplayer.is_server():
+			if Lobby.is_captain_peer(multiplayer.get_unique_id()):
+				Lobby.load_game.rpc("res://game.tscn")
+			return
+		request_start_mission_from_full_game_lobby.rpc_id(1)
+		return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
 			Lobby.load_game.rpc("res://voting_lobby_1.tscn")
@@ -197,6 +237,26 @@ func request_start_vote() -> void:
 	if not Lobby.is_five_player_round_duty_rule_satisfied():
 		return
 	Lobby.load_game.rpc("res://voting_lobby_1.tscn")
+
+
+@rpc("any_peer", "reliable")
+func request_start_mission_from_full_game_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if not Lobby.is_captain_peer(sender_id):
+		return
+	if not Lobby.is_five_player_round_duty_rule_satisfied():
+		return
+	if not _is_four_player_full_game():
+		return
+	if not Lobby.is_full_game_suppressed_pick_valid():
+		return
+	Lobby.load_game.rpc("res://game.tscn")
+
+
+func _is_four_player_full_game() -> bool:
+	return not Lobby.single_mission_mode and Lobby.players.size() == 4
 
 
 func _has_multiplayer_peer() -> bool:
@@ -225,6 +285,54 @@ func _update_assignment_rule_label() -> void:
 		active_count,
 		support_count
 	]
+
+
+func _refresh_suppressed_player_ui(local_pid: int) -> void:
+	var four: bool = _is_four_player_full_game()
+	suppressed_player_label.visible = four
+	suppressed_player_option.visible = four
+	if not four:
+		return
+	var can_edit: bool = Lobby.is_captain_peer(local_pid)
+	suppressed_player_option.disabled = not can_edit
+	suppressed_player_option.clear()
+	suppressed_player_option.add_item("— Choose player —", -1)
+	var ordered_ids: Array = Lobby.get_full_game_ordered_peer_ids()
+	var selected_idx: int = 0
+	var want: int = int(Lobby.full_game_suppressed_peer_id)
+	for pid_v in ordered_ids:
+		var pid: int = int(pid_v)
+		if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
+			continue
+		var info: Dictionary = Lobby.players[pid] if Lobby.players[pid] is Dictionary else {}
+		var name_str: String = str(info.get("name", "")).strip_edges()
+		if name_str.is_empty():
+			name_str = "Player %d" % pid
+		suppressed_player_option.add_item("Player %d: %s" % [pid, name_str], pid)
+		if pid == want:
+			selected_idx = suppressed_player_option.item_count - 1
+	if multiplayer.is_server() and want != 0 and not Lobby.is_full_game_four_player_suppressed_target_valid(want):
+		Lobby.set_full_game_suppressed_peer_for_mission(0)
+		want = int(Lobby.full_game_suppressed_peer_id)
+		selected_idx = 0
+	if suppressed_player_option.item_count <= 1:
+		suppressed_player_option.disabled = true
+		return
+	suppressed_player_option.set_block_signals(true)
+	suppressed_player_option.selected = selected_idx
+	suppressed_player_option.set_block_signals(false)
+
+
+func _on_suppressed_player_selected(index: int) -> void:
+	if index < 0 or index >= suppressed_player_option.item_count:
+		return
+	var chosen_id: int = suppressed_player_option.get_item_id(index)
+	if chosen_id < 0:
+		return
+	if multiplayer.is_server():
+		Lobby.set_full_game_suppressed_peer_for_mission(chosen_id)
+	else:
+		Lobby.request_set_full_game_suppressed_peer_for_mission.rpc_id(1, chosen_id)
 
 
 func _refresh_briefcase_carrier_ui(local_pid: int) -> void:
