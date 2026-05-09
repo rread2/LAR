@@ -10,9 +10,13 @@ const GUARD_COLOR := Color(0.7, 0.2, 0.2)
 const GUARD_COLOR_ORANGE := Color(0.95, 0.45, 0.12)
 const SIGHT_RANGE := 280.0
 const ELITE_ORANGE_SIGHT_MULT := 1.65
+## Tower vs orange elite: 1.95× sight range; half-angle mult 0.25 (= prior tower cone ×0.5, i.e. 50% narrower).
+const TOWER_SIGHT_LENGTH_ON_ELITE_MULT := 1.95
+const TOWER_CONE_HALF_ANGLE_ON_ELITE_MULT := 0.25
 const CONE_COLOR_STANDARD := Color(0.9, 0.22, 0.22, 0.18)
 const CONE_COLOR_ORANGE_ELITE := Color(0.95, 0.5, 0.15, 0.2)
 const CONE_COLOR_FLYING := Color(1.0, 0.9, 0.2, 0.2)
+const CONE_COLOR_TOWER := Color(0.62, 0.28, 0.95, 0.2)
 const CONE_ANGLE_RAD := TAU / 4.0  # 90 degrees
 const ELITE_CONE_HALF_ANGLE_MULT := 0.75
 const FLYING_CONE_HALF_ANGLE_MULT := 0.65
@@ -22,7 +26,7 @@ const FLYING_ACTIVE_STATE_SPEED_BOOST_MULT := 1.33
 const FLYING_SIGHT_RANGE_MULT := 0.8
 const DEFAULT_GUARD_Z_INDEX := 25
 const FLYING_GUARD_Z_INDEX := 30
-const LEVEL_WIDTH := 6552.0
+const LEVEL_WIDTH := 7466.004
 const LEVEL_HEIGHT := 1440.0
 const FLYING_BORDER_IDLE_DURATION_SEC := 3.0
 const CONE_SEGMENTS := 12
@@ -38,6 +42,7 @@ const PATROL_FLIP_INTERVAL_MIN := 1.5
 const PATROL_FLIP_INTERVAL_MAX := 5.0
 # Idling: slow rotation in place (rad/s)
 const IDLE_ROTATION_SPEED := 0.6
+const TOWER_ROTATION_SPEED := 0.52
 # Idling: min/max seconds until rotation direction (cw/ccw) changes at random
 const IDLE_FLIP_INTERVAL_MIN := 1.5
 const IDLE_FLIP_INTERVAL_MAX := 5.0
@@ -72,6 +77,8 @@ var _next_patrol_rotation_flip_time := 0  # Time.get_ticks_msec() when we next f
 var _rng: RandomNumberGenerator
 var _elite_orange: bool = false
 var _flying_guard: bool = false
+var _tower_guard: bool = false
+var _tower_rotation_dir := 1
 var _swivel_radians_remaining: float = 0.0
 var _view_cone_update_phase: int = 0
 var _flying_border_idle_until_msec: int = 0
@@ -81,6 +88,8 @@ var _flying_border_idle_until_msec: int = 0
 
 
 func get_sight_range() -> float:
+	if _tower_guard:
+		return SIGHT_RANGE * ELITE_ORANGE_SIGHT_MULT * TOWER_SIGHT_LENGTH_ON_ELITE_MULT
 	var sight := SIGHT_RANGE * ELITE_ORANGE_SIGHT_MULT if _elite_orange else SIGHT_RANGE
 	if _flying_guard:
 		sight *= FLYING_SIGHT_RANGE_MULT
@@ -88,6 +97,9 @@ func get_sight_range() -> float:
 
 
 func set_elite_orange(enabled: bool) -> void:
+	# Tower guards never become orange elite (enforces sprint and any other caller).
+	if _tower_guard:
+		return
 	_elite_orange = enabled
 	if is_node_ready():
 		_update_view_cone_style()
@@ -99,6 +111,8 @@ func is_elite_orange_guard() -> bool:
 
 
 func set_flying_guard(enabled: bool) -> void:
+	if _tower_guard:
+		return
 	_flying_guard = enabled
 	if not is_node_ready():
 		return
@@ -113,12 +127,49 @@ func is_flying_guard() -> bool:
 	return _flying_guard
 
 
+func set_tower_guard(enabled: bool) -> void:
+	_tower_guard = enabled
+	if enabled:
+		_elite_orange = false
+		_flying_guard = false
+	if not is_node_ready():
+		return
+	collision_mask = OBSTACLE_COLLISION_LAYER_VALUE
+	z_index = DEFAULT_GUARD_Z_INDEX
+	_update_view_cone_style()
+	queue_redraw()
+
+
+func is_tower_guard() -> bool:
+	return _tower_guard
+
+
 func _draw() -> void:
 	# Top-down drone profile. Node rotation still controls facing/sensor direction.
-	var shell := Color(0.95, 0.45, 0.12) if _elite_orange else (Color(0.95, 0.86, 0.2) if _flying_guard else Color(0.62, 0.67, 0.75))
-	var shell_dark := Color(0.42, 0.20, 0.08) if _elite_orange else (Color(0.52, 0.44, 0.05) if _flying_guard else Color(0.22, 0.26, 0.33))
-	var rotor_col := Color(0.98, 0.62, 0.22) if _elite_orange else (Color(1.0, 0.95, 0.36) if _flying_guard else Color(0.78, 0.83, 0.9))
-	var lens := Color(1.0, 0.82, 0.52) if _elite_orange else (Color(1.0, 0.98, 0.58) if _flying_guard else Color(0.72, 0.9, 1.0))
+	var shell: Color
+	var shell_dark: Color
+	var rotor_col: Color
+	var lens: Color
+	if _tower_guard:
+		shell = Color(0.58, 0.32, 0.88)
+		shell_dark = Color(0.22, 0.10, 0.42)
+		rotor_col = Color(0.72, 0.45, 0.98)
+		lens = Color(0.88, 0.72, 1.0)
+	elif _elite_orange:
+		shell = Color(0.95, 0.45, 0.12)
+		shell_dark = Color(0.42, 0.20, 0.08)
+		rotor_col = Color(0.98, 0.62, 0.22)
+		lens = Color(1.0, 0.82, 0.52)
+	elif _flying_guard:
+		shell = Color(0.95, 0.86, 0.2)
+		shell_dark = Color(0.52, 0.44, 0.05)
+		rotor_col = Color(1.0, 0.95, 0.36)
+		lens = Color(1.0, 0.98, 0.58)
+	else:
+		shell = Color(0.62, 0.67, 0.75)
+		shell_dark = Color(0.22, 0.26, 0.33)
+		rotor_col = Color(0.78, 0.83, 0.9)
+		lens = Color(0.72, 0.9, 1.0)
 
 	# Rotor arms
 	draw_line(Vector2(-8.0, -8.0), Vector2(8.0, 8.0), shell_dark, 2.2)
@@ -145,6 +196,8 @@ func _ready() -> void:
 	platform_wall_layers = 0
 	_rng = RandomNumberGenerator.new()
 	_rng.seed = hash(name) + Time.get_ticks_msec()
+	if _tower_guard:
+		_tower_rotation_dir = 1 if _rng.randf() > 0.5 else -1
 	_view_cone_update_phase = int(abs(hash(name))) % VIEW_CONE_UPDATE_INTERVAL_FRAMES
 	view_cone.z_index = 11
 	z_index = FLYING_GUARD_Z_INDEX if _flying_guard else DEFAULT_GUARD_Z_INDEX
@@ -154,6 +207,9 @@ func _ready() -> void:
 	nav_agent.path_max_distance = 120.0  # stay on path when routing around obstacles
 	if not waypoints.is_empty():
 		call_deferred("_set_initial_target")
+	if _tower_guard:
+		_update_view_cone(true)
+		return
 	# Initial state: 40% Path, 30% Idling, 30% Patrolling
 	var roll: float = _rng.randf()
 	if _flying_guard:
@@ -190,6 +246,9 @@ func _set_initial_target() -> void:
 func _physics_process(delta: float) -> void:
 	# Only server runs movement; clients receive position/rotation via game sync RPC
 	if not multiplayer.is_server():
+		return
+	if _tower_guard:
+		_process_tower_rotation(delta)
 		return
 	if waypoints.is_empty():
 		return
@@ -435,6 +494,8 @@ func get_facing_angle() -> float:
 
 func get_cone_half_angle() -> float:
 	var half := CONE_ANGLE_RAD / 2.0
+	if _tower_guard:
+		return half * ELITE_CONE_HALF_ANGLE_MULT * TOWER_CONE_HALF_ANGLE_ON_ELITE_MULT
 	if _elite_orange:
 		half *= ELITE_CONE_HALF_ANGLE_MULT
 	if _flying_guard:
@@ -446,12 +507,14 @@ func get_view_cone_polygon_for_network() -> PackedVector2Array:
 	return view_cone.polygon.duplicate()
 
 
-func apply_remote_state(pos: Vector2, rot: float, elite: bool, flying: bool, view_cone_local: PackedVector2Array = PackedVector2Array()) -> void:
+func apply_remote_state(pos: Vector2, rot: float, elite: bool, flying: bool, view_cone_local: PackedVector2Array = PackedVector2Array(), tower: bool = false) -> void:
 	position = pos
 	rotation = rot
 	_last_facing_rad = rot
-	set_elite_orange(elite)
-	set_flying_guard(flying)
+	set_tower_guard(tower)
+	if not tower:
+		set_elite_orange(elite)
+		set_flying_guard(flying)
 	view_cone.polygon = view_cone_local.duplicate()
 	view_cone.z_index = 11
 
@@ -463,12 +526,12 @@ func set_waypoints(points: Array) -> void:
 
 
 func can_begin_swivel() -> bool:
-	return waypoints.size() > 0 and _state != State.SWIVEL
+	return not _tower_guard and waypoints.size() > 0 and _state != State.SWIVEL
 
 
 ## Server-only: start a full 360° rotation, then return to a normal state.
 func begin_swivel() -> void:
-	if _state == State.SWIVEL or waypoints.is_empty():
+	if _tower_guard or _state == State.SWIVEL or waypoints.is_empty():
 		return
 	velocity = Vector2.ZERO
 	_state = State.SWIVEL
@@ -563,9 +626,22 @@ func _begin_flying_border_idle() -> void:
 
 
 func _update_view_cone_style() -> void:
-	if _elite_orange:
+	if _tower_guard:
+		view_cone.color = CONE_COLOR_TOWER
+	elif _elite_orange:
 		view_cone.color = CONE_COLOR_ORANGE_ELITE
 	elif _flying_guard:
 		view_cone.color = CONE_COLOR_FLYING
 	else:
 		view_cone.color = CONE_COLOR_STANDARD
+
+
+func _process_tower_rotation(delta: float) -> void:
+	velocity = Vector2.ZERO
+	_last_facing_rad += _tower_rotation_dir * TOWER_ROTATION_SPEED * delta
+	_last_facing_rad = fmod(_last_facing_rad + TAU, TAU)
+	move_and_slide()
+	_enforce_obstacle_separation()
+	_update_view_cone()
+	queue_redraw()
+	rotation = _last_facing_rad

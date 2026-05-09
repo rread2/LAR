@@ -6,7 +6,7 @@ const OBSTACLE_SCENE := preload("res://obstacle.tscn")
 
 # Level size (height doubled)
 const LEVEL_HEIGHT := 1440.0
-const LEVEL_WIDTH := 6093.36
+const LEVEL_WIDTH := 7007.364
 
 # Play area (avoid start left and finish right) — used for random obstacle positions
 const SPAWN_X_MIN := 520.0  # 400 * 1.3
@@ -22,7 +22,7 @@ const PERIMETER_MAX := 3000.0
 const BOUNDARY_OBSTACLE_PERIMETER_MIN := 1000.0
 
 # Fewer obstacles, spread out, so multiple paths to finish are possible
-const OBSTACLE_COUNT := 266
+const OBSTACLE_COUNT := 306
 const BOUNDARY_OBSTACLES_PER_EDGE := 3
 const PLACEMENT_ATTEMPTS := 5
 const SPECIAL_OBSTACLE_WIDTH_MIN := 150.0
@@ -34,10 +34,10 @@ const SPECIAL_OBSTACLE_MAX_PER_EDGE := 5
 const SPECIAL_OBSTACLE_INWARD_SPAWN_CHANCE := 0.15
 const SPECIAL_OBSTACLE_INWARD_OFFSET := 20.0
 const SPECIAL_OBSTACLE_SPAWN_X_TOP := [
-	900.0, 1500.0, 2100.0, 2700.0, 3300.0, 3900.0, 4500.0, 5100.0, 5700.0, 6300.0
+	1035.0, 1725.0, 2415.0, 3105.0, 3795.0, 4485.0, 5175.0, 5865.0, 6555.0, 7245.0
 ]
 const SPECIAL_OBSTACLE_SPAWN_X_BOTTOM := [
-	1200.0, 1800.0, 2400.0, 3000.0, 3600.0, 4200.0, 4800.0, 5400.0, 6000.0, 6480.0
+	1380.0, 2070.0, 2760.0, 3450.0, 4140.0, 4830.0, 5520.0, 6210.0, 6900.0, 7452.0
 ]
 # Minimum gap between obstacle edges (increases effective spacing)
 const MIN_GAP_BETWEEN_OBSTACLES := 60.0

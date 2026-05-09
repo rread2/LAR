@@ -1,0 +1,13 @@
+---
+description: Sprint must never promote tower guards to orange elite.
+globs: game.gd,guard.gd
+alwaysApply: false
+---
+
+# Tower guards and sprint elite promotion
+
+- **Sprinting** (delayed `sprint_start` → `apply_sprint_start_elite_roll`) must **never** cause a **tower guard** to become an **orange elite**.
+- In `game.gd`, the elite candidate loop must **exclude** guards where `is_tower_guard()` is true (or equivalent).
+- In `guard.gd`, `set_elite_orange` must **no-op** when `_tower_guard` is true so no RPC or future path can flip a tower to elite.
+
+If you add other code paths that call `set_elite_orange(true)` on guards near players, apply the same tower exclusion unless the design explicitly changes.

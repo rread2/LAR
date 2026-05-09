@@ -69,13 +69,16 @@ const IMMUNITY_MSEC := 4000
 
 # Playing area (level) bounds for guard patrol waypoints (X +30%)
 const LEVEL_PATROL_X_MIN := 780.0
-const LEVEL_PATROL_X_MAX := 6028.36  # level width 6093.36 minus margin
+const LEVEL_PATROL_X_MAX := 6942.364  # level width 7007.364 minus margin
 const LEVEL_PATROL_Y_MIN := 60.0
 const LEVEL_PATROL_Y_MAX := 1380.0
 const GUARD_PATROL_EDGE_SAMPLE_CHANCE := 0.68
 const GUARD_PATROL_EDGE_BAND_RATIO := 0.2
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
-const NUM_GUARDS := 39
+const NUM_TOWER_GUARDS := 2
+const NUM_GUARDS := 39 + NUM_TOWER_GUARDS
+## Elites only among moving guards; last slots are stationary tower sentries.
+const NUM_MOBILE_GUARDS := NUM_GUARDS - NUM_TOWER_GUARDS
 const NUM_ORANGE_ELITE_GUARDS := 6
 const NUM_FLYING_GUARDS := 4
 # These guards spawn in a band around the finish zone (goal end of the level)
@@ -93,7 +96,7 @@ var _players_in_finish: Dictionary = {}
 var _game_won: bool = false
 var _game_failed: bool = false
 
-# Mission 2: briefcase carrier (synced via RPC so all clients agree)
+# Missions 2–3: briefcase carrier (synced via RPC so all clients agree)
 var _briefcase_carrier_peer_id: int = 1
 var _briefcase: Node2D = null
 var _briefcase_drop_owner_peer_id: int = BRIEFCASE_DROPPED_CARRIER_ID
@@ -111,8 +114,10 @@ const HUNTER_HIT_HALF := Vector2(8.56, 12.84)
 const PLAYER_CONE_HIT_RADIUS := 19.0
 
 # Level size (match level.gd / pedestrian.gd) for spawn clamping
-const LEVEL_PLAY_WIDTH := 6093.36
+const LEVEL_PLAY_WIDTH := 7007.364
 const LEVEL_PLAY_HEIGHT := 1440.0
+## Tower guards: uniform random spawn in patrol Y; X must be at or right of this (excludes left 20% of level).
+const TOWER_GUARD_SPAWN_X_MIN := LEVEL_PLAY_WIDTH * 0.2
 # Player within this distance of finish center triggers ambush hunters (once per game)
 const FINISH_APPROACH_DISTANCE := 1050.0
 # Obstacles whose center is within this range of finish can anchor ambush spawns
@@ -136,7 +141,13 @@ const PEDESTRIAN_TOUCH_HALF := Vector2(7.8, 11.4)
 const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
-const FINISH_SPAWN_RIGHTMOST_5_CHANCE := 0.75
+# Goal X band (uniform within [LEVEL_PLAY_WIDTH * ratio, LEVEL_PLAY_WIDTH]): roll once per game start.
+const FINISH_SPAWN_RIGHTMOST_5_FRAC := 0.80
+const FINISH_SPAWN_RIGHTMOST_15_FRAC := 0.10
+const FINISH_SPAWN_RIGHTMOST_20_FRAC := 0.10
+const FINISH_SPAWN_X_BAND_RIGHTMOST_5 := 0.95
+const FINISH_SPAWN_X_BAND_RIGHTMOST_15 := 0.85
+const FINISH_SPAWN_X_BAND_RIGHTMOST_20 := 0.80
 const NPC_KEYFRAME_INTERVAL_TICKS := 20
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
 const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 1
@@ -257,8 +268,14 @@ func _random_finish_zone_position() -> Vector2:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = Time.get_ticks_usec()
 	var half := _finish_zone_half_extents()
-	var use_rightmost_five := rng.randf() < FINISH_SPAWN_RIGHTMOST_5_CHANCE
-	var x_band_ratio := 0.95 if use_rightmost_five else 0.75
+	var roll := rng.randf()
+	var x_band_ratio: float
+	if roll < FINISH_SPAWN_RIGHTMOST_5_FRAC:
+		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_5
+	elif roll < FINISH_SPAWN_RIGHTMOST_5_FRAC + FINISH_SPAWN_RIGHTMOST_15_FRAC:
+		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_15
+	else:
+		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_20
 	var x_min := maxf(LEVEL_PLAY_WIDTH * x_band_ratio, half.x)
 	var x_max := LEVEL_PLAY_WIDTH - half.x
 	var y_min := half.y
@@ -329,20 +346,25 @@ func _check_win_condition() -> void:
 				_game_won = true
 				_emit_game_won()
 				return
-	elif mission == 2:
+	elif Lobby.selected_mission_uses_briefcase():
 		# Briefcase is with carrier; carrier in finish = briefcase in finish
-		if _players_in_finish.has(_briefcase_carrier_peer_id) and _can_player_activate_win_condition(_briefcase_carrier_peer_id):
+		if not (
+			_players_in_finish.has(_briefcase_carrier_peer_id)
+			and _can_player_activate_win_condition(_briefcase_carrier_peer_id)
+		):
+			return
+		if mission == 2:
 			_game_won = true
 			_emit_game_won()
-	elif mission == 3:
-		var count := 0
+			return
+		# Mission 3: same as mission 2, but two Active players must be in the goal
+		var active_in_finish := 0
 		for pid in _players_in_finish:
 			if _can_player_activate_win_condition(int(pid)):
-				count += 1
-				if count >= 2:
-					_game_won = true
-					_emit_game_won()
-					return
+				active_in_finish += 1
+		if active_in_finish >= 2:
+			_game_won = true
+			_emit_game_won()
 
 
 ## True if this peer is on Active (mission) duty, not Support — any mode / player count.
@@ -393,7 +415,7 @@ func start_game() -> void:
 	_schedule_next_random_swivel_time()
 	_spawn_pedestrians()
 	_spawn_envelopes()
-	if Lobby.selected_mission == 2:
+	if Lobby.selected_mission_uses_briefcase():
 		_spawn_briefcase()
 	_mission_deadline_msec = Time.get_ticks_msec() + int(MISSION_TIME_LIMIT_SEC * 1000.0)
 	sync_mission_timer_deadline.rpc(_mission_deadline_msec)
@@ -589,6 +611,7 @@ func request_cancel_player_guard_effect_delayed(effect_kind: String) -> void:
 	cancel_player_guard_effect_delayed(effect_kind, multiplayer.get_remote_sender_id())
 
 
+## Sprint-start effect: nearby guard may become orange elite and/or swivel. Tower guards are never elite candidates.
 func apply_sprint_start_elite_roll(peer_id: int) -> void:
 	if not multiplayer.is_server() or not _game_started or _game_won or _game_failed:
 		return
@@ -602,6 +625,9 @@ func apply_sprint_start_elite_roll(peer_id: int) -> void:
 		var candidates: Array = []
 		for g in guards_container.get_children():
 			if not is_instance_valid(g):
+				continue
+			# Rule: sprinting must never promote a tower guard to elite.
+			if g.has_method("is_tower_guard") and g.is_tower_guard():
 				continue
 			if g.has_method("is_elite_orange_guard") and g.is_elite_orange_guard():
 				continue
@@ -636,14 +662,20 @@ func request_sprint_start_elite_roll() -> void:
 	schedule_player_guard_effect_delayed("sprint_start", multiplayer.get_remote_sender_id())
 
 
+func _is_tower_guard_index(guard_index: int) -> bool:
+	return guard_index >= NUM_GUARDS - NUM_TOWER_GUARDS
+
+
 func _is_elite_guard_index(guard_index: int) -> bool:
-	var elite_total := mini(NUM_ORANGE_ELITE_GUARDS, NUM_GUARDS)
+	if _is_tower_guard_index(guard_index):
+		return false
+	var elite_total := mini(NUM_ORANGE_ELITE_GUARDS, NUM_MOBILE_GUARDS)
 	if elite_total <= 0:
 		return false
 	if elite_total == 1:
-		return guard_index == NUM_GUARDS / 2
-	# Spread elite guards across the full guard list (and therefore the map).
-	var step := float(NUM_GUARDS - 1) / float(elite_total - 1)
+		return guard_index == NUM_MOBILE_GUARDS / 2
+	# Spread elite guards across mobile guards only (tower slots excluded).
+	var step := float(NUM_MOBILE_GUARDS - 1) / float(elite_total - 1)
 	for e in elite_total:
 		var idx := int(round(float(e) * step))
 		if guard_index == idx:
@@ -652,6 +684,8 @@ func _is_elite_guard_index(guard_index: int) -> bool:
 
 
 func _is_flying_guard_index(guard_index: int) -> bool:
+	if _is_tower_guard_index(guard_index):
+		return false
 	var flying_total := mini(NUM_FLYING_GUARDS, NUM_GUARDS)
 	if flying_total <= 0:
 		return false
@@ -660,8 +694,8 @@ func _is_flying_guard_index(guard_index: int) -> bool:
 	for f in flying_total:
 		var idx := int(floor((float(f) + 0.5) * step))
 		idx = clampi(idx, 0, NUM_GUARDS - 1)
-		# Keep flying guards visually distinct from orange elites.
-		while _is_elite_guard_index(idx) and chosen.size() < NUM_GUARDS:
+		# Keep flying guards visually distinct from orange elites and tower sentries.
+		while (_is_elite_guard_index(idx) or _is_tower_guard_index(idx)) and chosen.size() < NUM_GUARDS:
 			idx = (idx + 1) % NUM_GUARDS
 		chosen.append(idx)
 	for pick in chosen:
@@ -679,10 +713,13 @@ func _spawn_guards() -> void:
 		guard.name = "Guard%d" % i
 		guard.position = path[0]
 		guard.set_waypoints(path)
-		if _is_elite_guard_index(i) and guard.has_method("set_elite_orange"):
-			guard.set_elite_orange(true)
-		if _is_flying_guard_index(i) and guard.has_method("set_flying_guard"):
-			guard.set_flying_guard(true)
+		if _is_tower_guard_index(i) and guard.has_method("set_tower_guard"):
+			guard.set_tower_guard(true)
+		else:
+			if _is_elite_guard_index(i) and guard.has_method("set_elite_orange"):
+				guard.set_elite_orange(true)
+			if _is_flying_guard_index(i) and guard.has_method("set_flying_guard"):
+				guard.set_flying_guard(true)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
 
@@ -690,10 +727,10 @@ func _spawn_guards() -> void:
 func _finish_goal_center() -> Vector2:
 	if finish_zone and is_instance_valid(finish_zone):
 		return finish_zone.global_position
-	return Vector2(6422.0, 600.0)
+	return Vector2(7336.004, 600.0)
 
 
-func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false) -> Vector2:
+func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
 	var fc := _finish_goal_center()
 	# Band west of and around the finish (stay inside patrol bounds)
 	var x0 := maxf(LEVEL_PATROL_X_MIN, fc.x - 540.0)
@@ -703,8 +740,8 @@ func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_ov
 	var cx := rng.randf_range(x0, x1)
 	var cy := rng.randf_range(y0, y1)
 	var spawn := Vector2(cx, cy)
-	if spawn.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
-		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+	if spawn.distance_to(START_ZONE_CENTER) < min_start_dist:
+		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
 	spawn.y = clampf(spawn.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
 	if allow_obstacle_overlap:
@@ -712,7 +749,7 @@ func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_ov
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
 
 
-func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int, allow_obstacle_overlap: bool = false) -> Vector2:
+func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
 	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
 	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
 	var n := maxi(1, grid_total)
@@ -730,22 +767,22 @@ func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, gri
 	cx = clampf(cx, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
 	cy = clampf(cy, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
 	var spawn := Vector2(cx, cy)
-	if spawn.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
-		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
+	if spawn.distance_to(START_ZONE_CENTER) < min_start_dist:
+		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
 	if allow_obstacle_overlap:
 		return spawn
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
 
 
-func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int, allow_obstacle_overlap: bool = false) -> Vector2:
+func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
 	if _is_flying_guard_index(guard_index):
 		return _flying_guard_random_spawn_position(rng)
 	var near_finish_count := mini(GUARDS_SPAWN_NEAR_FINISH, NUM_GUARDS)
 	var grid_total := NUM_GUARDS - near_finish_count
 	if guard_index >= grid_total:
-		return _guard_spawn_near_finish_goal(rng, allow_obstacle_overlap)
-	return _guard_grid_spawn_position(rng, guard_index, grid_total, allow_obstacle_overlap)
+		return _guard_spawn_near_finish_goal(rng, allow_obstacle_overlap, min_start_dist)
+	return _guard_grid_spawn_position(rng, guard_index, grid_total, allow_obstacle_overlap, min_start_dist)
 
 
 func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
@@ -773,11 +810,24 @@ func _make_guard_patrol_path(guard_index: int) -> Array:
 	rng.seed = hash("guard_path") + guard_index * 19349663 + Time.get_ticks_msec()
 	var points: Array = []
 	var flying_guard := _is_flying_guard_index(guard_index)
+	if _is_tower_guard_index(guard_index):
+		points.append(_tower_guard_random_spawn_position(rng))
+		return points
 	# First waypoint = spawn: grid for most guards; last GUARDS_SPAWN_NEAR_FINISH near the goal
 	points.append(_guard_initial_spawn_position(rng, guard_index, flying_guard))
 	for j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
 		points.append(_edge_weighted_patrol_waypoint(rng))
 	return points
+
+
+func _tower_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
+	var x_lo: float = maxf(TOWER_GUARD_SPAWN_X_MIN, LEVEL_PATROL_X_MIN)
+	var x_hi: float = LEVEL_PATROL_X_MAX
+	var base := Vector2(rng.randf_range(x_lo, x_hi), rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX))
+	var pos := _resolve_point_outside_obstacles(base, GUARD_SPAWN_OBSTACLE_PAD, rng)
+	pos.x = clampf(pos.x, x_lo, x_hi)
+	pos.y = clampf(pos.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	return pos
 
 
 func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Vector2:
@@ -1102,7 +1152,7 @@ func _update_ui() -> void:
 		_endurance_bar.visible = false
 		_endurance_label.visible = false
 
-	if mission == 2:
+	if Lobby.selected_mission_uses_briefcase():
 		if local_id == _briefcase_carrier_peer_id:
 			briefcase_label.text = "Carrying briefcase. Press F to drop."
 		elif _briefcase_carrier_peer_id == BRIEFCASE_DROPPED_CARRIER_ID:
@@ -1134,6 +1184,7 @@ func _sync_npcs_to_clients() -> void:
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
 	var guard_is_flying: Array = []
+	var guard_is_tower: Array = []
 	var guard_view_cones: Array = []
 	var ped_positions := PackedVector2Array()
 	var ped_rotations: Array = []
@@ -1150,6 +1201,10 @@ func _sync_npcs_to_clients() -> void:
 				guard_is_flying.append(g.is_flying_guard())
 			else:
 				guard_is_flying.append(false)
+			if g.has_method("is_tower_guard"):
+				guard_is_tower.append(g.is_tower_guard())
+			else:
+				guard_is_tower.append(false)
 			if g.has_method("get_view_cone_polygon_for_network"):
 				guard_view_cones.append(g.get_view_cone_polygon_for_network())
 			else:
@@ -1164,6 +1219,7 @@ func _sync_npcs_to_clients() -> void:
 		guard_rotations,
 		guard_is_elite,
 		guard_is_flying,
+		guard_is_tower,
 		guard_view_cones,
 		ped_positions,
 		ped_rotations,
@@ -1176,6 +1232,7 @@ func _sync_npcs_to_clients() -> void:
 			guard_rotations,
 			guard_is_elite,
 			guard_is_flying,
+			guard_is_tower,
 			guard_view_cones,
 			ped_positions,
 			ped_rotations,
@@ -1189,12 +1246,13 @@ func sync_npc_transforms(
 	guard_rotations: Array,
 	guard_is_elite: Array,
 	guard_is_flying: Array,
+	guard_is_tower: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_is_tower, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 @rpc("reliable")
@@ -1203,12 +1261,13 @@ func sync_npc_transforms_keyframe(
 	guard_rotations: Array,
 	guard_is_elite: Array,
 	guard_is_flying: Array,
+	guard_is_tower: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_is_tower, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
 
 
 func _apply_npc_transforms(
@@ -1216,6 +1275,7 @@ func _apply_npc_transforms(
 	guard_rotations: Array,
 	guard_is_elite: Array,
 	guard_is_flying: Array,
+	guard_is_tower: Array,
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
@@ -1228,19 +1288,22 @@ func _apply_npc_transforms(
 		if i < guard_positions.size() and is_instance_valid(guards[i]):
 			var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
 			var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
+			var tower := bool(guard_is_tower[i]) if i < guard_is_tower.size() else false
 			var cone_poly := PackedVector2Array()
 			if i < guard_view_cones.size():
 				var raw_cone: Variant = guard_view_cones[i]
 				if raw_cone is PackedVector2Array:
 					cone_poly = raw_cone as PackedVector2Array
 			if guards[i].has_method("apply_remote_state"):
-				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, flying, cone_poly)
+				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, flying, cone_poly, tower)
 			else:
 				guards[i].position = guard_positions[i]
 				guards[i].rotation = guard_rotations[i]
-				if guards[i].has_method("set_elite_orange"):
+				if guards[i].has_method("set_tower_guard"):
+					guards[i].set_tower_guard(tower)
+				if not tower and guards[i].has_method("set_elite_orange"):
 					guards[i].set_elite_orange(elite)
-				if guards[i].has_method("set_flying_guard"):
+				if not tower and guards[i].has_method("set_flying_guard"):
 					guards[i].set_flying_guard(flying)
 	var peds := pedestrians_container.get_children()
 	for i in peds.size():
@@ -1464,7 +1527,7 @@ func _check_game_failed() -> void:
 		if not _player_eliminated.get(peer_id, false):
 			remaining += 1
 	# Mission 1 & 2: fail only when no players left (win condition can no longer be met)
-	# Mission 3: fail when fewer than 2 players left (can't get two in finish)
+	# Mission 3: fail when fewer than 2 players left (need two Active players in the goal with the briefcase)
 	var mission: int = Lobby.selected_mission
 	var fail_threshold: int = 2 if mission == 3 else 1
 	if remaining < fail_threshold:
@@ -1522,7 +1585,7 @@ func _show_end_summary() -> void:
 		end_summary_title_label.text = "Mission Success" if _game_won else "Mission Failed"
 	if end_summary_winners_label:
 		var winners_text := _envelope_winners_summary_text()
-		var env_block := _envelope_counts_label_text()
+		var env_block := _envelope_counts_label_text(true)
 		if Lobby.single_mission_mode:
 			end_summary_winners_label.text = "%s\n\n%s\n%s\n%s" % [
 				env_block,
@@ -1539,15 +1602,26 @@ func _show_end_summary() -> void:
 			end_summary_continue_button.visible = Lobby.is_captain_peer(multiplayer.get_unique_id())
 
 
-func _envelope_counts_label_text() -> String:
+func _peer_shows_eliminated_on_end_summary(pid: int) -> bool:
+	var pl := players_container.get_node_or_null(str(pid))
+	if pl != null and pl.get("eliminated") != null:
+		return pl.eliminated as bool
+	return _player_eliminated.get(pid, false)
+
+
+func _envelope_counts_label_text(end_summary: bool = false) -> String:
 	var rows: Array[String] = []
 	for peer_id in Lobby.players.keys():
+		var pid: int = int(peer_id)
 		var count := int(_player_envelope_counts.get(peer_id, 0))
 		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
 		var player_name := str(info.get("name", "")).strip_edges()
 		if player_name.is_empty():
 			player_name = "Player %s" % str(peer_id)
-		rows.append("%s: %d" % [player_name, count])
+		if end_summary and _peer_shows_eliminated_on_end_summary(pid):
+			rows.append("%s: 0 - ELIMINATED (%d)" % [player_name, count])
+		else:
+			rows.append("%s: %d" % [player_name, count])
 	rows.sort()
 	return "Envelopes\n%s" % "\n".join(rows)
 
@@ -1555,13 +1629,16 @@ func _envelope_counts_label_text() -> String:
 func _envelope_winners_summary_text() -> String:
 	var max_count := -1
 	for pid in Lobby.players.keys():
-		max_count = maxi(max_count, int(_player_envelope_counts.get(pid, 0)))
+		var pid_i: int = int(pid)
+		var effective := 0 if _peer_shows_eliminated_on_end_summary(pid_i) else int(_player_envelope_counts.get(pid, 0))
+		max_count = maxi(max_count, effective)
 	if max_count < 0:
 		max_count = 0
 	var winner_names: Array[String] = []
 	for pid in Lobby.players.keys():
-		var count := int(_player_envelope_counts.get(pid, 0))
-		if count != max_count:
+		var pid_i: int = int(pid)
+		var effective := 0 if _peer_shows_eliminated_on_end_summary(pid_i) else int(_player_envelope_counts.get(pid, 0))
+		if effective != max_count:
 			continue
 		var info: Dictionary = Lobby.players[pid] if Lobby.players[pid] is Dictionary else {}
 		var player_name := str(info.get("name", "")).strip_edges()
@@ -1764,7 +1841,7 @@ func _request_drop_briefcase_from_peer(peer_id: int) -> void:
 func _drop_briefcase_if_carrier_eliminated(peer_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	if Lobby.selected_mission != 2:
+	if not Lobby.selected_mission_uses_briefcase():
 		return
 	if peer_id != _briefcase_carrier_peer_id:
 		return

@@ -29,6 +29,7 @@ func _ready() -> void:
 		Lobby.request_mission_results_snapshot.rpc_id(1)
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
 		Lobby.request_full_game_captain_history_snapshot.rpc_id(1)
+		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
 	_refresh_ui()
 
 

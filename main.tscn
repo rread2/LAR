@@ -60,7 +60,7 @@ item_count = 3
 selected_index = 0
 popup/item_0/text = "Mission 1 (one player to finish)"
 popup/item_1/text = "Mission 2 (briefcase to finish)"
-popup/item_2/text = "Mission 3 (two players to finish)"
+popup/item_2/text = "Mission 3 (briefcase + two Active to finish)"
 
 [node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2

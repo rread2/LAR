@@ -19,6 +19,7 @@ func _ready() -> void:
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_revealed_primary_states_snapshot.rpc_id(1)
+		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
 	_refresh_ui()
 
 

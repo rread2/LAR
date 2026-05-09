@@ -1,6 +1,7 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=3 format=3]
 
 [ext_resource type="Script" path="res://humans_win_lobby.gd" id="1_humans_win_lobby"]
+[ext_resource type="PackedScene" path="res://full_game_round_activity_chart.tscn" id="2_round_chart"]
 
 [node name="HumansWinLobby" type="Control"]
 layout_mode = 3
@@ -61,3 +62,6 @@ text = "Acknowledge"
 layout_mode = 2
 text = ""
 horizontal_alignment = 1
+
+[node name="RoundActivityChart" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("2_round_chart")]
+layout_mode = 2

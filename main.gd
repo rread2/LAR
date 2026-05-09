@@ -402,9 +402,9 @@ func _reassert_valid_color_selection() -> void:
 
 
 func _update_briefcase_ui_visibility() -> void:
-	var mission_2 := (mission_option.selected + 1) == 2
-	briefcase_carrier_label.visible = mission_2
-	briefcase_carrier_option.visible = mission_2
+	var show_briefcase := Lobby.mission_id_uses_briefcase(mission_option.selected + 1)
+	briefcase_carrier_label.visible = show_briefcase
+	briefcase_carrier_option.visible = show_briefcase
 
 
 func _is_single_mission_mode() -> bool:

@@ -57,6 +57,7 @@ func _ready() -> void:
 		Lobby.request_briefcase_carrier_snapshot.rpc_id(1)
 		Lobby.request_full_game_suppressed_player_snapshot.rpc_id(1)
 		Lobby.request_mission_results_snapshot.rpc_id(1)
+		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
 	_refresh_ui()
 
 
@@ -336,10 +337,10 @@ func _on_suppressed_player_selected(index: int) -> void:
 
 
 func _refresh_briefcase_carrier_ui(local_pid: int) -> void:
-	var mission_two: bool = Lobby.selected_mission == 2
-	briefcase_carrier_label.visible = mission_two
-	briefcase_carrier_option.visible = mission_two
-	if not mission_two:
+	var uses_briefcase: bool = Lobby.selected_mission_uses_briefcase()
+	briefcase_carrier_label.visible = uses_briefcase
+	briefcase_carrier_option.visible = uses_briefcase
+	if not uses_briefcase:
 		return
 	var can_edit: bool = Lobby.is_captain_peer(local_pid)
 	briefcase_carrier_option.disabled = not can_edit

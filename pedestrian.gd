@@ -9,7 +9,7 @@ const HUNTER_COLOR := Color(0.55, 0.25, 0.65)  # purple monster
 
 # Match level.gd playfield
 const LEVEL_HEIGHT := 1440.0
-const LEVEL_WIDTH := 6552.0
+const LEVEL_WIDTH := 7466.004
 const BARRIER_HITBOX := 40.0
 const BARRIER_COOLDOWN_MSEC := 3000
 const _OBSTACLE_SKIP_DIST_SQ := 420.0 * 420.0

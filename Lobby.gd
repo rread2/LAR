@@ -34,6 +34,8 @@ signal full_game_vote_submissions_updated
 signal full_game_last_chance_submissions_updated
 ## Emitted when revealed primary states are synced for final results.
 signal revealed_primary_states_updated
+## Emitted when per-round Active-duty mission outcomes history is synced.
+signal full_game_round_activity_history_updated
 
 const PORT = 7000
 const DEFAULT_SERVER_IP = "127.0.0.1"
@@ -82,6 +84,8 @@ var selected_mission: int = 1
 var single_mission_mode: bool = false
 ## Number of completed rounds in Full Game mode.
 var full_game_rounds_completed: int = 0
+## Completed rounds only: each entry is `{ "passed": bool, "active_peer_ids": Array[int] }` (Active duty, not Support).
+var full_game_round_activity_history: Array = []
 ## True only when returning from a Full Game round to the between-round lobby.
 var show_round_lobby_on_next_main_load: bool = false
 ## Server authoritative player order for full-game round lobbies.
@@ -115,7 +119,7 @@ var full_game_last_chance_session_active: bool = false
 ## Revealed primary states for final results display (synced to all clients when needed).
 var revealed_primary_states_by_peer: Dictionary = {}
 
-# For Mission 2 only: peer_id of the player who carries the briefcase. Host sets in lobby.
+# For missions 2 and 3 (briefcase): peer_id of the carrier. Host sets in lobby (single mission / full-game captain).
 var briefcase_carrier_peer_id: int = 1
 ## Four-player full game: captain picks one peer to be Suppressed for the upcoming mission (`0` = not chosen yet).
 var full_game_suppressed_peer_id: int = 0
@@ -153,6 +157,7 @@ func create_game() -> Error:
 	selected_mission = 1
 	single_mission_mode = false
 	full_game_rounds_completed = 0
+	full_game_round_activity_history.clear()
 	show_round_lobby_on_next_main_load = false
 	primary_states_by_peer.clear()
 	local_primary_state = PRIMARY_STATE_HUMAN
@@ -205,6 +210,7 @@ func remove_multiplayer_peer() -> void:
 	missions_passed_count = 0
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
+	full_game_round_activity_history.clear()
 
 
 @rpc("call_local", "reliable")
@@ -1145,6 +1151,66 @@ func request_mission_results_snapshot() -> void:
 	relay_mission_results.rpc_id(requester, missions_passed_count, missions_failed_count)
 
 
+func _full_game_round_activity_history_snapshot_for_network() -> Array:
+	var out: Array = []
+	for entry in full_game_round_activity_history:
+		if entry is Dictionary:
+			var ids: Array = []
+			var raw_ids: Variant = entry.get("active_peer_ids", [])
+			if raw_ids is Array:
+				for x in raw_ids:
+					ids.append(int(x))
+			ids.sort()
+			out.append({
+				"passed": bool(entry.get("passed", false)),
+				"active_peer_ids": ids
+			})
+	return out
+
+
+func _apply_full_game_round_activity_history_from_network(entries: Array) -> void:
+	full_game_round_activity_history.clear()
+	for e in entries:
+		if e is Dictionary:
+			var ids: Array = []
+			var raw: Variant = e.get("active_peer_ids", [])
+			if raw is Array:
+				for x in raw:
+					ids.append(int(x))
+			full_game_round_activity_history.append({
+				"passed": bool(e.get("passed", false)),
+				"active_peer_ids": ids
+			})
+	full_game_round_activity_history_updated.emit()
+
+
+func _broadcast_full_game_round_activity_history() -> void:
+	if not multiplayer.is_server():
+		return
+	var snap: Array = _full_game_round_activity_history_snapshot_for_network()
+	full_game_round_activity_history_updated.emit()
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_round_activity_history.rpc_id(pid, snap)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_round_activity_history(entries: Array) -> void:
+	_apply_full_game_round_activity_history_from_network(entries)
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_round_activity_history_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_round_activity_history.rpc_id(requester, _full_game_round_activity_history_snapshot_for_network())
+
+
 func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 	if not multiplayer.is_server():
 		return
@@ -1473,6 +1539,10 @@ func _player_display_name_for_order(peer_id: int) -> String:
 		if not raw_name.is_empty():
 			return raw_name
 	return "Player %d" % peer_id
+
+
+func get_lobby_player_display_name(peer_id: int) -> String:
+	return _player_display_name_for_order(peer_id)
 
 
 func get_full_game_ordered_peer_ids() -> Array:
@@ -1834,6 +1904,15 @@ func set_single_mission_mode(enabled: bool) -> void:
 	relay_single_mission_mode.rpc(single_mission_mode)
 
 
+func mission_id_uses_briefcase(mission_id: int) -> bool:
+	var m: int = clampi(int(mission_id), 1, 3)
+	return m == 2 or m == 3
+
+
+func selected_mission_uses_briefcase() -> bool:
+	return mission_id_uses_briefcase(selected_mission)
+
+
 func set_selected_mission(mission_id: int) -> void:
 	if not multiplayer.is_server():
 		return
@@ -1850,6 +1929,17 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 		return
 	if single_mission_mode:
 		return
+	var active_peer_ids: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_MISSION:
+			active_peer_ids.append(pid)
+	active_peer_ids.sort()
+	full_game_round_activity_history.append({
+		"passed": mission_passed,
+		"active_peer_ids": active_peer_ids.duplicate()
+	})
+	_broadcast_full_game_round_activity_history()
 	full_game_rounds_completed += 1
 	if players.size() != 4:
 		advance_full_game_captain_rotation()
