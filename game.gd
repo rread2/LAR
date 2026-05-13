@@ -152,9 +152,9 @@ const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
 # Goal X: finish zone center always in [LEVEL_PLAY_WIDTH * frac, LEVEL_PLAY_WIDTH] (rightmost 10%).
 const FINISH_ZONE_X_MIN_FRAC := 0.9
-const NPC_KEYFRAME_INTERVAL_TICKS := 20
+const NPC_KEYFRAME_INTERVAL_TICKS := 60
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
-const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 1
+const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
 
 ## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
 var _npc_sight_rid_cache_frame: int = -1
@@ -1213,7 +1213,7 @@ func _physics_process(_delta: float) -> void:
 		for child in players_container.get_children():
 			if is_instance_valid(child):
 				active_players += 1
-		var sync_interval := NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY if active_players <= 2 else NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY
+		var sync_interval := NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY if active_players <= 4 else NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY
 		if _npc_sync_tick % sync_interval == 0:
 			_sync_npcs_to_clients()
 	else:
@@ -1474,6 +1474,10 @@ func _npc_sight_exclude_rids_cached() -> Array[RID]:
 	return _npc_sight_rid_cache
 
 
+const GUARD_SIGHT_BATCH_SIZE := 10
+var _guard_sight_batch_offset: int = 0
+
+
 func _check_guard_sight() -> void:
 	var space := get_world_2d().direct_space_state
 	var exclude_rids: Array[RID] = _npc_sight_exclude_rids_cached()
@@ -1489,7 +1493,12 @@ func _check_guard_sight() -> void:
 	if active_players.is_empty():
 		return
 	var guards := guards_container.get_children()
-	for guard in guards:
+	var total := guards.size()
+	var batch_start := _guard_sight_batch_offset % maxi(total, 1)
+	var batch_end := mini(batch_start + GUARD_SIGHT_BATCH_SIZE, total)
+	_guard_sight_batch_offset = batch_end % maxi(total, 1)
+	for gi in range(batch_start, batch_end):
+		var guard = guards[gi]
 		if not is_instance_valid(guard):
 			continue
 		if (not (guard.has_method("is_flying_guard") and guard.is_flying_guard())) and _is_guard_inside_obstacle(guard):

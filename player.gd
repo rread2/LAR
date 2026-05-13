@@ -64,6 +64,7 @@ var full_game_primary_state_name: String = ""
 
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
+var _pos_sync_frame: int = 0
 
 @onready var _hit_sound: AudioStreamPlayer2D = $HitSound
 
@@ -259,7 +260,9 @@ func _physics_process(delta: float) -> void:
 		velocity = input_dir.normalized() * effective_speed
 		move_and_slide()
 
-		update_position.rpc(position)
+		_pos_sync_frame += 1
+		if _pos_sync_frame % 2 == 0:
+			update_position.rpc(position)
 
 		# Briefcase drop (F via transfer_briefcase action). Server validates current carrier.
 		if Input.is_action_just_pressed("transfer_briefcase"):
