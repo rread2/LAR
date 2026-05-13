@@ -49,6 +49,12 @@ layout_mode = 2
 text = "Captain: Unassigned"
 horizontal_alignment = 1
 
+[node name="NoConfidenceRevealLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
 [node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = "Players:"
@@ -73,7 +79,7 @@ horizontal_alignment = 1
 layout_mode = 2
 item_count = 2
 selected = 0
-popup/item_0/text = "Approve"
+popup/item_0/text = "Accept"
 popup/item_1/text = "Reject"
 
 [node name="SubmitVoteButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]

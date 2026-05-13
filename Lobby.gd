@@ -36,6 +36,32 @@ signal full_game_last_chance_submissions_updated
 signal revealed_primary_states_updated
 ## Emitted when per-round Active-duty mission outcomes history is synced.
 signal full_game_round_activity_history_updated
+## After-mission lobby: envelope counts / tie-break / winner display changed.
+signal after_mission_envelope_lobby_updated
+## After-mission "Lab Test" event: picker phase or private reveal line changed.
+signal after_mission_lab_test_updated
+## After-mission "Interrogation" event: picker phase or private reveal line changed.
+signal after_mission_interrogation_updated
+## After-mission "Confide" event: picker phase or private reveal line changed.
+signal after_mission_confide_updated
+## After-mission "Suppressor" event: envelope winner pick step changed.
+signal after_mission_suppressor_updated
+## After-mission "Blackmail" event: private info line for envelope winner changed.
+signal after_mission_blackmail_updated
+## Full-game Blackmail ability: holder peer id / unused flag synced for round lobby UI.
+signal full_game_blackmail_state_updated
+## After-mission "No Confidence" event: envelope winner must choose First Pick before continue.
+signal after_mission_no_confidence_updated
+## Full-game No Confidence: First Pick peer id and current-round revealed vote (synced).
+signal full_game_no_confidence_state_updated
+## After-mission "Recount" event: private info for envelope winner changed.
+signal after_mission_recount_updated
+## After-mission "Mysterious Device" event: pick First Pick then speed direction.
+signal after_mission_mysterious_device_updated
+## After-mission "Cloak" event: envelope winner assigns First Pick (cloak holder for missions).
+signal after_mission_cloak_updated
+## Full-game Recount ability: holder peer id / unused flag synced for vote results UI.
+signal full_game_recount_state_updated
 
 const PORT = 7000
 const DEFAULT_SERVER_IP = "127.0.0.1"
@@ -57,6 +83,16 @@ const PLAYER_COLOR_NAMES: PackedStringArray = [
 	"Cyan", "Magenta", "Olive", "Black", "White",
 	"Blue", "Green", "Pink", "Brown", "Lavender"
 ]
+## After-mission lobby (full game 5–10 players): base pool for the random item.
+const AFTER_MISSION_LOBBY_ITEMS_BASE: PackedStringArray = [
+	"Suppressor", "Blackmail", "No Confidence", "Recount", "Cloak", "Mysterious Device",
+]
+## Added to the pool when the game has 7–10 players (still eligible for random pick).
+const AFTER_MISSION_LOBBY_ITEMS_SEVEN_PLUS: PackedStringArray = [
+	"Lab Test", "Interrogation", "Confide",
+]
+const MYSTERIOUS_DEVICE_SPEED_MULT_UP := 1.15
+const MYSTERIOUS_DEVICE_SPEED_MULT_DOWN := 0.85
 
 # Player info for every player, keyed by unique ID
 var players: Dictionary = {}
@@ -123,6 +159,77 @@ var revealed_primary_states_by_peer: Dictionary = {}
 var briefcase_carrier_peer_id: int = 1
 ## Four-player full game: captain picks one peer to be Suppressed for the upcoming mission (`0` = not chosen yet).
 var full_game_suppressed_peer_id: int = 0
+## Full game: After Mission "Suppressor" First Pick — hunter activation (T) has no effect in the first 30s of each mission for this peer until session ends or a new Suppressor pick overwrites.
+var full_game_suppressor_first_pick_peer_id: int = 0
+## After-mission lobby: server-chosen item name for this visit (synced via `game.continue_to_after_mission_lobby`).
+var after_mission_lobby_selected_item: String = ""
+## Effective envelope totals for the mission just ended (eliminated players count as 0 for top-collector purposes).
+var after_mission_lobby_envelope_effective_by_peer: Dictionary = {}
+## When two or more players tie for the max count, captain must pick one of these peer_ids.
+var after_mission_lobby_envelope_tie_peer_ids: Array = []
+## Resolved envelope winner for the ended mission (`0` while a tie is unresolved).
+var after_mission_lobby_envelope_winner_peer_id: int = 0
+## After leaving After Mission: envelope winner for the last completed mission (session bookkeeping).
+var full_game_last_mission_envelope_winner_peer_id: int = 0
+## Lab Test (Events): 0 inactive, 1 envelope winner picks first player, 2 first player picks second, 3 chain done.
+var after_mission_lab_test_phase: int = 0
+var after_mission_lab_test_first_peer_id: int = 0
+var after_mission_lab_test_second_peer_id: int = 0
+## Only the second-selected player receives the reveal text (via `relay_after_mission_lab_test_private_reveal`).
+var after_mission_lab_test_reveal_message_local: String = ""
+## Interrogation: 0 inactive, 1 envelope winner picks First Pick, 2 First Pick chooses Second from two options, 3 done.
+var after_mission_interrogation_phase: int = 0
+var after_mission_interrogation_first_peer_id: int = 0
+var after_mission_interrogation_second_peer_id: int = 0
+## Server-chosen candidates for phase 2 (both != First Pick); `0` while not in phase 2+.
+var after_mission_interrogation_option_a_peer_id: int = 0
+var after_mission_interrogation_option_b_peer_id: int = 0
+## Only First Pick receives the reveal about Second Pick (`relay_after_mission_interrogation_private_reveal`).
+var after_mission_interrogation_reveal_message_local: String = ""
+## Confide: 0 inactive, 1 envelope winner picks First Pick, 2 complete (reveal sent to First Pick only).
+var after_mission_confide_phase: int = 0
+var after_mission_confide_first_peer_id: int = 0
+## Only First Pick sees whether the Envelope Winner is Human or Hybrid.
+var after_mission_confide_reveal_message_local: String = ""
+## Suppressor: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for mission hunter block).
+var after_mission_suppressor_phase: int = 0
+var after_mission_suppressor_first_peer_id: int = 0
+## Full game (5–10): Envelope winner for a "Blackmail" after-mission event may take captain once in a future round lobby.
+var full_game_blackmail_holder_peer_id: int = 0
+var full_game_blackmail_unused: bool = false
+## Full game (5–10): Envelope winner for "Recount" may overturn one passed vote from Vote Results once per session.
+var full_game_recount_holder_peer_id: int = 0
+var full_game_recount_unused: bool = false
+## After-mission Blackmail: shown only to the envelope winner (via `relay_after_mission_blackmail_private_info`).
+var after_mission_blackmail_private_info_local: String = ""
+## After-mission Recount: shown only to the envelope winner (`relay_after_mission_recount_private_info`).
+var after_mission_recount_private_info_local: String = ""
+## No Confidence: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for voting order this session).
+var after_mission_no_confidence_phase: int = 0
+var after_mission_no_confidence_first_peer_id: int = 0
+## Full game: No Confidence First Pick must submit each vote round before anyone else; first submission is revealed to all.
+var full_game_no_confidence_first_pick_peer_id: int = 0
+## Empty until First Pick submits this vote round; then `Approve` or `Reject` (cleared when vote round resets).
+var full_game_no_confidence_revealed_vote_choice: String = ""
+## Mysterious Device: 0 inactive, 1 envelope winner picks First Pick, 2 winner picks increase/decrease, 3 done.
+var after_mission_mysterious_device_phase: int = 0
+var after_mission_mysterious_device_first_peer_id: int = 0
+## -1 none yet, 0 decrease chosen, 1 increase chosen (meaningful at phase 3 for UI).
+var after_mission_mysterious_device_outcome_dir: int = -1
+var after_mission_mysterious_device_private_info_local: String = ""
+## Full game: cumulative movement speed multiplier from Mysterious Device (per peer_id).
+var full_game_mysterious_device_move_mult_by_peer: Dictionary = {}
+## Cloak: 0 inactive, 1 envelope winner picks First Pick, 2 complete (cloak holder stored for missions).
+var after_mission_cloak_phase: int = 0
+var after_mission_cloak_first_peer_id: int = 0
+## After-mission Cloak: private instruction for envelope winner only.
+var after_mission_cloak_private_info_local: String = ""
+## Full game: peer who holds the Cloak (may press K once per assignment to reduce strikes and spawn guards).
+var full_game_cloak_first_pick_peer_id: int = 0
+## Full game: while true, cloak holder may use K once; becomes false after use until a new Cloak First Pick is set.
+var full_game_cloak_reduce_strike_unused: bool = false
+## Full game: items already selected in previous after-mission lobbies this session (no repeats).
+var full_game_used_after_mission_items: Array = []
 
 
 func _ready() -> void:
@@ -180,6 +287,29 @@ func create_game() -> Error:
 	missions_passed_count = 0
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
+	full_game_suppressor_first_pick_peer_id = 0
+	full_game_blackmail_holder_peer_id = 0
+	full_game_blackmail_unused = false
+	full_game_recount_holder_peer_id = 0
+	full_game_recount_unused = false
+	full_game_no_confidence_first_pick_peer_id = 0
+	full_game_no_confidence_revealed_vote_choice = ""
+	full_game_mysterious_device_move_mult_by_peer.clear()
+	full_game_cloak_first_pick_peer_id = 0
+	full_game_cloak_reduce_strike_unused = false
+	full_game_used_after_mission_items.clear()
+	after_mission_lobby_selected_item = ""
+	full_game_last_mission_envelope_winner_peer_id = 0
+	_clear_after_mission_envelope_lobby_transient()
+	_clear_after_mission_lab_test_transient()
+	_clear_after_mission_interrogation_transient()
+	_clear_after_mission_confide_transient()
+	_clear_after_mission_suppressor_transient()
+	_clear_after_mission_blackmail_transient()
+	_clear_after_mission_recount_transient()
+	_clear_after_mission_no_confidence_transient()
+	_clear_after_mission_mysterious_device_transient()
+	_clear_after_mission_cloak_transient()
 	players[1] = player_info
 	player_connected.emit(1, player_info)
 	lobby_players_updated.emit()
@@ -210,7 +340,30 @@ func remove_multiplayer_peer() -> void:
 	missions_passed_count = 0
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
+	full_game_suppressor_first_pick_peer_id = 0
+	full_game_blackmail_holder_peer_id = 0
+	full_game_blackmail_unused = false
+	full_game_recount_holder_peer_id = 0
+	full_game_recount_unused = false
+	full_game_no_confidence_first_pick_peer_id = 0
+	full_game_no_confidence_revealed_vote_choice = ""
+	full_game_mysterious_device_move_mult_by_peer.clear()
+	full_game_cloak_first_pick_peer_id = 0
+	full_game_cloak_reduce_strike_unused = false
+	full_game_used_after_mission_items.clear()
 	full_game_round_activity_history.clear()
+	after_mission_lobby_selected_item = ""
+	full_game_last_mission_envelope_winner_peer_id = 0
+	_clear_after_mission_envelope_lobby_transient()
+	_clear_after_mission_lab_test_transient()
+	_clear_after_mission_interrogation_transient()
+	_clear_after_mission_confide_transient()
+	_clear_after_mission_suppressor_transient()
+	_clear_after_mission_blackmail_transient()
+	_clear_after_mission_recount_transient()
+	_clear_after_mission_no_confidence_transient()
+	_clear_after_mission_mysterious_device_transient()
+	_clear_after_mission_cloak_transient()
 
 
 @rpc("call_local", "reliable")
@@ -290,6 +443,22 @@ func _register_player(new_player_info: Dictionary) -> void:
 			_broadcast_full_game_last_chance_submissions()
 	if multiplayer.is_server() and captain_peer_id != 0:
 		relay_captain_assignment.rpc_id(new_player_id, captain_peer_id)
+	if multiplayer.is_server():
+		relay_full_game_blackmail_state.rpc_id(
+			new_player_id, full_game_blackmail_holder_peer_id, full_game_blackmail_unused
+		)
+		relay_full_game_no_confidence_state.rpc_id(
+			new_player_id,
+			full_game_no_confidence_first_pick_peer_id,
+			full_game_no_confidence_revealed_vote_choice
+		)
+		relay_full_game_recount_state.rpc_id(
+			new_player_id, full_game_recount_holder_peer_id, full_game_recount_unused
+		)
+		_relay_full_game_mysterious_device_move_mults_to_peer(new_player_id)
+		relay_full_game_cloak_state.rpc_id(
+			new_player_id, full_game_cloak_first_pick_peer_id, full_game_cloak_reduce_strike_unused
+		)
 	player_connected.emit(new_player_id, info)
 	if multiplayer.is_server():
 		lobby_players_updated.emit()
@@ -344,6 +513,30 @@ func _on_player_disconnected(id: int) -> void:
 	if multiplayer.is_server() and full_game_suppressed_peer_id == id:
 		full_game_suppressed_peer_id = 0
 		_broadcast_full_game_suppressed_player()
+	if int(full_game_blackmail_holder_peer_id) == int(id):
+		full_game_blackmail_holder_peer_id = 0
+		full_game_blackmail_unused = false
+		if multiplayer.is_server():
+			_broadcast_full_game_blackmail_state()
+	if int(full_game_no_confidence_first_pick_peer_id) == int(id):
+		full_game_no_confidence_first_pick_peer_id = 0
+		full_game_no_confidence_revealed_vote_choice = ""
+		if multiplayer.is_server():
+			_broadcast_full_game_no_confidence_state()
+	if int(full_game_recount_holder_peer_id) == int(id):
+		full_game_recount_holder_peer_id = 0
+		full_game_recount_unused = false
+		if multiplayer.is_server():
+			_broadcast_full_game_recount_state()
+	if full_game_mysterious_device_move_mult_by_peer.has(id):
+		full_game_mysterious_device_move_mult_by_peer.erase(id)
+		if multiplayer.is_server():
+			_broadcast_full_game_mysterious_device_move_mults()
+	if int(full_game_cloak_first_pick_peer_id) == int(id):
+		full_game_cloak_first_pick_peer_id = 0
+		full_game_cloak_reduce_strike_unused = false
+		if multiplayer.is_server():
+			_broadcast_full_game_cloak_state()
 	player_disconnected.emit(id)
 	if multiplayer.is_server():
 		lobby_players_updated.emit()
@@ -398,6 +591,13 @@ func relay_lobby_players(entries: Array) -> void:
 	lobby_players_updated.emit()
 
 
+@rpc("any_peer", "reliable")
+func relay_full_game_suppressor_first_pick(peer_id: int) -> void:
+	if multiplayer.is_server():
+		return
+	full_game_suppressor_first_pick_peer_id = int(peer_id)
+
+
 ## Clients call so the host pushes the authoritative lobby (all peers' colors) — keeps UI in sync with live picks.
 @rpc("any_peer", "reliable")
 func request_lobby_snapshot() -> void:
@@ -408,6 +608,22 @@ func request_lobby_snapshot() -> void:
 		return
 	var snap: Array = _lobby_snapshot_for_network()
 	relay_lobby_players.rpc_id(requester, snap)
+	relay_full_game_suppressor_first_pick.rpc_id(requester, full_game_suppressor_first_pick_peer_id)
+	relay_full_game_blackmail_state.rpc_id(requester, full_game_blackmail_holder_peer_id, full_game_blackmail_unused)
+	relay_full_game_no_confidence_state.rpc_id(
+		requester, full_game_no_confidence_first_pick_peer_id, full_game_no_confidence_revealed_vote_choice
+	)
+	relay_full_game_recount_state.rpc_id(requester, full_game_recount_holder_peer_id, full_game_recount_unused)
+	var md_pids: Array = []
+	var md_mults: Array = []
+	for pid_v in players.keys():
+		var md_pid: int = int(pid_v)
+		md_pids.append(md_pid)
+		md_mults.append(get_full_game_mysterious_device_move_mult_for_peer(md_pid))
+	relay_full_game_mysterious_device_move_mults.rpc_id(requester, md_pids, md_mults)
+	relay_full_game_cloak_state.rpc_id(
+		requester, full_game_cloak_first_pick_peer_id, full_game_cloak_reduce_strike_unused
+	)
 
 
 func lobby_players_signature() -> int:
@@ -966,7 +1182,10 @@ func reset_full_game_vote_progress() -> void:
 		var pid: int = int(pid_v)
 		full_game_vote_choice_by_peer[pid] = "Approve"
 		full_game_vote_submitted_by_peer[pid] = false
+	full_game_no_confidence_revealed_vote_choice = ""
 	_broadcast_full_game_vote_submissions()
+	if int(full_game_no_confidence_first_pick_peer_id) != 0:
+		_broadcast_full_game_no_confidence_state()
 
 
 func ensure_full_game_vote_progress_if_needed() -> void:
@@ -1217,8 +1436,16 @@ func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 	var pid: int = int(peer_id)
 	if not players.has(pid):
 		return
-	full_game_vote_choice_by_peer[pid] = "Reject" if vote_choice == "Reject" else "Approve"
+	var nc_fp: int = int(full_game_no_confidence_first_pick_peer_id)
+	if nc_fp != 0 and players.has(nc_fp) and pid != nc_fp:
+		if not bool(full_game_vote_submitted_by_peer.get(nc_fp, false)):
+			return
+	var choice_normalized: String = "Reject" if vote_choice == "Reject" else "Approve"
+	full_game_vote_choice_by_peer[pid] = choice_normalized
 	full_game_vote_submitted_by_peer[pid] = true
+	if nc_fp != 0 and pid == nc_fp and str(full_game_no_confidence_revealed_vote_choice).strip_edges().is_empty():
+		full_game_no_confidence_revealed_vote_choice = choice_normalized
+		_broadcast_full_game_no_confidence_state()
 	_broadcast_full_game_vote_submissions()
 	if not full_game_vote_results_transitioned and _all_full_game_votes_submitted():
 		_record_completed_full_game_vote_round()
@@ -1545,6 +1772,1683 @@ func get_lobby_player_display_name(peer_id: int) -> String:
 	return _player_display_name_for_order(peer_id)
 
 
+## Full game 5–6 players: base list only. 7–10: base plus Lab Test / Interrogation / Confide (all eligible for random pick).
+func get_after_mission_item_pool_for_player_count(player_count: int) -> PackedStringArray:
+	var pool := AFTER_MISSION_LOBBY_ITEMS_BASE.duplicate()
+	if player_count >= 7:
+		pool.append_array(AFTER_MISSION_LOBBY_ITEMS_SEVEN_PLUS)
+	var filtered: PackedStringArray = []
+	for item in pool:
+		if item not in full_game_used_after_mission_items:
+			filtered.append(item)
+	return filtered
+
+
+func _clear_after_mission_envelope_lobby_transient() -> void:
+	after_mission_lobby_envelope_effective_by_peer.clear()
+	after_mission_lobby_envelope_tie_peer_ids.clear()
+	after_mission_lobby_envelope_winner_peer_id = 0
+
+
+func _clear_after_mission_lab_test_transient() -> void:
+	after_mission_lab_test_phase = 0
+	after_mission_lab_test_first_peer_id = 0
+	after_mission_lab_test_second_peer_id = 0
+	after_mission_lab_test_reveal_message_local = ""
+
+
+func _clear_after_mission_interrogation_transient() -> void:
+	after_mission_interrogation_phase = 0
+	after_mission_interrogation_first_peer_id = 0
+	after_mission_interrogation_second_peer_id = 0
+	after_mission_interrogation_option_a_peer_id = 0
+	after_mission_interrogation_option_b_peer_id = 0
+	after_mission_interrogation_reveal_message_local = ""
+
+
+func _clear_after_mission_confide_transient() -> void:
+	after_mission_confide_phase = 0
+	after_mission_confide_first_peer_id = 0
+	after_mission_confide_reveal_message_local = ""
+
+
+func _clear_after_mission_suppressor_transient() -> void:
+	after_mission_suppressor_phase = 0
+	after_mission_suppressor_first_peer_id = 0
+
+
+func _clear_after_mission_blackmail_transient() -> void:
+	after_mission_blackmail_private_info_local = ""
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_blackmail_for_current_lobby() -> void:
+	_clear_after_mission_blackmail_transient()
+	if single_mission_mode:
+		after_mission_blackmail_updated.emit()
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() == "Blackmail" and after_mission_lobby_envelope_winner_peer_id != 0:
+		full_game_blackmail_holder_peer_id = int(after_mission_lobby_envelope_winner_peer_id)
+		full_game_blackmail_unused = true
+	if multiplayer.is_server():
+		_send_after_mission_blackmail_private_info_if_active()
+	after_mission_blackmail_updated.emit()
+
+
+func _blackmail_after_mission_private_message() -> String:
+	return (
+		"Blackmail: You may become Captain before a mission starts. In a future round lobby, use "
+		+ "\"Take the Captain Title\" once — then you are Captain for that round. This ability is then spent."
+	)
+
+
+func _send_after_mission_blackmail_private_info_if_active() -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Blackmail":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	var msg: String = _blackmail_after_mission_private_message()
+	if w == 1:
+		relay_after_mission_blackmail_private_info(msg)
+	else:
+		relay_after_mission_blackmail_private_info.rpc_id(w, msg)
+
+
+## Server: captain resolved an envelope tie while the selected after-mission item is Blackmail — sync holder to clients.
+func _try_activate_blackmail_after_envelope_winner_resolved() -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Blackmail":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	full_game_blackmail_holder_peer_id = w
+	full_game_blackmail_unused = true
+	_broadcast_full_game_blackmail_state()
+	_send_after_mission_blackmail_private_info_if_active()
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_blackmail_private_info(message: String) -> void:
+	after_mission_blackmail_private_info_local = str(message)
+	after_mission_blackmail_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_blackmail_state(holder_peer_id: int, unused: bool) -> void:
+	full_game_blackmail_holder_peer_id = int(holder_peer_id)
+	full_game_blackmail_unused = bool(unused)
+	full_game_blackmail_state_updated.emit()
+
+
+func _broadcast_full_game_blackmail_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var h: int = full_game_blackmail_holder_peer_id
+	var u: bool = full_game_blackmail_unused
+	relay_full_game_blackmail_state(h, u)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_blackmail_state.rpc_id(pid, h, u)
+
+
+func _sync_after_mission_blackmail_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var target: int = int(peer_id)
+	var h: int = full_game_blackmail_holder_peer_id
+	var u: bool = full_game_blackmail_unused
+	if target == 1:
+		relay_full_game_blackmail_state(h, u)
+	else:
+		relay_full_game_blackmail_state.rpc_id(target, h, u)
+	if str(after_mission_lobby_selected_item).strip_edges() != "Blackmail":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or int(target) != w:
+		return
+	var msg: String = _blackmail_after_mission_private_message()
+	if target == 1:
+		relay_after_mission_blackmail_private_info(msg)
+	else:
+		relay_after_mission_blackmail_private_info.rpc_id(target, msg)
+
+
+func _apply_blackmail_take_captain_title_as_server(holder_peer_id: int) -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if players.size() < 5:
+		return
+	var h: int = int(holder_peer_id)
+	if h == 0 or not players.has(h):
+		return
+	if int(full_game_blackmail_holder_peer_id) != h:
+		return
+	if not full_game_blackmail_unused:
+		return
+	captain_peer_id = h
+	_append_full_game_captain_milestone(h)
+	_broadcast_captain_assignment()
+	full_game_blackmail_unused = false
+	_broadcast_full_game_blackmail_state()
+
+
+@rpc("any_peer", "reliable")
+func request_blackmail_take_captain_title() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	_apply_blackmail_take_captain_title_as_server(sender_id)
+
+
+func server_submit_blackmail_take_captain_title_from_holder() -> void:
+	if not multiplayer.is_server():
+		return
+	_apply_blackmail_take_captain_title_as_server(multiplayer.get_unique_id())
+
+
+func _clear_after_mission_recount_transient() -> void:
+	after_mission_recount_private_info_local = ""
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_recount_for_current_lobby() -> void:
+	_clear_after_mission_recount_transient()
+	if single_mission_mode:
+		after_mission_recount_updated.emit()
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() == "Recount" and after_mission_lobby_envelope_winner_peer_id != 0:
+		full_game_recount_holder_peer_id = int(after_mission_lobby_envelope_winner_peer_id)
+		full_game_recount_unused = true
+	if multiplayer.is_server():
+		_send_after_mission_recount_private_info_if_active()
+	after_mission_recount_updated.emit()
+
+
+func _recount_after_mission_private_message() -> String:
+	return (
+		"Recount: If the crew vote passes, you may overturn it once from Vote Results using "
+		+ "\"Overturn Vote\". Everyone returns to the round lobby and that counts as a failed vote. This ability is then spent."
+	)
+
+
+func _send_after_mission_recount_private_info_if_active() -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	var msg: String = _recount_after_mission_private_message()
+	if w == 1:
+		relay_after_mission_recount_private_info(msg)
+	else:
+		relay_after_mission_recount_private_info.rpc_id(w, msg)
+
+
+func _try_activate_recount_after_envelope_winner_resolved() -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	full_game_recount_holder_peer_id = w
+	full_game_recount_unused = true
+	_broadcast_full_game_recount_state()
+	_send_after_mission_recount_private_info_if_active()
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_recount_private_info(message: String) -> void:
+	after_mission_recount_private_info_local = str(message)
+	after_mission_recount_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_recount_state(holder_peer_id: int, unused: bool) -> void:
+	full_game_recount_holder_peer_id = int(holder_peer_id)
+	full_game_recount_unused = bool(unused)
+	full_game_recount_state_updated.emit()
+
+
+func _broadcast_full_game_recount_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var h: int = full_game_recount_holder_peer_id
+	var u: bool = full_game_recount_unused
+	relay_full_game_recount_state(h, u)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_recount_state.rpc_id(pid, h, u)
+
+
+func _sync_after_mission_recount_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var target: int = int(peer_id)
+	var h: int = full_game_recount_holder_peer_id
+	var u: bool = full_game_recount_unused
+	if target == 1:
+		relay_full_game_recount_state(h, u)
+	else:
+		relay_full_game_recount_state.rpc_id(target, h, u)
+	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or int(target) != w:
+		return
+	var msg: String = _recount_after_mission_private_message()
+	if target == 1:
+		relay_after_mission_recount_private_info(msg)
+	else:
+		relay_after_mission_recount_private_info.rpc_id(target, msg)
+
+
+func _current_full_game_vote_passed_on_server() -> bool:
+	var approve_count: int = 0
+	var reject_count: int = 0
+	for player_id_v in players.keys():
+		var player_id: int = int(player_id_v)
+		if get_full_game_vote_choice(player_id) == "Approve":
+			approve_count += 1
+		else:
+			reject_count += 1
+	return approve_count > reject_count
+
+
+func mark_vote_results_consumed_for_mission_start() -> void:
+	if not multiplayer.is_server():
+		return
+	full_game_vote_results_transitioned = false
+
+
+func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if players.size() < 5:
+		return
+	var h: int = int(holder_peer_id)
+	if h == 0 or not players.has(h):
+		return
+	if int(full_game_recount_holder_peer_id) != h:
+		return
+	if not full_game_recount_unused:
+		return
+	if not full_game_vote_results_transitioned:
+		return
+	if not _current_full_game_vote_passed_on_server():
+		return
+	full_game_recount_unused = false
+	_broadcast_full_game_recount_state()
+	full_game_consecutive_vote_failures += 1
+	full_game_vote_results_transitioned = false
+	if full_game_consecutive_vote_failures >= 5:
+		_reveal_primary_states_for_final_results()
+		load_game.rpc("res://final_results_lobby.tscn")
+		return
+	if players.size() != 4:
+		advance_full_game_captain_rotation()
+	load_game.rpc("res://full_game_lobby.tscn")
+
+
+@rpc("any_peer", "reliable")
+func request_recount_overturn_vote() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	_apply_recount_overturn_vote_as_server(sender_id)
+
+
+func server_submit_recount_overturn_vote_from_holder() -> void:
+	if not multiplayer.is_server():
+		return
+	_apply_recount_overturn_vote_as_server(multiplayer.get_unique_id())
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_lab_test_for_current_lobby() -> void:
+	_clear_after_mission_lab_test_transient()
+	if str(after_mission_lobby_selected_item).strip_edges() == "Lab Test" and after_mission_lobby_envelope_winner_peer_id != 0:
+		after_mission_lab_test_phase = 1
+	after_mission_lab_test_updated.emit()
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_interrogation_for_current_lobby() -> void:
+	_clear_after_mission_interrogation_transient()
+	if str(after_mission_lobby_selected_item).strip_edges() == "Interrogation" and after_mission_lobby_envelope_winner_peer_id != 0:
+		after_mission_interrogation_phase = 1
+	after_mission_interrogation_updated.emit()
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_confide_for_current_lobby() -> void:
+	_clear_after_mission_confide_transient()
+	if str(after_mission_lobby_selected_item).strip_edges() == "Confide" and after_mission_lobby_envelope_winner_peer_id != 0:
+		after_mission_confide_phase = 1
+	after_mission_confide_updated.emit()
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_suppressor_for_current_lobby() -> void:
+	after_mission_suppressor_phase = 0
+	after_mission_suppressor_first_peer_id = 0
+	if str(after_mission_lobby_selected_item).strip_edges() == "Suppressor" and after_mission_lobby_envelope_winner_peer_id != 0:
+		full_game_suppressor_first_pick_peer_id = 0
+		after_mission_suppressor_phase = 1
+	after_mission_suppressor_updated.emit()
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_no_confidence_for_current_lobby() -> void:
+	_clear_after_mission_no_confidence_transient()
+	if single_mission_mode:
+		after_mission_no_confidence_updated.emit()
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() == "No Confidence" and after_mission_lobby_envelope_winner_peer_id != 0:
+		after_mission_no_confidence_phase = 1
+	after_mission_no_confidence_updated.emit()
+
+
+func _clear_after_mission_no_confidence_transient() -> void:
+	after_mission_no_confidence_phase = 0
+	after_mission_no_confidence_first_peer_id = 0
+
+
+func _clear_after_mission_mysterious_device_transient() -> void:
+	after_mission_mysterious_device_phase = 0
+	after_mission_mysterious_device_first_peer_id = 0
+	after_mission_mysterious_device_outcome_dir = -1
+	after_mission_mysterious_device_private_info_local = ""
+
+
+func _clear_after_mission_cloak_transient() -> void:
+	after_mission_cloak_phase = 0
+	after_mission_cloak_first_peer_id = 0
+	after_mission_cloak_private_info_local = ""
+
+
+func after_mission_no_confidence_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "No Confidence":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_no_confidence_phase >= 2
+
+
+func _broadcast_after_mission_no_confidence_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_no_confidence_phase
+	var f: int = after_mission_no_confidence_first_peer_id
+	relay_after_mission_no_confidence_public_state(ph, f)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_no_confidence_public_state.rpc_id(pid, ph, f)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_no_confidence_public_state(phase: int, first_peer_id: int) -> void:
+	after_mission_no_confidence_phase = int(phase)
+	after_mission_no_confidence_first_peer_id = int(first_peer_id)
+	if int(phase) >= 2 and int(first_peer_id) != 0:
+		full_game_no_confidence_first_pick_peer_id = int(first_peer_id)
+	after_mission_no_confidence_updated.emit()
+
+
+func _no_confidence_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "No Confidence":
+		return
+	if after_mission_no_confidence_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_no_confidence_first_peer_id = c
+	after_mission_no_confidence_phase = 2
+	full_game_no_confidence_first_pick_peer_id = c
+	full_game_no_confidence_revealed_vote_choice = ""
+	_broadcast_after_mission_no_confidence_public_state()
+	_broadcast_full_game_no_confidence_state()
+
+
+func server_submit_after_mission_no_confidence_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_no_confidence_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_no_confidence_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_no_confidence_try_first_pick_as_server(int(chosen_peer_id))
+
+
+func _sync_after_mission_no_confidence_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "No Confidence":
+		return
+	var ph: int = after_mission_no_confidence_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_no_confidence_first_peer_id
+	if int(peer_id) == 1:
+		relay_after_mission_no_confidence_public_state(ph, f)
+	else:
+		relay_after_mission_no_confidence_public_state.rpc_id(int(peer_id), ph, f)
+
+
+func _try_begin_after_mission_no_confidence_after_envelope_winner_resolved() -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "No Confidence":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	if after_mission_no_confidence_phase >= 1:
+		return
+	after_mission_no_confidence_phase = 1
+	_broadcast_after_mission_no_confidence_public_state()
+
+
+func _broadcast_full_game_no_confidence_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var fp: int = full_game_no_confidence_first_pick_peer_id
+	var rev: String = str(full_game_no_confidence_revealed_vote_choice)
+	relay_full_game_no_confidence_state(fp, rev)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_no_confidence_state.rpc_id(pid, fp, rev)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_no_confidence_state(first_pick_peer_id: int, revealed_vote_choice: String) -> void:
+	full_game_no_confidence_first_pick_peer_id = int(first_pick_peer_id)
+	full_game_no_confidence_revealed_vote_choice = str(revealed_vote_choice)
+	full_game_no_confidence_state_updated.emit()
+
+
+func get_full_game_vote_choice_ui(choice: String) -> String:
+	var c: String = str(choice).strip_edges()
+	return "Reject" if c == "Reject" else "Accept"
+
+
+func get_full_game_no_confidence_first_vote_reveal_line() -> String:
+	var fp: int = int(full_game_no_confidence_first_pick_peer_id)
+	var rev: String = str(full_game_no_confidence_revealed_vote_choice).strip_edges()
+	if fp == 0 or rev.is_empty():
+		return ""
+	var nm: String = get_lobby_player_display_name(fp)
+	return "No Confidence — %s voted %s." % [nm, get_full_game_vote_choice_ui(rev)]
+
+
+## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
+func reset_after_mission_mysterious_device_for_current_lobby() -> void:
+	_clear_after_mission_mysterious_device_transient()
+	if single_mission_mode:
+		after_mission_mysterious_device_updated.emit()
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() == "Mysterious Device" and after_mission_lobby_envelope_winner_peer_id != 0:
+		after_mission_mysterious_device_phase = 1
+	after_mission_mysterious_device_updated.emit()
+	if multiplayer.is_server():
+		_send_after_mission_mysterious_device_private_info_if_active()
+
+
+func _mysterious_device_after_mission_private_message() -> String:
+	return (
+		"Mysterious Device: Choose one other player as First Pick, then choose whether to increase or decrease "
+		+ "their movement speed by 15% for the rest of this full game session. "
+		+ "The Captain cannot continue until both choices are locked in."
+	)
+
+
+func _send_after_mission_mysterious_device_private_info_if_active() -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	var msg: String = _mysterious_device_after_mission_private_message()
+	if w == 1:
+		relay_after_mission_mysterious_device_private_info(msg)
+	else:
+		relay_after_mission_mysterious_device_private_info.rpc_id(w, msg)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_mysterious_device_private_info(message: String) -> void:
+	after_mission_mysterious_device_private_info_local = str(message)
+	after_mission_mysterious_device_updated.emit()
+
+
+func get_full_game_mysterious_device_move_mult_for_peer(peer_id: int) -> float:
+	var pid: int = int(peer_id)
+	if not full_game_mysterious_device_move_mult_by_peer.has(pid):
+		return 1.0
+	return float(full_game_mysterious_device_move_mult_by_peer[pid])
+
+
+func _relay_full_game_mysterious_device_move_mults_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var pids: Array = []
+	var mults: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		pids.append(pid)
+		mults.append(get_full_game_mysterious_device_move_mult_for_peer(pid))
+	if int(peer_id) == 1:
+		relay_full_game_mysterious_device_move_mults(pids, mults)
+	else:
+		relay_full_game_mysterious_device_move_mults.rpc_id(int(peer_id), pids, mults)
+
+
+func _broadcast_full_game_mysterious_device_move_mults() -> void:
+	if not multiplayer.is_server():
+		return
+	var pids: Array = []
+	var mults: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		pids.append(pid)
+		mults.append(get_full_game_mysterious_device_move_mult_for_peer(pid))
+	relay_full_game_mysterious_device_move_mults(pids, mults)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_mysterious_device_move_mults.rpc_id(pid, pids, mults)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_mysterious_device_move_mults(peer_ids: Array, mults_in: Array) -> void:
+	full_game_mysterious_device_move_mult_by_peer.clear()
+	var n: int = mini(peer_ids.size(), mults_in.size())
+	for i in n:
+		var k: int = int(peer_ids[i])
+		full_game_mysterious_device_move_mult_by_peer[k] = float(mults_in[i])
+
+
+func after_mission_mysterious_device_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_mysterious_device_phase >= 3
+
+
+func _broadcast_after_mission_mysterious_device_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_mysterious_device_phase
+	var f: int = after_mission_mysterious_device_first_peer_id
+	var od: int = after_mission_mysterious_device_outcome_dir
+	relay_after_mission_mysterious_device_public_state(ph, f, od)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_mysterious_device_public_state.rpc_id(pid, ph, f, od)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_mysterious_device_public_state(phase: int, first_peer_id: int, outcome_dir: int) -> void:
+	after_mission_mysterious_device_phase = int(phase)
+	after_mission_mysterious_device_first_peer_id = int(first_peer_id)
+	after_mission_mysterious_device_outcome_dir = int(outcome_dir)
+	after_mission_mysterious_device_updated.emit()
+
+
+func _mysterious_device_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return
+	if after_mission_mysterious_device_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_mysterious_device_first_peer_id = c
+	after_mission_mysterious_device_outcome_dir = -1
+	after_mission_mysterious_device_phase = 2
+	_broadcast_after_mission_mysterious_device_public_state()
+
+
+func _mysterious_device_try_direction_as_server(is_increase: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return
+	if after_mission_mysterious_device_phase != 2:
+		return
+	var fp: int = int(after_mission_mysterious_device_first_peer_id)
+	if fp == 0 or not players.has(fp):
+		return
+	var cur: float = get_full_game_mysterious_device_move_mult_for_peer(fp)
+	var fac: float = MYSTERIOUS_DEVICE_SPEED_MULT_UP if is_increase else MYSTERIOUS_DEVICE_SPEED_MULT_DOWN
+	full_game_mysterious_device_move_mult_by_peer[fp] = cur * fac
+	after_mission_mysterious_device_outcome_dir = 1 if is_increase else 0
+	after_mission_mysterious_device_phase = 3
+	_broadcast_after_mission_mysterious_device_public_state()
+	_broadcast_full_game_mysterious_device_move_mults()
+
+
+func server_submit_after_mission_mysterious_device_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_mysterious_device_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_mysterious_device_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_mysterious_device_try_first_pick_as_server(int(chosen_peer_id))
+
+
+func server_submit_after_mission_mysterious_device_direction_from_envelope_winner(is_increase: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_mysterious_device_try_direction_as_server(is_increase)
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_mysterious_device_direction(is_increase: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_mysterious_device_try_direction_as_server(is_increase)
+
+
+func _sync_after_mission_mysterious_device_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return
+	var ph: int = after_mission_mysterious_device_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_mysterious_device_first_peer_id
+	var od: int = after_mission_mysterious_device_outcome_dir
+	var target: int = int(peer_id)
+	if target == 1:
+		relay_after_mission_mysterious_device_public_state(ph, f, od)
+	else:
+		relay_after_mission_mysterious_device_public_state.rpc_id(target, ph, f, od)
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or int(target) != w:
+		return
+	var msg: String = _mysterious_device_after_mission_private_message()
+	if target == 1:
+		relay_after_mission_mysterious_device_private_info(msg)
+	else:
+		relay_after_mission_mysterious_device_private_info.rpc_id(target, msg)
+
+
+func _try_begin_after_mission_mysterious_device_after_envelope_winner_resolved() -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	if after_mission_mysterious_device_phase >= 1:
+		return
+	after_mission_mysterious_device_phase = 1
+	_broadcast_after_mission_mysterious_device_public_state()
+	_send_after_mission_mysterious_device_private_info_if_active()
+
+
+## After-mission Cloak: envelope winner assigns First Pick; holder may use K once per assignment in missions.
+func reset_after_mission_cloak_for_current_lobby() -> void:
+	_clear_after_mission_cloak_transient()
+	if single_mission_mode:
+		after_mission_cloak_updated.emit()
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() == "Cloak" and after_mission_lobby_envelope_winner_peer_id != 0:
+		full_game_cloak_first_pick_peer_id = 0
+		full_game_cloak_reduce_strike_unused = false
+		after_mission_cloak_phase = 1
+	after_mission_cloak_updated.emit()
+	if multiplayer.is_server():
+		_send_after_mission_cloak_private_info_if_active()
+
+
+func _cloak_after_mission_private_message() -> String:
+	return (
+		"Cloak: Choose another player to receive the Cloak. They may press K during a mission once to reduce "
+		+ "their strike count by 1; when they do, five extra flying guards spawn immediately and the Cloak "
+		+ "power is spent for the rest of this full game session. The Captain cannot continue until you choose."
+	)
+
+
+func _send_after_mission_cloak_private_info_if_active() -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	var msg: String = _cloak_after_mission_private_message()
+	if w == 1:
+		relay_after_mission_cloak_private_info(msg)
+	else:
+		relay_after_mission_cloak_private_info.rpc_id(w, msg)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_cloak_private_info(message: String) -> void:
+	after_mission_cloak_private_info_local = str(message)
+	after_mission_cloak_updated.emit()
+
+
+func _broadcast_full_game_cloak_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var fp: int = int(full_game_cloak_first_pick_peer_id)
+	var u: bool = bool(full_game_cloak_reduce_strike_unused)
+	relay_full_game_cloak_state(fp, u)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_cloak_state.rpc_id(pid, fp, u)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_cloak_state(first_pick_peer_id: int, reduce_strike_unused: bool) -> void:
+	full_game_cloak_first_pick_peer_id = int(first_pick_peer_id)
+	full_game_cloak_reduce_strike_unused = bool(reduce_strike_unused)
+
+
+func mark_full_game_cloak_reduce_strike_used_as_server() -> void:
+	if not multiplayer.is_server():
+		return
+	if not full_game_cloak_reduce_strike_unused:
+		return
+	full_game_cloak_reduce_strike_unused = false
+	_broadcast_full_game_cloak_state()
+
+
+func after_mission_cloak_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_cloak_phase >= 2
+
+
+func _broadcast_after_mission_cloak_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_cloak_phase
+	var f: int = after_mission_cloak_first_peer_id
+	relay_after_mission_cloak_public_state(ph, f)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_cloak_public_state.rpc_id(pid, ph, f)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_cloak_public_state(phase: int, first_peer_id: int) -> void:
+	after_mission_cloak_phase = int(phase)
+	after_mission_cloak_first_peer_id = int(first_peer_id)
+	if int(phase) >= 2 and int(first_peer_id) != 0:
+		full_game_cloak_first_pick_peer_id = int(first_peer_id)
+		full_game_cloak_reduce_strike_unused = true
+	after_mission_cloak_updated.emit()
+
+
+func _cloak_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
+		return
+	if after_mission_cloak_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_cloak_first_peer_id = c
+	after_mission_cloak_phase = 2
+	_broadcast_after_mission_cloak_public_state()
+
+
+func server_submit_after_mission_cloak_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_cloak_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_cloak_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_cloak_try_first_pick_as_server(int(chosen_peer_id))
+
+
+func _sync_after_mission_cloak_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
+		return
+	var ph: int = after_mission_cloak_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_cloak_first_peer_id
+	var target: int = int(peer_id)
+	if target == 1:
+		relay_after_mission_cloak_public_state(ph, f)
+	else:
+		relay_after_mission_cloak_public_state.rpc_id(target, ph, f)
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or int(target) != w:
+		return
+	var msg: String = _cloak_after_mission_private_message()
+	if target == 1:
+		relay_after_mission_cloak_private_info(msg)
+	else:
+		relay_after_mission_cloak_private_info.rpc_id(target, msg)
+
+
+func _try_begin_after_mission_cloak_after_envelope_winner_resolved() -> void:
+	if not multiplayer.is_server() or single_mission_mode:
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	if after_mission_cloak_phase >= 1:
+		return
+	after_mission_cloak_phase = 1
+	_broadcast_after_mission_cloak_public_state()
+	_send_after_mission_cloak_private_info_if_active()
+
+
+func _lab_test_is_valid_pick_target(chosen_peer_id: int, picker_peer_id: int) -> bool:
+	var c: int = int(chosen_peer_id)
+	var p: int = int(picker_peer_id)
+	if c == 0 or p == 0 or c == p:
+		return false
+	return players.has(c)
+
+
+func _lab_test_build_reveal_line_for_subject(subject_peer_id: int) -> String:
+	var nm: String = get_lobby_player_display_name(int(subject_peer_id))
+	var st: String = get_primary_state_for_peer(int(subject_peer_id))
+	var kind: String = "Hybrid" if is_hybrid_primary_state(st) else "Human"
+	return "Lab result: %s is a %s." % [nm, kind]
+
+
+func _broadcast_after_mission_lab_test_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_lab_test_phase
+	var f: int = after_mission_lab_test_first_peer_id
+	var s: int = after_mission_lab_test_second_peer_id
+	relay_after_mission_lab_test_public_state(ph, f, s)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_lab_test_public_state.rpc_id(pid, ph, f, s)
+
+
+func _lab_test_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Lab Test":
+		return
+	if after_mission_lab_test_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_lab_test_first_peer_id = c
+	after_mission_lab_test_phase = 2
+	_broadcast_after_mission_lab_test_public_state()
+
+
+func _lab_test_try_second_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if after_mission_lab_test_phase != 2:
+		return
+	var p1: int = int(after_mission_lab_test_first_peer_id)
+	if p1 == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, p1):
+		return
+	after_mission_lab_test_second_peer_id = c
+	after_mission_lab_test_phase = 3
+	_broadcast_after_mission_lab_test_public_state()
+	var msg: String = _lab_test_build_reveal_line_for_subject(p1)
+	var p2: int = int(c)
+	if p2 != 0 and players.has(p2):
+		if p2 == 1:
+			relay_after_mission_lab_test_private_reveal(msg)
+		else:
+			relay_after_mission_lab_test_private_reveal.rpc_id(p2, msg)
+
+
+func after_mission_lab_test_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Lab Test":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_lab_test_phase >= 3
+
+
+func _sync_after_mission_lab_test_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Lab Test":
+		return
+	var ph: int = after_mission_lab_test_phase
+	var f: int = after_mission_lab_test_first_peer_id
+	var s: int = after_mission_lab_test_second_peer_id
+	if ph == 0:
+		return
+	if int(peer_id) == 1:
+		relay_after_mission_lab_test_public_state(ph, f, s)
+	else:
+		relay_after_mission_lab_test_public_state.rpc_id(int(peer_id), ph, f, s)
+	if ph >= 3 and int(peer_id) == int(s) and int(f) != 0:
+		var msg: String = _lab_test_build_reveal_line_for_subject(int(f))
+		if int(peer_id) == 1:
+			relay_after_mission_lab_test_private_reveal(msg)
+		else:
+			relay_after_mission_lab_test_private_reveal.rpc_id(int(peer_id), msg)
+
+
+func _interrogation_assign_two_distinct_options_excluding(first_peer_id: int) -> bool:
+	after_mission_interrogation_option_a_peer_id = 0
+	after_mission_interrogation_option_b_peer_id = 0
+	var candidates: Array = []
+	for peer_id in get_full_game_ordered_peer_ids():
+		var pid: int = int(peer_id)
+		if pid == int(first_peer_id):
+			continue
+		candidates.append(pid)
+	if candidates.size() < 2:
+		return false
+	candidates.shuffle()
+	after_mission_interrogation_option_a_peer_id = int(candidates[0])
+	after_mission_interrogation_option_b_peer_id = int(candidates[1])
+	return after_mission_interrogation_option_a_peer_id != after_mission_interrogation_option_b_peer_id
+
+
+func _interrogation_build_reveal_line_for_subject(subject_peer_id: int) -> String:
+	var nm: String = get_lobby_player_display_name(int(subject_peer_id))
+	var st: String = get_primary_state_for_peer(int(subject_peer_id))
+	var kind: String = "Hybrid" if is_hybrid_primary_state(st) else "Human"
+	return "Interrogation result: %s is a %s." % [nm, kind]
+
+
+func _broadcast_after_mission_interrogation_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_interrogation_phase
+	var f: int = after_mission_interrogation_first_peer_id
+	var s: int = after_mission_interrogation_second_peer_id
+	var oa: int = after_mission_interrogation_option_a_peer_id
+	var ob: int = after_mission_interrogation_option_b_peer_id
+	relay_after_mission_interrogation_public_state(ph, f, s, oa, ob)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_interrogation_public_state.rpc_id(pid, ph, f, s, oa, ob)
+
+
+func _interrogation_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Interrogation":
+		return
+	if after_mission_interrogation_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	if not _interrogation_assign_two_distinct_options_excluding(c):
+		return
+	after_mission_interrogation_first_peer_id = c
+	after_mission_interrogation_phase = 2
+	_broadcast_after_mission_interrogation_public_state()
+
+
+func _interrogation_try_second_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if after_mission_interrogation_phase != 2:
+		return
+	var p1: int = int(after_mission_interrogation_first_peer_id)
+	if p1 == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if c != after_mission_interrogation_option_a_peer_id and c != after_mission_interrogation_option_b_peer_id:
+		return
+	if not players.has(c):
+		return
+	after_mission_interrogation_second_peer_id = c
+	after_mission_interrogation_phase = 3
+	_broadcast_after_mission_interrogation_public_state()
+	var msg: String = _interrogation_build_reveal_line_for_subject(c)
+	if p1 == 1:
+		relay_after_mission_interrogation_private_reveal(msg)
+	else:
+		relay_after_mission_interrogation_private_reveal.rpc_id(p1, msg)
+
+
+func after_mission_interrogation_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Interrogation":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_interrogation_phase >= 3
+
+
+func _sync_after_mission_interrogation_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Interrogation":
+		return
+	var ph: int = after_mission_interrogation_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_interrogation_first_peer_id
+	var s: int = after_mission_interrogation_second_peer_id
+	var oa: int = after_mission_interrogation_option_a_peer_id
+	var ob: int = after_mission_interrogation_option_b_peer_id
+	if int(peer_id) == 1:
+		relay_after_mission_interrogation_public_state(ph, f, s, oa, ob)
+	else:
+		relay_after_mission_interrogation_public_state.rpc_id(int(peer_id), ph, f, s, oa, ob)
+	if ph >= 3 and int(peer_id) == int(f) and int(s) != 0:
+		var msg: String = _interrogation_build_reveal_line_for_subject(int(s))
+		if int(peer_id) == 1:
+			relay_after_mission_interrogation_private_reveal(msg)
+		else:
+			relay_after_mission_interrogation_private_reveal.rpc_id(int(peer_id), msg)
+
+
+func _confide_build_reveal_line_for_envelope_winner() -> String:
+	var wid: int = int(after_mission_lobby_envelope_winner_peer_id)
+	var nm: String = get_lobby_player_display_name(wid)
+	var st: String = get_primary_state_for_peer(wid)
+	var kind: String = "Hybrid" if is_hybrid_primary_state(st) else "Human"
+	return "Confide: the Envelope Winner (%s) is a %s." % [nm, kind]
+
+
+func _broadcast_after_mission_confide_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_confide_phase
+	var f: int = after_mission_confide_first_peer_id
+	relay_after_mission_confide_public_state(ph, f)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_confide_public_state.rpc_id(pid, ph, f)
+
+
+func _confide_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Confide":
+		return
+	if after_mission_confide_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_confide_first_peer_id = c
+	after_mission_confide_phase = 2
+	_broadcast_after_mission_confide_public_state()
+	var msg: String = _confide_build_reveal_line_for_envelope_winner()
+	if c == 1:
+		relay_after_mission_confide_private_reveal(msg)
+	else:
+		relay_after_mission_confide_private_reveal.rpc_id(c, msg)
+
+
+func after_mission_confide_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Confide":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_confide_phase >= 2
+
+
+func _sync_after_mission_confide_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Confide":
+		return
+	var ph: int = after_mission_confide_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_confide_first_peer_id
+	if int(peer_id) == 1:
+		relay_after_mission_confide_public_state(ph, f)
+	else:
+		relay_after_mission_confide_public_state.rpc_id(int(peer_id), ph, f)
+	if ph >= 2 and int(peer_id) == int(f):
+		var msg: String = _confide_build_reveal_line_for_envelope_winner()
+		if int(peer_id) == 1:
+			relay_after_mission_confide_private_reveal(msg)
+		else:
+			relay_after_mission_confide_private_reveal.rpc_id(int(peer_id), msg)
+
+
+func _broadcast_after_mission_suppressor_public_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var ph: int = after_mission_suppressor_phase
+	var f: int = after_mission_suppressor_first_peer_id
+	relay_after_mission_suppressor_public_state(ph, f)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_suppressor_public_state.rpc_id(pid, ph, f)
+
+
+func _suppressor_try_first_pick_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Suppressor":
+		return
+	if after_mission_suppressor_phase != 1:
+		return
+	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0:
+		return
+	var c: int = int(chosen_peer_id)
+	if not _lab_test_is_valid_pick_target(c, w):
+		return
+	after_mission_suppressor_first_peer_id = c
+	after_mission_suppressor_phase = 2
+	_broadcast_after_mission_suppressor_public_state()
+
+
+func after_mission_suppressor_chain_complete_for_captain() -> bool:
+	if str(after_mission_lobby_selected_item).strip_edges() != "Suppressor":
+		return true
+	if after_mission_lobby_envelope_winner_peer_id == 0:
+		return true
+	return after_mission_suppressor_phase >= 2
+
+
+func _sync_after_mission_suppressor_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if str(after_mission_lobby_selected_item).strip_edges() != "Suppressor":
+		return
+	var ph: int = after_mission_suppressor_phase
+	if ph == 0:
+		return
+	var f: int = after_mission_suppressor_first_peer_id
+	if int(peer_id) == 1:
+		relay_after_mission_suppressor_public_state(ph, f)
+	else:
+		relay_after_mission_suppressor_public_state.rpc_id(int(peer_id), ph, f)
+
+
+func apply_after_mission_envelope_lobby_arrays(
+	envelope_peer_ids: Array,
+	envelope_counts: Array,
+	tie_peer_ids_in: Variant,
+	winner_peer_id_in: int
+) -> void:
+	_clear_after_mission_envelope_lobby_transient()
+	var n: int = mini(envelope_peer_ids.size(), envelope_counts.size())
+	for i in n:
+		after_mission_lobby_envelope_effective_by_peer[int(envelope_peer_ids[i])] = int(envelope_counts[i])
+	if tie_peer_ids_in is Array:
+		for v in tie_peer_ids_in as Array:
+			after_mission_lobby_envelope_tie_peer_ids.append(int(v))
+	elif typeof(tie_peer_ids_in) == TYPE_PACKED_INT32_ARRAY or typeof(tie_peer_ids_in) == TYPE_PACKED_INT64_ARRAY:
+		for v in tie_peer_ids_in:
+			after_mission_lobby_envelope_tie_peer_ids.append(int(v))
+	after_mission_lobby_envelope_winner_peer_id = int(winner_peer_id_in)
+	after_mission_envelope_lobby_updated.emit()
+
+
+func apply_after_mission_envelope_lobby_snapshot(effective_by_peer_in: Variant, tie_peer_ids_in: Variant, winner_peer_id_in: int) -> void:
+	var pids: Array = []
+	var cnts: Array = []
+	if effective_by_peer_in is Dictionary:
+		for k in (effective_by_peer_in as Dictionary).keys():
+			pids.append(int(k))
+			cnts.append(int((effective_by_peer_in as Dictionary)[k]))
+	apply_after_mission_envelope_lobby_arrays(pids, cnts, tie_peer_ids_in, winner_peer_id_in)
+
+
+func after_mission_envelope_tie_needs_captain_pick() -> bool:
+	return after_mission_lobby_envelope_tie_peer_ids.size() > 1 and after_mission_lobby_envelope_winner_peer_id == 0
+
+
+## End-of-mission summary / envelope tie-break only (not After Mission lobby event chains).
+func after_mission_envelope_can_captain_continue() -> bool:
+	if after_mission_lobby_envelope_effective_by_peer.is_empty():
+		return true
+	if after_mission_envelope_tie_needs_captain_pick():
+		return false
+	return after_mission_lobby_envelope_winner_peer_id != 0
+
+
+## After Mission lobby: Captain Continue requires envelope readiness plus random event flows when active.
+func after_mission_lobby_captain_can_continue() -> bool:
+	if not after_mission_envelope_can_captain_continue():
+		return false
+	if not after_mission_lab_test_chain_complete_for_captain():
+		return false
+	if not after_mission_interrogation_chain_complete_for_captain():
+		return false
+	if not after_mission_confide_chain_complete_for_captain():
+		return false
+	if not after_mission_suppressor_chain_complete_for_captain():
+		return false
+	if not after_mission_no_confidence_chain_complete_for_captain():
+		return false
+	if not after_mission_mysterious_device_chain_complete_for_captain():
+		return false
+	if not after_mission_cloak_chain_complete_for_captain():
+		return false
+	return true
+
+
+func _submit_after_mission_envelope_winner_as_server(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if after_mission_lobby_envelope_tie_peer_ids.size() < 2:
+		return
+	var ok := false
+	for v in after_mission_lobby_envelope_tie_peer_ids:
+		if int(v) == int(chosen_peer_id):
+			ok = true
+			break
+	if not ok:
+		return
+	after_mission_lobby_envelope_winner_peer_id = int(chosen_peer_id)
+	_broadcast_after_mission_envelope_winner_pick()
+	_try_activate_blackmail_after_envelope_winner_resolved()
+	_try_activate_recount_after_envelope_winner_resolved()
+	_try_begin_after_mission_no_confidence_after_envelope_winner_resolved()
+	_try_begin_after_mission_mysterious_device_after_envelope_winner_resolved()
+	_try_begin_after_mission_cloak_after_envelope_winner_resolved()
+
+
+func _broadcast_after_mission_envelope_winner_pick() -> void:
+	if not multiplayer.is_server():
+		return
+	var w: int = after_mission_lobby_envelope_winner_peer_id
+	relay_after_mission_envelope_winner_pick(w)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_after_mission_envelope_winner_pick.rpc_id(pid, w)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_envelope_winner_pick(winner_peer_id: int) -> void:
+	after_mission_lobby_envelope_winner_peer_id = int(winner_peer_id)
+	after_mission_envelope_lobby_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_submit_after_mission_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if not is_captain_peer(sender_id):
+		return
+	_submit_after_mission_envelope_winner_as_server(int(chosen_peer_id))
+
+
+## Listen-server captain (peer 1): call directly — `request_submit` RPC may not attribute a remote sender to the host.
+func server_submit_after_mission_envelope_winner_from_local_captain(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not is_captain_peer(multiplayer.get_unique_id()):
+		return
+	_submit_after_mission_envelope_winner_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_envelope_lobby_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	var pids: Array = []
+	var cnts: Array = []
+	for k in after_mission_lobby_envelope_effective_by_peer.keys():
+		pids.append(int(k))
+		cnts.append(int(after_mission_lobby_envelope_effective_by_peer[k]))
+	relay_after_mission_envelope_lobby_state.rpc_id(
+		requester,
+		pids,
+		cnts,
+		after_mission_lobby_envelope_tie_peer_ids.duplicate(true),
+		after_mission_lobby_envelope_winner_peer_id
+	)
+	_sync_after_mission_lab_test_state_to_peer(requester)
+	_sync_after_mission_interrogation_state_to_peer(requester)
+	_sync_after_mission_confide_state_to_peer(requester)
+	_sync_after_mission_suppressor_state_to_peer(requester)
+	_sync_after_mission_blackmail_state_to_peer(requester)
+	_sync_after_mission_recount_state_to_peer(requester)
+	_sync_after_mission_no_confidence_state_to_peer(requester)
+	_sync_after_mission_mysterious_device_state_to_peer(requester)
+	_sync_after_mission_cloak_state_to_peer(requester)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_envelope_lobby_state(
+	envelope_peer_ids: Array,
+	envelope_counts: Array,
+	tie_peer_ids_in: Array,
+	winner_peer_id_in: int
+) -> void:
+	apply_after_mission_envelope_lobby_arrays(envelope_peer_ids, envelope_counts, tie_peer_ids_in, winner_peer_id_in)
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_lab_test_public_state(phase: int, first_id: int, second_id: int) -> void:
+	after_mission_lab_test_phase = int(phase)
+	after_mission_lab_test_first_peer_id = int(first_id)
+	after_mission_lab_test_second_peer_id = int(second_id)
+	if int(phase) < 3:
+		after_mission_lab_test_reveal_message_local = ""
+	after_mission_lab_test_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_lab_test_private_reveal(message: String) -> void:
+	after_mission_lab_test_reveal_message_local = str(message)
+	after_mission_lab_test_updated.emit()
+
+
+## Listen-server: envelope winner is the host; `request_*` may not attribute a remote sender to the host.
+func server_submit_after_mission_lab_test_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_lab_test_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_lab_test_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_lab_test_try_first_pick_as_server(int(chosen_peer_id))
+
+
+func server_submit_after_mission_lab_test_second_pick_from_first_selected(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lab_test_first_peer_id:
+		return
+	_lab_test_try_second_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_lab_test_second_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lab_test_first_peer_id:
+		return
+	_lab_test_try_second_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_interrogation_public_state(
+	phase: int,
+	first_id: int,
+	second_id: int,
+	option_a_peer_id: int,
+	option_b_peer_id: int
+) -> void:
+	after_mission_interrogation_phase = int(phase)
+	after_mission_interrogation_first_peer_id = int(first_id)
+	after_mission_interrogation_second_peer_id = int(second_id)
+	after_mission_interrogation_option_a_peer_id = int(option_a_peer_id)
+	after_mission_interrogation_option_b_peer_id = int(option_b_peer_id)
+	if int(phase) < 3:
+		after_mission_interrogation_reveal_message_local = ""
+	after_mission_interrogation_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_interrogation_private_reveal(message: String) -> void:
+	after_mission_interrogation_reveal_message_local = str(message)
+	after_mission_interrogation_updated.emit()
+
+
+func server_submit_after_mission_interrogation_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_interrogation_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_interrogation_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_interrogation_try_first_pick_as_server(int(chosen_peer_id))
+
+
+func server_submit_after_mission_interrogation_second_pick_from_first_selected(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_interrogation_first_peer_id:
+		return
+	_interrogation_try_second_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_interrogation_second_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_interrogation_first_peer_id:
+		return
+	_interrogation_try_second_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_confide_public_state(phase: int, first_peer_id: int) -> void:
+	after_mission_confide_phase = int(phase)
+	after_mission_confide_first_peer_id = int(first_peer_id)
+	if int(phase) < 2:
+		after_mission_confide_reveal_message_local = ""
+	after_mission_confide_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_confide_private_reveal(message: String) -> void:
+	after_mission_confide_reveal_message_local = str(message)
+	after_mission_confide_updated.emit()
+
+
+func server_submit_after_mission_confide_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_confide_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_confide_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_confide_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func relay_after_mission_suppressor_public_state(phase: int, first_peer_id: int) -> void:
+	after_mission_suppressor_phase = int(phase)
+	after_mission_suppressor_first_peer_id = int(first_peer_id)
+	if int(phase) >= 2 and int(first_peer_id) != 0:
+		full_game_suppressor_first_pick_peer_id = int(first_peer_id)
+	after_mission_suppressor_updated.emit()
+
+
+func server_submit_after_mission_suppressor_first_pick_from_envelope_winner(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_unique_id() != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_suppressor_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("any_peer", "reliable")
+func request_after_mission_suppressor_first_pick(chosen_peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if sender_id != after_mission_lobby_envelope_winner_peer_id:
+		return
+	_suppressor_try_first_pick_as_server(int(chosen_peer_id))
+
+
+@rpc("call_local", "reliable")
+func rpc_finalize_after_mission_envelope_lobby(last_mission_envelope_winner_peer_id: int) -> void:
+	full_game_last_mission_envelope_winner_peer_id = int(last_mission_envelope_winner_peer_id)
+	_clear_after_mission_envelope_lobby_transient()
+	_clear_after_mission_lab_test_transient()
+	_clear_after_mission_interrogation_transient()
+	_clear_after_mission_confide_transient()
+	_clear_after_mission_suppressor_transient()
+	_clear_after_mission_blackmail_transient()
+	_clear_after_mission_recount_transient()
+	_clear_after_mission_no_confidence_transient()
+	_clear_after_mission_mysterious_device_transient()
+	_clear_after_mission_cloak_transient()
+
+
 func get_full_game_ordered_peer_ids() -> Array:
 	var ordered: Array = []
 	for pid_v in full_game_player_order:
@@ -1767,6 +3671,9 @@ func request_full_game_vote_submissions_snapshot() -> void:
 	if requester == 0:
 		return
 	relay_full_game_vote_submissions.rpc_id(requester, _full_game_vote_submissions_snapshot_for_network())
+	relay_full_game_no_confidence_state.rpc_id(
+		requester, full_game_no_confidence_first_pick_peer_id, full_game_no_confidence_revealed_vote_choice
+	)
 
 
 func _full_game_last_chance_snapshot_for_network() -> Array:

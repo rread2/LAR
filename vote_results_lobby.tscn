@@ -49,6 +49,12 @@ layout_mode = 2
 text = "Captain: Unassigned"
 horizontal_alignment = 1
 
+[node name="NoConfidenceRevealLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
 [node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = "Players:"
@@ -68,6 +74,11 @@ layout_mode = 2
 layout_mode = 2
 text = "Vote Fails"
 horizontal_alignment = 1
+
+[node name="OverturnVoteButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Overturn Vote"
+visible = false
 
 [node name="StartMissionButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2

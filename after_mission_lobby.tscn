@@ -1,0 +1,355 @@
+[gd_scene format=3 uid="uid://cke2x8a7sl7pg"]
+
+[ext_resource type="Script" path="res://after_mission_lobby.gd" id="1_after_mission_lobby"]
+[ext_resource type="PackedScene" path="res://full_game_round_activity_chart.tscn" id="2_round_chart"]
+
+[node name="AfterMissionLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_after_mission_lobby")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
+layout_mode = 2
+custom_minimum_size = Vector2(840, 700)
+scroll_horizontal_enabled = false
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "After Mission"
+horizontal_alignment = 1
+
+[node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Upcoming mission: 1"
+horizontal_alignment = 1
+
+[node name="MissionRecordLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Missions Passed: 0 | Failed: 0"
+horizontal_alignment = 1
+
+[node name="CaptainLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Captain: Unassigned"
+horizontal_alignment = 1
+
+[node name="EnvelopeMissionTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Envelopes (this mission)"
+horizontal_alignment = 1
+
+[node name="EnvelopeMissionBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="EnvelopeWinnerLine" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Players:"
+horizontal_alignment = 1
+
+[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(608, 220)
+layout_mode = 2
+scroll_horizontal_enabled = true
+scroll_vertical_enabled = false
+
+[node name="PlayerList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll"]
+custom_minimum_size = Vector2(928, 220)
+layout_mode = 2
+
+[node name="RoundActivityChart" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("2_round_chart")]
+layout_mode = 2
+
+[node name="AfterMissionItemsTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Events"
+horizontal_alignment = 1
+
+[node name="AfterMissionItemsBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="LabTestSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="LabTestTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
+layout_mode = 2
+text = "Lab Test"
+horizontal_alignment = 1
+
+[node name="LabTestInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="LabTestPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="LabTestPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="LabTestConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="LabTestRevealLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="InterrogationSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="InterrogationTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
+layout_mode = 2
+text = "Interrogation"
+horizontal_alignment = 1
+
+[node name="InterrogationInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="InterrogationPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="InterrogationPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="InterrogationConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="InterrogationRevealLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="ConfideSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ConfideTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
+layout_mode = 2
+text = "Confide"
+horizontal_alignment = 1
+
+[node name="ConfideInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="ConfidePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ConfidePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ConfideConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="ConfideRevealLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SuppressorSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="SuppressorTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection"]
+layout_mode = 2
+text = "Suppressor"
+horizontal_alignment = 1
+
+[node name="SuppressorInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SuppressorPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="SuppressorPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="SuppressorConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="NoConfidenceSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="NoConfidenceTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection"]
+layout_mode = 2
+text = "No Confidence"
+horizontal_alignment = 1
+
+[node name="NoConfidenceInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="NoConfidencePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="NoConfidencePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="NoConfidenceConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="RecountSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="RecountTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/RecountSection"]
+layout_mode = 2
+text = "Recount"
+horizontal_alignment = 1
+
+[node name="RecountBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/RecountSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="BlackmailSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="BlackmailTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/BlackmailSection"]
+layout_mode = 2
+text = "Blackmail"
+horizontal_alignment = 1
+
+[node name="BlackmailBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/BlackmailSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="MysteriousDeviceSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MysteriousDeviceTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+layout_mode = 2
+text = "Mysterious Device"
+horizontal_alignment = 1
+
+[node name="MysteriousDeviceInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="MysteriousDeviceBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="MysteriousDevicePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="MysteriousDevicePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="MysteriousDeviceConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="MysteriousDeviceDirectionRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="MysteriousDeviceIncreaseButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceDirectionRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Increase speed (+15%)"
+
+[node name="MysteriousDeviceDecreaseButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceDirectionRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Decrease speed (-15%)"
+
+[node name="CloakSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="CloakTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
+layout_mode = 2
+text = "Cloak"
+horizontal_alignment = 1
+
+[node name="CloakInstructions" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="CloakBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="CloakPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="CloakPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="CloakConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
+layout_mode = 2
+text = "Confirm"
+
+[node name="AcknowledgeButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Continue to round lobby"
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1

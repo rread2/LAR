@@ -4,9 +4,11 @@ extends Control
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var no_confidence_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceRevealLabel
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var vote_outcome_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/VoteOutcomeLabel
+@onready var overturn_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/OverturnVoteButton
 @onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
@@ -14,6 +16,7 @@ extends Control
 
 func _ready() -> void:
 	start_mission_button.pressed.connect(_on_start_mission_pressed)
+	overturn_vote_button.pressed.connect(_on_overturn_vote_pressed)
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
@@ -21,6 +24,8 @@ func _ready() -> void:
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
 	Lobby.full_game_vote_submissions_updated.connect(_on_full_game_vote_submissions_updated)
+	Lobby.full_game_no_confidence_state_updated.connect(_on_full_game_no_confidence_state_updated)
+	Lobby.full_game_recount_state_updated.connect(_on_full_game_recount_state_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
@@ -46,6 +51,9 @@ func _refresh_ui() -> void:
 		if captain_name.is_empty():
 			captain_name = "Player %d" % Lobby.captain_peer_id
 	captain_label.text = "Captain: %s" % captain_name
+	var reveal_line: String = Lobby.get_full_game_no_confidence_first_vote_reveal_line()
+	no_confidence_reveal_label.text = reveal_line
+	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	player_list.clear()
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	for peer_id in peer_ids:
@@ -59,7 +67,7 @@ func _refresh_ui() -> void:
 		if Lobby.is_captain_peer(int(peer_id)):
 			text += " (Captain)"
 		text += " (Active State: %s)" % Lobby.get_full_game_mission_state_for_peer(int(peer_id))
-		text += " (Vote: %s)" % Lobby.get_full_game_vote_choice(int(peer_id))
+		text += " (Vote: %s)" % Lobby.get_full_game_vote_choice_ui(Lobby.get_full_game_vote_choice(int(peer_id)))
 		player_list.add_item(text)
 	var approve_count: int = 0
 	var reject_count: int = 0
@@ -71,6 +79,16 @@ func _refresh_ui() -> void:
 	var vote_passes: bool = approve_count > reject_count
 	vote_outcome_label.text = "Vote Passes" if vote_passes else "Vote Fails"
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
+	var show_overturn: bool = (
+		vote_passes
+		and not Lobby.single_mission_mode
+		and Lobby.players.size() >= 5
+		and Lobby.full_game_recount_unused
+		and int(Lobby.full_game_recount_holder_peer_id) == local_id
+		and Lobby.players.has(Lobby.full_game_recount_holder_peer_id)
+	)
+	overturn_vote_button.visible = show_overturn
+	overturn_vote_button.disabled = not show_overturn
 	var local_is_captain: bool = Lobby.is_captain_peer(local_id)
 	start_mission_button.visible = vote_passes and local_is_captain
 	acknowledge_button.visible = (not vote_passes) and local_is_captain
@@ -110,6 +128,14 @@ func _on_full_game_vote_submissions_updated() -> void:
 	_refresh_ui()
 
 
+func _on_full_game_no_confidence_state_updated() -> void:
+	_refresh_ui()
+
+
+func _on_full_game_recount_state_updated() -> void:
+	_refresh_ui()
+
+
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
 	_refresh_ui()
 
@@ -119,6 +145,7 @@ func _on_start_mission_pressed() -> void:
 		return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
+			Lobby.mark_vote_results_consumed_for_mission_start()
 			Lobby.load_game.rpc("res://game.tscn")
 		return
 	request_start_mission_from_results.rpc_id(1)
@@ -131,7 +158,23 @@ func request_start_mission_from_results() -> void:
 	var sender_id: int = multiplayer.get_remote_sender_id()
 	if not Lobby.is_captain_peer(sender_id):
 		return
+	Lobby.mark_vote_results_consumed_for_mission_start()
 	Lobby.load_game.rpc("res://game.tscn")
+
+
+func _on_overturn_vote_pressed() -> void:
+	if not _has_multiplayer_peer():
+		return
+	var local_id: int = multiplayer.get_unique_id()
+	if int(Lobby.full_game_recount_holder_peer_id) != local_id:
+		return
+	if not Lobby.full_game_recount_unused:
+		return
+	overturn_vote_button.disabled = true
+	if multiplayer.is_server():
+		Lobby.server_submit_recount_overturn_vote_from_holder()
+	else:
+		Lobby.request_recount_overturn_vote.rpc_id(1)
 
 
 func _on_acknowledge_pressed() -> void:

@@ -244,8 +244,8 @@ func _set_initial_target() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	# Only server runs movement; clients receive position/rotation via game sync RPC
-	if not multiplayer.is_server():
+	var _mp = get_multiplayer()
+	if _mp == null or not _mp.is_server():
 		return
 	if _tower_guard:
 		_process_tower_rotation(delta)
@@ -439,7 +439,8 @@ func _cone_ray_exclude_rids() -> Array[RID]:
 
 func _update_view_cone(force: bool = false) -> void:
 	# Only the server simulates LOS; clients use polygons from sync_npc_transforms.
-	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+	var mp = get_multiplayer()
+	if mp != null and mp.multiplayer_peer != null and not mp.is_server():
 		return
 	if not force and VIEW_CONE_UPDATE_INTERVAL_FRAMES > 1:
 		var f := Engine.get_physics_frames()

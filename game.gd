@@ -24,11 +24,16 @@ extends Node2D
 @onready var end_summary_panel: PanelContainer = $EndSummaryLayer/Panel
 @onready var end_summary_title_label: Label = $EndSummaryLayer/Panel/VBox/ResultTitleLabel
 @onready var end_summary_winners_label: Label = $EndSummaryLayer/Panel/VBox/EnvelopeWinnersLabel
+@onready var end_summary_envelope_tie_hint: Label = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeTieHint
+@onready var end_summary_envelope_waiting_label: Label = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWaitingLabel
+@onready var end_summary_envelope_winner_option: OptionButton = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWinnerOption
+@onready var end_summary_envelope_tie_confirm_button: Button = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeTieConfirmButton
 @onready var end_summary_continue_button: Button = $EndSummaryLayer/Panel/VBox/ContinueButton
 @onready var _hit_flash_rect: ColorRect = $HitFlashLayer/FlashRect
 @onready var _victory_sound: AudioStreamPlayer = $VictorySound
 var _endurance_label: Label
 var _endurance_bar: ProgressBar
+var _last_end_summary_envelope_tie_sig: String = ""
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
@@ -76,13 +81,17 @@ const GUARD_PATROL_EDGE_SAMPLE_CHANCE := 0.68
 const GUARD_PATROL_EDGE_BAND_RATIO := 0.2
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
 const NUM_TOWER_GUARDS := 2
-const NUM_GUARDS := 39 + NUM_TOWER_GUARDS
+const NUM_GUARDS := 35 + NUM_TOWER_GUARDS
 ## Elites only among moving guards; last slots are stationary tower sentries.
 const NUM_MOBILE_GUARDS := NUM_GUARDS - NUM_TOWER_GUARDS
-const NUM_ORANGE_ELITE_GUARDS := 6
+const NUM_ORANGE_ELITE_GUARDS := 4
 const NUM_FLYING_GUARDS := 4
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
+## Redistribute spawns: weaker at patrol rectangle XY center, stronger toward finish (world units at full center weight).
+const GUARD_SPAWN_CENTER_TO_GOAL_NUDGE := 90.0
+## Near-finish band: blend random picks toward goal center (0 = uniform in band, 1 = at goal).
+const GUARD_SPAWN_NEAR_FINISH_GOAL_PULL := 0.11
 
 # Server-authoritative state per peer_id
 var _player_strikes: Dictionary = {}
@@ -141,13 +150,8 @@ const PEDESTRIAN_TOUCH_HALF := Vector2(7.8, 11.4)
 const MISSION_TIME_LIMIT_SEC := 180.0
 const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
-# Goal X band (uniform within [LEVEL_PLAY_WIDTH * ratio, LEVEL_PLAY_WIDTH]): roll once per game start.
-const FINISH_SPAWN_RIGHTMOST_5_FRAC := 0.80
-const FINISH_SPAWN_RIGHTMOST_15_FRAC := 0.10
-const FINISH_SPAWN_RIGHTMOST_20_FRAC := 0.10
-const FINISH_SPAWN_X_BAND_RIGHTMOST_5 := 0.95
-const FINISH_SPAWN_X_BAND_RIGHTMOST_15 := 0.85
-const FINISH_SPAWN_X_BAND_RIGHTMOST_20 := 0.80
+# Goal X: finish zone center always in [LEVEL_PLAY_WIDTH * frac, LEVEL_PLAY_WIDTH] (rightmost 10%).
+const FINISH_ZONE_X_MIN_FRAC := 0.9
 const NPC_KEYFRAME_INTERVAL_TICKS := 20
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
 const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 1
@@ -163,6 +167,8 @@ var _finish_ambush_hunters_done: bool = false
 # T key: each player may activate hunters at most once per game (peer_id -> true if already used)
 var _player_used_f: Dictionary = {}
 var _player_used_m: Dictionary = {}
+## Cloak: server-only counter for bonus flying guard node names.
+var _cloak_bonus_guard_seq: int = 0
 var _used_spawn_positions: Array[Vector2] = []
 var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _delayed_guard_effect_tasks: Array = []
@@ -221,6 +227,9 @@ func _ready() -> void:
 		_victory_sound.stream = _create_victory_stream()
 	if end_summary_continue_button:
 		end_summary_continue_button.pressed.connect(_on_end_summary_continue_pressed)
+	if end_summary_envelope_tie_confirm_button:
+		end_summary_envelope_tie_confirm_button.pressed.connect(_on_end_summary_envelope_tie_confirm_pressed)
+	Lobby.after_mission_envelope_lobby_updated.connect(_on_lobby_after_mission_envelope_updated_for_end_summary)
 	spawner.add_spawnable_scene("res://player.tscn")
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
 	pedestrian_spawner.add_spawnable_scene("res://pedestrian.tscn")
@@ -268,16 +277,10 @@ func _random_finish_zone_position() -> Vector2:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = Time.get_ticks_usec()
 	var half := _finish_zone_half_extents()
-	var roll := rng.randf()
-	var x_band_ratio: float
-	if roll < FINISH_SPAWN_RIGHTMOST_5_FRAC:
-		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_5
-	elif roll < FINISH_SPAWN_RIGHTMOST_5_FRAC + FINISH_SPAWN_RIGHTMOST_15_FRAC:
-		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_15
-	else:
-		x_band_ratio = FINISH_SPAWN_X_BAND_RIGHTMOST_20
-	var x_min := maxf(LEVEL_PLAY_WIDTH * x_band_ratio, half.x)
+	var x_min := maxf(LEVEL_PLAY_WIDTH * FINISH_ZONE_X_MIN_FRAC, half.x)
 	var x_max := LEVEL_PLAY_WIDTH - half.x
+	if x_min > x_max:
+		x_min = x_max
 	var y_min := half.y
 	var y_max := LEVEL_PLAY_HEIGHT - half.y
 	var safety_pad := maxf(half.x, half.y) + FINISH_SPAWN_OBSTACLE_PAD
@@ -399,6 +402,7 @@ func start_game() -> void:
 	_finish_ambush_hunters_done = false
 	_player_used_f = {}
 	_player_used_m = {}
+	_cloak_bonus_guard_seq = 0
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
 	_player_envelope_counts.clear()
@@ -424,6 +428,19 @@ func start_game() -> void:
 @rpc("reliable")
 func sync_mission_timer_deadline(deadline_msec: int) -> void:
 	_mission_deadline_msec = deadline_msec
+
+
+func is_full_game_suppressor_first_pick_hunters_blocked_this_mission(peer_id: int) -> bool:
+	if Lobby.single_mission_mode:
+		return false
+	if int(peer_id) != Lobby.full_game_suppressor_first_pick_peer_id:
+		return false
+	if _mission_deadline_msec <= 0:
+		return false
+	var mission_limit_ms: int = int(MISSION_TIME_LIMIT_SEC * 1000.0)
+	var remaining_ms: int = maxi(0, _mission_deadline_msec - Time.get_ticks_msec())
+	var elapsed_ms: int = mission_limit_ms - remaining_ms
+	return elapsed_ms < 30000
 
 
 func _schedule_next_random_swivel_time() -> void:
@@ -724,10 +741,74 @@ func _spawn_guards() -> void:
 		guard.set_multiplayer_authority(1)
 
 
+func _make_cloak_bonus_flying_guard_patrol_path(seq: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("cloak_bonus_fly") + int(seq) * 7919 + Time.get_ticks_msec()
+	var points: Array = []
+	points.append(_flying_guard_random_spawn_position(rng))
+	for _j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
+		points.append(_edge_weighted_patrol_waypoint(rng))
+	return points
+
+
+func _spawn_cloak_bonus_flying_guards() -> void:
+	if not multiplayer.is_server():
+		return
+	for _i in 5:
+		_cloak_bonus_guard_seq += 1
+		var path: Array = _make_cloak_bonus_flying_guard_patrol_path(_cloak_bonus_guard_seq)
+		var guard := GUARD_SCENE.instantiate()
+		guard.name = "CloakFlyGuard%d" % _cloak_bonus_guard_seq
+		guard.position = path[0]
+		guard.set_waypoints(path)
+		if guard.has_method("set_flying_guard"):
+			guard.set_flying_guard(true)
+		guards_container.add_child(guard)
+		guard.set_multiplayer_authority(1)
+
+
 func _finish_goal_center() -> Vector2:
 	if finish_zone and is_instance_valid(finish_zone):
 		return finish_zone.global_position
 	return Vector2(7336.004, 600.0)
+
+
+func _guard_patrol_xy_center_weight(pos: Vector2) -> float:
+	var x_min := LEVEL_PATROL_X_MIN
+	var x_max := LEVEL_PATROL_X_MAX
+	var y_min := LEVEL_PATROL_Y_MIN
+	var y_max := LEVEL_PATROL_Y_MAX
+	var patrol_w := x_max - x_min
+	var patrol_h := y_max - y_min
+	if patrol_w <= 0.0 or patrol_h <= 0.0:
+		return 0.0
+	var nx := (pos.x - x_min) / patrol_w
+	var ny := (pos.y - y_min) / patrol_h
+	var wx := 1.0 - 2.0 * absf(nx - 0.5)
+	var wy := 1.0 - 2.0 * absf(ny - 0.5)
+	return clampf(wx, 0.0, 1.0) * clampf(wy, 0.0, 1.0)
+
+
+func _guard_nudge_spawn_from_center_toward_goal(pos: Vector2) -> Vector2:
+	var w := _guard_patrol_xy_center_weight(pos)
+	if w <= 0.0:
+		return pos
+	var goal := _finish_goal_center()
+	var patrol_mid := Vector2(
+		(LEVEL_PATROL_X_MIN + LEVEL_PATROL_X_MAX) * 0.5,
+		(LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) * 0.5
+	)
+	var to_goal := goal - patrol_mid
+	var len_sq := to_goal.length_squared()
+	if len_sq < 1.0:
+		to_goal = Vector2(1.0, 0.0)
+	else:
+		to_goal /= sqrt(len_sq)
+	var out := pos + to_goal * (GUARD_SPAWN_CENTER_TO_GOAL_NUDGE * w)
+	return Vector2(
+		clampf(out.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+		clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	)
 
 
 func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
@@ -744,6 +825,12 @@ func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_ov
 		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
 	spawn.y = clampf(spawn.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	spawn = spawn.lerp(fc, GUARD_SPAWN_NEAR_FINISH_GOAL_PULL)
+	spawn.x = clampf(spawn.x, x0, x1)
+	spawn.y = clampf(spawn.y, y0, y1)
+	spawn = _guard_nudge_spawn_from_center_toward_goal(spawn)
+	spawn.x = clampf(spawn.x, x0, x1)
+	spawn.y = clampf(spawn.y, y0, y1)
 	if allow_obstacle_overlap:
 		return spawn
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
@@ -770,6 +857,7 @@ func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, gri
 	if spawn.distance_to(START_ZONE_CENTER) < min_start_dist:
 		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
 		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	spawn = _guard_nudge_spawn_from_center_toward_goal(spawn)
 	if allow_obstacle_overlap:
 		return spawn
 	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
@@ -793,7 +881,7 @@ func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
 		)
 		if spawn.distance_to(START_ZONE_CENTER) >= GUARD_MIN_DISTANCE_FROM_START:
-			return spawn
+			return _guard_nudge_spawn_from_center_toward_goal(spawn)
 	# Fallback clamps to the same safe min distance on X.
 	var fallback := Vector2(
 		rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
@@ -802,7 +890,7 @@ func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	if fallback.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
 		fallback.x = maxf(fallback.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
 		fallback.x = clampf(fallback.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
-	return fallback
+	return _guard_nudge_spawn_from_center_toward_goal(fallback)
 
 
 func _make_guard_patrol_path(guard_index: int) -> Array:
@@ -824,6 +912,7 @@ func _tower_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	var x_lo: float = maxf(TOWER_GUARD_SPAWN_X_MIN, LEVEL_PATROL_X_MIN)
 	var x_hi: float = LEVEL_PATROL_X_MAX
 	var base := Vector2(rng.randf_range(x_lo, x_hi), rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX))
+	base = _guard_nudge_spawn_from_center_toward_goal(base)
 	var pos := _resolve_point_outside_obstacles(base, GUARD_SPAWN_OBSTACLE_PAD, rng)
 	pos.x = clampf(pos.x, x_lo, x_hi)
 	pos.y = clampf(pos.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
@@ -992,10 +1081,62 @@ func _update_envelope_pickups() -> void:
 				continue
 			if player_pos.distance_squared_to(envelope.global_position) > pickup_d_sq:
 				continue
-			var count := int(_player_envelope_counts.get(pid, 0)) + 1
-			_player_envelope_counts[pid] = count
-			envelope_collected.rpc(envelope.name, pid, count)
+			_server_collect_envelope(envelope.name, pid)
 			return
+
+
+func _client_check_local_envelope_pickups() -> void:
+	if envelopes_container.get_child_count() == 0:
+		return
+	var local_id := multiplayer.get_unique_id()
+	var local_player := players_container.get_node_or_null(str(local_id)) as Node2D
+	if local_player == null or not is_instance_valid(local_player):
+		return
+	if _player_eliminated.get(local_id, true):
+		return
+	var pickup_d_sq := ENVELOPE_PICKUP_DISTANCE * ENVELOPE_PICKUP_DISTANCE
+	var player_pos := local_player.global_position
+	for env in envelopes_container.get_children():
+		var envelope := env as Node2D
+		if envelope == null or not is_instance_valid(envelope):
+			continue
+		if player_pos.distance_squared_to(envelope.global_position) > pickup_d_sq:
+			continue
+		request_envelope_pickup.rpc_id(1, envelope.name)
+		return
+
+
+const ENVELOPE_PICKUP_VALIDATION_DISTANCE := ENVELOPE_PICKUP_DISTANCE * 2.5
+
+
+@rpc("any_peer", "reliable")
+func request_envelope_pickup(envelope_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	if _player_eliminated.get(sender_id, true):
+		return
+	var envelope := envelopes_container.get_node_or_null(envelope_name) as Node2D
+	if envelope == null or not is_instance_valid(envelope):
+		return
+	var player := players_container.get_node_or_null(str(sender_id)) as Node2D
+	if player == null or not is_instance_valid(player):
+		return
+	var dist_sq := player.global_position.distance_squared_to(envelope.global_position)
+	if dist_sq > ENVELOPE_PICKUP_VALIDATION_DISTANCE * ENVELOPE_PICKUP_VALIDATION_DISTANCE:
+		return
+	_server_collect_envelope(envelope_name, sender_id)
+
+
+func _server_collect_envelope(envelope_name: String, collector_peer_id: int) -> void:
+	var envelope := envelopes_container.get_node_or_null(envelope_name)
+	if envelope == null or not is_instance_valid(envelope):
+		return
+	var count := int(_player_envelope_counts.get(collector_peer_id, 0)) + 1
+	_player_envelope_counts[collector_peer_id] = count
+	envelope_collected.rpc(envelope_name, collector_peer_id, count)
 
 
 @rpc("reliable", "call_local")
@@ -1050,6 +1191,8 @@ func _process(_delta: float) -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if get_multiplayer() == null:
+		return
 	if _game_won or _game_failed:
 		return
 	if multiplayer.is_server():
@@ -1073,9 +1216,13 @@ func _physics_process(_delta: float) -> void:
 		var sync_interval := NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY if active_players <= 2 else NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY
 		if _npc_sync_tick % sync_interval == 0:
 			_sync_npcs_to_clients()
+	else:
+		_client_check_local_envelope_pickups()
 
 
 func _update_camera_follow_local_player() -> void:
+	if get_multiplayer() == null:
+		return
 	var local_id: int = multiplayer.get_unique_id()
 	var local_player: Node2D = players_container.get_node_or_null(str(local_id)) as Node2D
 	if local_player and is_instance_valid(local_player):
@@ -1463,6 +1610,37 @@ func request_move_speed_boost() -> void:
 	apply_move_speed_boost_for_peer(multiplayer.get_remote_sender_id())
 
 
+func apply_cloak_reduce_strike_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _game_started or _game_won or _game_failed:
+		return
+	if Lobby.single_mission_mode:
+		return
+	if int(peer_id) != Lobby.full_game_cloak_first_pick_peer_id:
+		return
+	if not Lobby.full_game_cloak_reduce_strike_unused:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	Lobby.mark_full_game_cloak_reduce_strike_used_as_server()
+	var cur: int = int(_player_strikes.get(peer_id, 0))
+	var new_s: int = maxi(0, cur - 1)
+	_player_strikes[peer_id] = new_s
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node:
+		var elim_th := _strike_elimination_threshold(peer_id)
+		player_node.apply_guard_strike_feedback.rpc(new_s, _player_immune_until.get(peer_id, 0), new_s < elim_th)
+	_spawn_cloak_bonus_flying_guards()
+
+
+@rpc("any_peer", "reliable")
+func request_cloak_reduce_strike() -> void:
+	if not multiplayer.is_server():
+		return
+	apply_cloak_reduce_strike_for_peer(multiplayer.get_remote_sender_id())
+
+
 func _seen_by_guard(peer_id: int) -> void:
 	if _player_eliminated.get(peer_id, true):
 		return
@@ -1600,6 +1778,112 @@ func _show_end_summary() -> void:
 			end_summary_continue_button.visible = multiplayer.is_server()
 		else:
 			end_summary_continue_button.visible = Lobby.is_captain_peer(multiplayer.get_unique_id())
+	_push_lobby_envelope_state_from_mission_results()
+	call_deferred("_refresh_end_summary_envelope_tie_ui")
+	call_deferred("_refresh_end_summary_continue_button_state")
+
+
+func _push_lobby_envelope_state_from_mission_results() -> void:
+	if Lobby.single_mission_mode:
+		Lobby.apply_after_mission_envelope_lobby_arrays([], [], [], 0)
+		return
+	var snap: Dictionary = _build_after_mission_envelope_lobby_snapshot()
+	Lobby.apply_after_mission_envelope_lobby_arrays(
+		snap["envelope_peer_ids"],
+		snap["envelope_counts"],
+		snap["tie_peer_ids"],
+		snap["winner_peer_id"]
+	)
+
+
+func _end_summary_envelope_tie_signature() -> String:
+	var parts: Array[String] = []
+	for x in Lobby.after_mission_lobby_envelope_tie_peer_ids:
+		parts.append(str(int(x)))
+	parts.sort()
+	return ",".join(parts)
+
+
+func _refresh_end_summary_envelope_tie_ui() -> void:
+	if not end_summary_envelope_tie_hint:
+		return
+	var mp = get_multiplayer()
+	if mp == null:
+		return
+	var show_tie_section: bool = not Lobby.single_mission_mode and Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
+	var tie_needs: bool = Lobby.after_mission_envelope_tie_needs_captain_pick()
+	var local_id: int = mp.get_unique_id() if mp.multiplayer_peer != null else 0
+	var local_captain: bool = Lobby.is_captain_peer(local_id)
+	end_summary_envelope_tie_hint.visible = show_tie_section and tie_needs
+	end_summary_envelope_waiting_label.visible = show_tie_section and tie_needs and not local_captain
+	end_summary_envelope_winner_option.visible = show_tie_section and tie_needs and local_captain
+	end_summary_envelope_tie_confirm_button.visible = show_tie_section and tie_needs and local_captain
+	if not show_tie_section or not tie_needs:
+		_last_end_summary_envelope_tie_sig = ""
+		return
+	if local_captain and end_summary_envelope_winner_option.visible:
+		var sig: String = _end_summary_envelope_tie_signature()
+		if sig != _last_end_summary_envelope_tie_sig or end_summary_envelope_winner_option.item_count == 0:
+			_last_end_summary_envelope_tie_sig = sig
+			_populate_end_summary_envelope_tie_option()
+
+
+func _populate_end_summary_envelope_tie_option() -> void:
+	if not end_summary_envelope_winner_option:
+		return
+	end_summary_envelope_winner_option.clear()
+	var tied: Array = Lobby.after_mission_lobby_envelope_tie_peer_ids.duplicate()
+	if tied.is_empty():
+		return
+	end_summary_envelope_winner_option.add_item("— Choose who wins the tie —", -1)
+	tied.sort_custom(func(a, b):
+		var na: String = Lobby.get_lobby_player_display_name(int(a)).to_lower()
+		var nb: String = Lobby.get_lobby_player_display_name(int(b)).to_lower()
+		if na == nb:
+			return int(a) < int(b)
+		return na < nb
+	)
+	for pid_v in tied:
+		var pid: int = int(pid_v)
+		var label := "%s (Player %d)" % [Lobby.get_lobby_player_display_name(pid), pid]
+		end_summary_envelope_winner_option.add_item(label, pid)
+	end_summary_envelope_winner_option.select(0)
+
+
+func _refresh_end_summary_continue_button_state() -> void:
+	if not end_summary_continue_button or not end_summary_continue_button.visible:
+		return
+	if Lobby.single_mission_mode:
+		end_summary_continue_button.disabled = false
+		return
+	end_summary_continue_button.disabled = not Lobby.after_mission_envelope_can_captain_continue()
+
+
+func _on_end_summary_envelope_tie_confirm_pressed() -> void:
+	var mp = get_multiplayer()
+	if mp == null or mp.multiplayer_peer == null:
+		return
+	if not Lobby.is_captain_peer(mp.get_unique_id()):
+		return
+	var idx: int = end_summary_envelope_winner_option.selected
+	if idx < 0:
+		return
+	var chosen: int = end_summary_envelope_winner_option.get_item_id(idx)
+	if chosen < 1:
+		return
+	if multiplayer.is_server():
+		Lobby.server_submit_after_mission_envelope_winner_from_local_captain(chosen)
+	else:
+		Lobby.request_submit_after_mission_envelope_winner.rpc_id(1, chosen)
+
+
+func _on_lobby_after_mission_envelope_updated_for_end_summary() -> void:
+	if not is_inside_tree():
+		return
+	if end_summary_panel == null or not end_summary_panel.visible:
+		return
+	call_deferred("_refresh_end_summary_envelope_tie_ui")
+	call_deferred("_refresh_end_summary_continue_button_state")
 
 
 func _peer_shows_eliminated_on_end_summary(pid: int) -> bool:
@@ -1726,10 +2010,11 @@ func _player_display_name(peer_id: int) -> String:
 
 
 func _on_end_summary_continue_pressed() -> void:
-	if multiplayer.multiplayer_peer == null:
+	var mp = get_multiplayer()
+	if mp == null or mp.multiplayer_peer == null:
 		_return_to_lobby(false)
 		return
-	if multiplayer.is_server():
+	if mp.is_server():
 		if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
 			Lobby.reveal_primary_states_for_results()
 			Lobby.load_game.rpc("res://final_results_lobby.tscn")
@@ -1749,15 +2034,9 @@ func _on_end_summary_continue_pressed() -> void:
 		if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
 			Lobby.load_game.rpc("res://last_chance_lobby.tscn")
 			return
-		var full_game_round_lobby: bool = not Lobby.single_mission_mode
-		if full_game_round_lobby:
-			Lobby.advance_full_game_round(_game_won)
-			if Lobby.players.size() == 4:
-				continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
-			else:
-				continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
-		else:
-			continue_to_lobby.rpc(false, Lobby.full_game_rounds_completed)
+		if not Lobby.single_mission_mode and not Lobby.after_mission_envelope_can_captain_continue():
+			return
+		_server_route_after_mission_envelope_summary()
 	else:
 		request_continue_to_lobby.rpc_id(1)
 
@@ -1785,15 +2064,56 @@ func request_continue_to_lobby() -> void:
 	if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
 		Lobby.load_game.rpc("res://last_chance_lobby.tscn")
 		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if not Lobby.single_mission_mode:
+		if not Lobby.is_captain_peer(sender_id):
+			return
+		if not Lobby.after_mission_envelope_can_captain_continue():
+			return
+	_server_route_after_mission_envelope_summary()
+
+
+## Server-only: after envelope end-summary, advance full-game state and load the next lobby scene.
+func _server_route_after_mission_envelope_summary() -> void:
 	var full_game_round_lobby: bool = not Lobby.single_mission_mode
-	if full_game_round_lobby:
-		Lobby.advance_full_game_round(_game_won)
-		if Lobby.players.size() == 4:
-			continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
-		else:
-			continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
-	else:
+	if not full_game_round_lobby:
 		continue_to_lobby.rpc(false, Lobby.full_game_rounds_completed)
+		return
+	Lobby.advance_full_game_round(_game_won)
+	if _should_use_after_mission_lobby():
+		var n_after: int = Lobby.players.size()
+		var item_pool: PackedStringArray = Lobby.get_after_mission_item_pool_for_player_count(n_after)
+		var picked_item: String = ""
+		if item_pool.size() > 0:
+			picked_item = item_pool[randi() % item_pool.size()]
+			Lobby.full_game_used_after_mission_items.append(picked_item)
+		var env_snap: Dictionary = _pack_envelope_arrays_from_lobby_or_rebuild()
+		Lobby.apply_after_mission_envelope_lobby_arrays(
+			env_snap["envelope_peer_ids"],
+			env_snap["envelope_counts"],
+			env_snap["tie_peer_ids"],
+			env_snap["winner_peer_id"]
+		)
+		continue_to_after_mission_lobby.rpc(
+			Lobby.full_game_rounds_completed,
+			picked_item,
+			env_snap["envelope_peer_ids"],
+			env_snap["envelope_counts"],
+			env_snap["tie_peer_ids"],
+			env_snap["winner_peer_id"]
+		)
+		return
+	if Lobby.players.size() == 4:
+		continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
+	else:
+		continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
+
+
+func _should_use_after_mission_lobby() -> bool:
+	var n: int = Lobby.players.size()
+	var r: int = Lobby.full_game_rounds_completed
+	# After missions that completed full-game "rounds" 1–4 (counters 1..4 after advance).
+	return n >= 5 and n <= 10 and r >= 1 and r <= 4
 
 
 @rpc("call_local", "reliable")
@@ -1809,6 +2129,91 @@ func continue_to_captain_chooses_lobby(full_game_rounds_completed_param: int) ->
 	Lobby.show_round_lobby_on_next_main_load = false
 	Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed_param)
 	get_tree().change_scene_to_file("res://captain_chooses_lobby.tscn")
+
+
+func _build_after_mission_envelope_lobby_snapshot() -> Dictionary:
+	var effective_by_peer: Dictionary = {}
+	var max_count: int = -1
+	for peer_id in Lobby.players.keys():
+		var pid: int = int(peer_id)
+		var raw: int = int(_player_envelope_counts.get(pid, _player_envelope_counts.get(peer_id, 0)))
+		var elim: bool = _peer_shows_eliminated_on_end_summary(pid)
+		var eff: int = 0 if elim else raw
+		effective_by_peer[pid] = eff
+		max_count = maxi(max_count, eff)
+	if max_count < 0:
+		max_count = 0
+	var at_max: Array[int] = []
+	for peer_id in Lobby.players.keys():
+		var pid: int = int(peer_id)
+		if int(effective_by_peer[pid]) == max_count:
+			at_max.append(pid)
+	at_max.sort()
+	var winner_peer_id: int = 0
+	var tie_peer_ids: Array = []
+	if at_max.size() == 1:
+		winner_peer_id = at_max[0]
+	else:
+		tie_peer_ids.append_array(at_max)
+	var envelope_peer_ids: Array = []
+	var envelope_counts: Array = []
+	for pid_v in effective_by_peer.keys():
+		var pk: int = int(pid_v)
+		envelope_peer_ids.append(pk)
+		envelope_counts.append(int(effective_by_peer[pk]))
+	return {
+		"effective_by_peer": effective_by_peer,
+		"envelope_peer_ids": envelope_peer_ids,
+		"envelope_counts": envelope_counts,
+		"tie_peer_ids": tie_peer_ids,
+		"winner_peer_id": winner_peer_id,
+	}
+
+
+func _pack_envelope_arrays_from_lobby_or_rebuild() -> Dictionary:
+	if not Lobby.after_mission_lobby_envelope_effective_by_peer.is_empty():
+		var pids: Array = []
+		var cnts: Array = []
+		for k in Lobby.after_mission_lobby_envelope_effective_by_peer.keys():
+			pids.append(int(k))
+			cnts.append(int(Lobby.after_mission_lobby_envelope_effective_by_peer[k]))
+		return {
+			"envelope_peer_ids": pids,
+			"envelope_counts": cnts,
+			"tie_peer_ids": Lobby.after_mission_lobby_envelope_tie_peer_ids.duplicate(true),
+			"winner_peer_id": Lobby.after_mission_lobby_envelope_winner_peer_id,
+		}
+	return _build_after_mission_envelope_lobby_snapshot()
+
+
+@rpc("call_local", "reliable")
+func continue_to_after_mission_lobby(
+	full_game_rounds_completed_param: int,
+	after_mission_selected_item: String = "",
+	envelope_peer_ids: Array = [],
+	envelope_counts: Array = [],
+	envelope_tie_peer_ids: Array = [],
+	envelope_winner_peer_id: int = 0
+) -> void:
+	Lobby.show_round_lobby_on_next_main_load = false
+	Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed_param)
+	Lobby.after_mission_lobby_selected_item = after_mission_selected_item
+	Lobby.apply_after_mission_envelope_lobby_arrays(
+		envelope_peer_ids,
+		envelope_counts,
+		envelope_tie_peer_ids,
+		envelope_winner_peer_id
+	)
+	Lobby.reset_after_mission_lab_test_for_current_lobby()
+	Lobby.reset_after_mission_interrogation_for_current_lobby()
+	Lobby.reset_after_mission_confide_for_current_lobby()
+	Lobby.reset_after_mission_suppressor_for_current_lobby()
+	Lobby.reset_after_mission_blackmail_for_current_lobby()
+	Lobby.reset_after_mission_recount_for_current_lobby()
+	Lobby.reset_after_mission_no_confidence_for_current_lobby()
+	Lobby.reset_after_mission_mysterious_device_for_current_lobby()
+	Lobby.reset_after_mission_cloak_for_current_lobby()
+	get_tree().change_scene_to_file("res://after_mission_lobby.tscn")
 
 
 @rpc("any_peer", "reliable")
@@ -1968,6 +2373,10 @@ func request_activate_hunters() -> void:
 	if not multiplayer.is_server():
 		return
 	var from_peer: int = multiplayer.get_remote_sender_id()
+	if from_peer == 0:
+		from_peer = multiplayer.get_unique_id()
+	if is_full_game_suppressor_first_pick_hunters_blocked_this_mission(from_peer):
+		return
 	if _is_full_game_round4_hybrid_ability_disabled():
 		return
 	var from_player: Node = players_container.get_node_or_null(str(from_peer))
@@ -2381,6 +2790,10 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	# Ensure every peer (including the owning authority client) gets the exact spawn transform.
 	if player.has_method("set_spawn_position"):
 		player.set_spawn_position.rpc(player.position)
+	if not Lobby.single_mission_mode:
+		var md_mult: float = Lobby.get_full_game_mysterious_device_move_mult_for_peer(peer_id)
+		if absf(md_mult - 1.0) > 0.0001 and player.has_method("set_mysterious_device_session_move_mult"):
+			player.set_mysterious_device_session_move_mult.rpc(md_mult)
 
 
 func _clamp_player_spawn_position(pos: Vector2) -> Vector2:

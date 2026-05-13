@@ -15,12 +15,14 @@ extends Control
 @onready var primary_state_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PrimaryStateLabel
 @onready var assignments_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsLabel
 @onready var assignments_container: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsContainer
+@onready var blackmail_take_captain_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/BlackmailTakeCaptainButton
 @onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
 	MusicManager.stop_ambient()
+	blackmail_take_captain_button.pressed.connect(_on_blackmail_take_captain_pressed)
 	start_mission_button.pressed.connect(_on_start_mission_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)
@@ -33,6 +35,7 @@ func _ready() -> void:
 	Lobby.briefcase_carrier_updated.connect(_on_briefcase_carrier_updated)
 	Lobby.full_game_suppressed_player_updated.connect(_on_full_game_suppressed_player_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
+	Lobby.full_game_blackmail_state_updated.connect(_on_full_game_blackmail_state_updated)
 	briefcase_carrier_option.item_selected.connect(_on_briefcase_carrier_selected)
 	suppressed_player_option.item_selected.connect(_on_suppressed_player_selected)
 	if multiplayer.is_server() and Lobby.full_game_rounds_completed == 0:
@@ -78,6 +81,15 @@ func _refresh_ui() -> void:
 	captain_history_label.visible = not Lobby.single_mission_mode
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
+	var show_blackmail_take: bool = (
+		not Lobby.single_mission_mode
+		and Lobby.players.size() >= 5
+		and Lobby.full_game_blackmail_unused
+		and Lobby.players.has(Lobby.full_game_blackmail_holder_peer_id)
+		and int(Lobby.full_game_blackmail_holder_peer_id) == local_pid
+	)
+	blackmail_take_captain_button.visible = show_blackmail_take
+	blackmail_take_captain_button.disabled = not show_blackmail_take
 	start_mission_button.visible = Lobby.is_captain_peer(local_pid)
 	start_mission_button.text = "Start Mission" if _is_four_player_full_game() else "Start Vote"
 	_refresh_briefcase_carrier_ui(local_pid)
@@ -99,7 +111,7 @@ func _refresh_ui() -> void:
 	_refresh_assignment_rows()
 	if Lobby.is_captain_peer(local_pid):
 		status_label.text = (
-			"Choose who is Suppressed this mission, then start."
+			"Choose who is Suppressed this asmission, then start."
 			if _is_four_player_full_game()
 			else "Assign mission roles."
 		)
@@ -145,6 +157,25 @@ func _on_full_game_mission_states_updated() -> void:
 
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
 	_refresh_ui()
+
+
+func _on_full_game_blackmail_state_updated() -> void:
+	_refresh_ui()
+
+
+func _on_blackmail_take_captain_pressed() -> void:
+	if not _has_multiplayer_peer():
+		return
+	var local_pid: int = multiplayer.get_unique_id()
+	if int(Lobby.full_game_blackmail_holder_peer_id) != local_pid:
+		return
+	if not Lobby.full_game_blackmail_unused:
+		return
+	blackmail_take_captain_button.disabled = true
+	if multiplayer.is_server():
+		Lobby.server_submit_blackmail_take_captain_title_from_holder()
+	else:
+		Lobby.request_blackmail_take_captain_title.rpc_id(1)
 
 
 func _on_briefcase_carrier_updated() -> void:

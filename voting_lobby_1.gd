@@ -4,6 +4,7 @@ extends Control
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var no_confidence_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceRevealLabel
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var vote_choice_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceOption
@@ -22,6 +23,7 @@ func _ready() -> void:
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_mission_states_updated.connect(_on_full_game_mission_states_updated)
 	Lobby.full_game_vote_submissions_updated.connect(_on_full_game_vote_submissions_updated)
+	Lobby.full_game_no_confidence_state_updated.connect(_on_full_game_no_confidence_state_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	if multiplayer.is_server():
 		Lobby.ensure_full_game_vote_progress_if_needed()
@@ -49,6 +51,9 @@ func _refresh_ui() -> void:
 		if captain_name.is_empty():
 			captain_name = "Player %d" % Lobby.captain_peer_id
 	captain_label.text = "Captain: %s" % captain_name
+	var reveal_line: String = Lobby.get_full_game_no_confidence_first_vote_reveal_line()
+	no_confidence_reveal_label.text = reveal_line
+	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	player_list.clear()
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	for peer_id in peer_ids:
@@ -67,10 +72,20 @@ func _refresh_ui() -> void:
 		player_list.add_item(text)
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_submitted: bool = Lobby.is_full_game_vote_submitted(local_id)
-	submit_vote_button.disabled = local_submitted
-	vote_choice_option.disabled = local_submitted
+	var nc_fp: int = int(Lobby.full_game_no_confidence_first_pick_peer_id)
+	var nc_waiting: bool = (
+		nc_fp != 0
+		and Lobby.players.has(nc_fp)
+		and not Lobby.is_full_game_vote_submitted(nc_fp)
+	)
+	var must_wait: bool = nc_waiting and local_id != nc_fp
+	submit_vote_button.disabled = local_submitted or must_wait
+	vote_choice_option.disabled = local_submitted or must_wait
 	if local_submitted:
 		status_label.text = "Vote submitted. Waiting for other players."
+	elif must_wait:
+		var fp_name: String = Lobby.get_lobby_player_display_name(nc_fp)
+		status_label.text = "No Confidence: %s must submit their vote (Accept or Reject) before anyone else." % fp_name
 	else:
 		status_label.text = "Submit your vote (%d/%d submitted)." % [Lobby.get_full_game_vote_submitted_count(), Lobby.get_full_game_vote_total_count()]
 
@@ -96,6 +111,10 @@ func _on_full_game_mission_states_updated() -> void:
 
 
 func _on_full_game_vote_submissions_updated() -> void:
+	_refresh_ui()
+
+
+func _on_full_game_no_confidence_state_updated() -> void:
 	_refresh_ui()
 
 

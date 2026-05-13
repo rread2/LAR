@@ -53,6 +53,8 @@ var _endurance_recharge_delay_sec: float = SPRINT_RECHARGE_DELAY_SEC
 var _endurance_l_boost_applied: bool = false
 var _move_speed_m_boost_applied: bool = false
 var _move_speed_multiplier: float = 1.0
+## Full-game Mysterious Device: session movement multiplier (synced on spawn).
+var _mysterious_device_session_move_mult: float = 1.0
 var origin_state: PlayerOriginState = PlayerOriginState.HUMAN
 var duty_state: PlayerDutyState = PlayerDutyState.MISSION
 var single_mission_role_active: bool = false
@@ -199,6 +201,8 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if get_multiplayer() == null:
+		return
 	if eliminated:
 		velocity = Vector2.ZERO
 		return
@@ -219,6 +223,7 @@ func _physics_process(delta: float) -> void:
 
 		var effective_speed := MOVE_SPEED
 		effective_speed *= _move_speed_multiplier
+		effective_speed *= _mysterious_device_session_move_mult
 		var level_node := get_tree().current_scene.get_node_or_null("Level")
 		if level_node and level_node.has_method("is_position_in_difficult_terrain") and level_node.is_position_in_difficult_terrain(global_position):
 			effective_speed *= DIFFICULT_TERRAIN_SPEED_MULT
@@ -265,7 +270,10 @@ func _physics_process(delta: float) -> void:
 				g3.request_transfer_briefcase.rpc_id(1)
 		# Activate 2 closest pedestrians per player as hunters (T key)
 		if Input.is_action_just_pressed("activate_hunters"):
-			if not _is_suppressed_basic_hybrid_hybrid_inputs_disabled() and _can_trigger_hunter_transformation():
+			var g_hunt: Node = _get_game()
+			if g_hunt != null and g_hunt.is_full_game_suppressor_first_pick_hunters_blocked_this_mission(int(name)):
+				pass
+			elif not _is_suppressed_basic_hybrid_hybrid_inputs_disabled() and _can_trigger_hunter_transformation():
 				_get_game().request_activate_hunters.rpc_id(1)
 		# P: +5 guard hits before elimination (server-authoritative)
 		if Input.is_action_just_pressed("extra_hits"):
@@ -274,6 +282,12 @@ func _physics_process(delta: float) -> void:
 				g.apply_extra_hits_for_peer(int(name))
 			else:
 				g.request_extra_hits.rpc_id(1)
+		if Input.is_action_just_pressed("cloak_reduce_strike"):
+			var gk = _get_game()
+			if multiplayer.is_server():
+				gk.apply_cloak_reduce_strike_for_peer(int(name))
+			else:
+				gk.request_cloak_reduce_strike.rpc_id(1)
 		if Input.is_action_just_pressed("trigger_guard_swivel"):
 			var g2 = _get_game()
 			if (
@@ -353,6 +367,12 @@ func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
 			origin_state = PlayerOriginState.HUMAN
 			duty_state = PlayerDutyState.MISSION
 			role_state_name = ROLE_HUMAN_MISSION
+
+
+@rpc("any_peer", "call_local", "reliable")
+func set_mysterious_device_session_move_mult(mult: float) -> void:
+	var m: float = clampf(float(mult), 0.05, 20.0)
+	_mysterious_device_session_move_mult = m
 
 
 @rpc("any_peer", "call_local", "reliable")
