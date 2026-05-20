@@ -508,7 +508,15 @@ func get_view_cone_polygon_for_network() -> PackedVector2Array:
 	return view_cone.polygon.duplicate()
 
 
-func apply_remote_state(pos: Vector2, rot: float, elite: bool, flying: bool, view_cone_local: PackedVector2Array = PackedVector2Array(), tower: bool = false) -> void:
+func apply_remote_state(
+	pos: Vector2,
+	rot: float,
+	elite: bool,
+	flying: bool,
+	view_cone_local: PackedVector2Array = PackedVector2Array(),
+	tower: bool = false,
+	apply_view_cone: bool = true
+) -> void:
 	position = pos
 	rotation = rot
 	_last_facing_rad = rot
@@ -516,8 +524,9 @@ func apply_remote_state(pos: Vector2, rot: float, elite: bool, flying: bool, vie
 	if not tower:
 		set_elite_orange(elite)
 		set_flying_guard(flying)
-	view_cone.polygon = view_cone_local.duplicate()
-	view_cone.z_index = 11
+	if apply_view_cone:
+		view_cone.polygon = view_cone_local.duplicate()
+		view_cone.z_index = 11
 
 
 func set_waypoints(points: Array) -> void:

@@ -18,7 +18,8 @@ extends Node2D
 @onready var status_label: Label = $GameUI/TopLeft/StatusLabel
 @onready var top_left_ui: Control = $GameUI/TopLeft
 @onready var mission_timer_label: Label = $GameUI/TopRight/MissionTimerLabel
-@onready var envelope_counts_label: Label = $GameUI/TopRight/EnvelopeCountsLabel
+@onready var envelope_counts_label: RichTextLabel = $GameUI/TopRight/EnvelopeCountsLabel
+@onready var hybrid_envelope_count_label: Label = $GameUI/TopRight/HybridEnvelopeCountLabel
 @onready var center_status: Label = $GameUI/CenterStatus
 @onready var end_summary_backdrop: ColorRect = $EndSummaryLayer/Backdrop
 @onready var end_summary_panel: PanelContainer = $EndSummaryLayer/Panel
@@ -71,6 +72,8 @@ const START_ZONE_RIGHT_EDGE := 325.0  # X +30%
 const GUARD_SIGHT_RANGE := 280.0
 const GUARD_MIN_DISTANCE_FROM_START := GUARD_SIGHT_RANGE + 50.0  # no guard sees start at game begin
 const IMMUNITY_MSEC := 4000
+## Mission 3: combined hybrid envelope pickups unlock hunter activation (T) for Hybrid Support.
+const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 7
 
 # Playing area (level) bounds for guard patrol waypoints (X +30%)
 const LEVEL_PATROL_X_MIN := 780.0
@@ -81,11 +84,13 @@ const GUARD_PATROL_EDGE_SAMPLE_CHANCE := 0.68
 const GUARD_PATROL_EDGE_BAND_RATIO := 0.2
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
 const NUM_TOWER_GUARDS := 2
-const NUM_GUARDS := 35 + NUM_TOWER_GUARDS
-## Elites only among moving guards; last slots are stationary tower sentries.
-const NUM_MOBILE_GUARDS := NUM_GUARDS - NUM_TOWER_GUARDS
-const NUM_ORANGE_ELITE_GUARDS := 4
-const NUM_FLYING_GUARDS := 4
+const BASE_NUM_GUARDS := 35 + NUM_TOWER_GUARDS
+const BASE_NUM_ORANGE_ELITE_GUARDS := 4
+const BASE_NUM_FLYING_GUARDS := 4
+## Per-mission counts (set from host difficulty in `_configure_guard_counts_for_difficulty`).
+var _level_num_guards: int = BASE_NUM_GUARDS
+var _level_num_elite_guards: int = BASE_NUM_ORANGE_ELITE_GUARDS
+var _level_num_flying_guards: int = BASE_NUM_FLYING_GUARDS
 # These guards spawn in a band around the finish zone (goal end of the level)
 const GUARDS_SPAWN_NEAR_FINISH := 6
 ## Redistribute spawns: weaker at patrol rectangle XY center, stronger toward finish (world units at full center weight).
@@ -153,8 +158,10 @@ const FINISH_SPAWN_ATTEMPTS := 64
 # Goal X: finish zone center always in [LEVEL_PLAY_WIDTH * frac, LEVEL_PLAY_WIDTH] (rightmost 10%).
 const FINISH_ZONE_X_MIN_FRAC := 0.9
 const NPC_KEYFRAME_INTERVAL_TICKS := 60
-const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
-const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
+const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 2
+const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 3
+## Guard view-cone polygons are expensive to gather and send; sync every N NPC sync ticks (keyframes always include cones).
+const NPC_VIEW_CONE_SYNC_INTERVAL_TICKS := 3
 
 ## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
 var _npc_sight_rid_cache_frame: int = -1
@@ -406,6 +413,7 @@ func start_game() -> void:
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
 	_player_envelope_counts.clear()
+	_player_extra_strike_capacity.clear()
 	var idx := 0
 	for peer_id in Lobby.players:
 		_player_strikes[peer_id] = 0
@@ -476,6 +484,58 @@ func request_guard_swivel_near_players_server() -> void:
 	if not _can_peer_trigger_hybrid_mission_ability(from_peer):
 		return
 	_try_begin_swivel_for_guard_near_any_player()
+
+
+func _peer_is_hybrid(peer_id: int) -> bool:
+	var pid: int = int(peer_id)
+	var player_node: Node = players_container.get_node_or_null(str(pid))
+	if player_node != null and player_node.get("origin_state") != null:
+		return int(player_node.get("origin_state")) != 0
+	if not Lobby.single_mission_mode:
+		return Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid))
+	var info: Variant = Lobby.players.get(pid, null)
+	if info is Dictionary:
+		return str((info as Dictionary).get("role", "")).to_lower().find("hybrid") != -1
+	return false
+
+
+func _hybrid_total_envelope_count() -> int:
+	var total: int = 0
+	for peer_id in Lobby.players.keys():
+		var pid: int = int(peer_id)
+		if not _peer_is_hybrid(pid):
+			continue
+		total += int(_player_envelope_counts.get(pid, _player_envelope_counts.get(peer_id, 0)))
+	return total
+
+
+func hybrid_support_hunters_unlocked_mission3() -> bool:
+	if Lobby.selected_mission != 3:
+		return false
+	return _hybrid_total_envelope_count() >= MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
+
+
+func can_peer_activate_hunters(peer_id: int) -> bool:
+	if _can_peer_trigger_hybrid_mission_ability(peer_id):
+		return true
+	if not hybrid_support_hunters_unlocked_mission3():
+		return false
+	var pid: int = int(peer_id)
+	var player_node: Node = players_container.get_node_or_null(str(pid))
+	if player_node != null and player_node.get("origin_state") != null:
+		var origin_state: int = int(player_node.get("origin_state"))
+		var duty_state: int = int(player_node.get("duty_state")) if player_node.get("duty_state") != null else 0
+		return origin_state != 0 and duty_state == 1
+	if not Lobby.single_mission_mode:
+		return (
+			Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid))
+			and Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT
+		)
+	var info: Variant = Lobby.players.get(pid, null)
+	if info is Dictionary:
+		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
+		return role_name.find("hybrid") != -1 and role_name.find("support") != -1
+	return false
 
 
 func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
@@ -679,20 +739,47 @@ func request_sprint_start_elite_roll() -> void:
 	schedule_player_guard_effect_delayed("sprint_start", multiplayer.get_remote_sender_id())
 
 
+func _level_num_mobile_guards() -> int:
+	return maxi(0, _level_num_guards - NUM_TOWER_GUARDS)
+
+
+func _configure_guard_counts_for_difficulty() -> void:
+	_level_num_guards = BASE_NUM_GUARDS
+	_level_num_elite_guards = BASE_NUM_ORANGE_ELITE_GUARDS
+	_level_num_flying_guards = BASE_NUM_FLYING_GUARDS
+	match Lobby.normalize_lobby_difficulty(Lobby.lobby_difficulty):
+		"Easy":
+			_level_num_guards -= 6
+			_level_num_elite_guards -= 1
+			_level_num_flying_guards -= 2
+		"Hard":
+			_level_num_guards += 5
+			_level_num_elite_guards += 2
+			_level_num_flying_guards += 2
+		_:
+			pass
+	var min_guards: int = NUM_TOWER_GUARDS + 1
+	_level_num_guards = maxi(_level_num_guards, min_guards)
+	var mobile: int = _level_num_mobile_guards()
+	_level_num_elite_guards = clampi(_level_num_elite_guards, 0, mobile)
+	_level_num_flying_guards = clampi(_level_num_flying_guards, 0, _level_num_guards)
+
+
 func _is_tower_guard_index(guard_index: int) -> bool:
-	return guard_index >= NUM_GUARDS - NUM_TOWER_GUARDS
+	return guard_index >= _level_num_guards - NUM_TOWER_GUARDS
 
 
 func _is_elite_guard_index(guard_index: int) -> bool:
 	if _is_tower_guard_index(guard_index):
 		return false
-	var elite_total := mini(NUM_ORANGE_ELITE_GUARDS, NUM_MOBILE_GUARDS)
+	var mobile: int = _level_num_mobile_guards()
+	var elite_total := mini(_level_num_elite_guards, mobile)
 	if elite_total <= 0:
 		return false
 	if elite_total == 1:
-		return guard_index == NUM_MOBILE_GUARDS / 2
+		return guard_index == mobile / 2
 	# Spread elite guards across mobile guards only (tower slots excluded).
-	var step := float(NUM_MOBILE_GUARDS - 1) / float(elite_total - 1)
+	var step := float(mobile - 1) / float(elite_total - 1)
 	for e in elite_total:
 		var idx := int(round(float(e) * step))
 		if guard_index == idx:
@@ -703,17 +790,17 @@ func _is_elite_guard_index(guard_index: int) -> bool:
 func _is_flying_guard_index(guard_index: int) -> bool:
 	if _is_tower_guard_index(guard_index):
 		return false
-	var flying_total := mini(NUM_FLYING_GUARDS, NUM_GUARDS)
+	var flying_total := mini(_level_num_flying_guards, _level_num_guards)
 	if flying_total <= 0:
 		return false
 	var chosen: Array[int] = []
-	var step := float(NUM_GUARDS) / float(flying_total)
+	var step := float(_level_num_guards) / float(flying_total)
 	for f in flying_total:
 		var idx := int(floor((float(f) + 0.5) * step))
-		idx = clampi(idx, 0, NUM_GUARDS - 1)
+		idx = clampi(idx, 0, _level_num_guards - 1)
 		# Keep flying guards visually distinct from orange elites and tower sentries.
-		while (_is_elite_guard_index(idx) or _is_tower_guard_index(idx)) and chosen.size() < NUM_GUARDS:
-			idx = (idx + 1) % NUM_GUARDS
+		while (_is_elite_guard_index(idx) or _is_tower_guard_index(idx)) and chosen.size() < _level_num_guards:
+			idx = (idx + 1) % _level_num_guards
 		chosen.append(idx)
 	for pick in chosen:
 		if guard_index == pick:
@@ -724,7 +811,8 @@ func _is_flying_guard_index(guard_index: int) -> bool:
 func _spawn_guards() -> void:
 	if not multiplayer.is_server():
 		return
-	for i in NUM_GUARDS:
+	_configure_guard_counts_for_difficulty()
+	for i in _level_num_guards:
 		var path: Array = _make_guard_patrol_path(i)
 		var guard := GUARD_SCENE.instantiate()
 		guard.name = "Guard%d" % i
@@ -866,8 +954,8 @@ func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, gri
 func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
 	if _is_flying_guard_index(guard_index):
 		return _flying_guard_random_spawn_position(rng)
-	var near_finish_count := mini(GUARDS_SPAWN_NEAR_FINISH, NUM_GUARDS)
-	var grid_total := NUM_GUARDS - near_finish_count
+	var near_finish_count := mini(GUARDS_SPAWN_NEAR_FINISH, _level_num_guards)
+	var grid_total := _level_num_guards - near_finish_count
 	if guard_index >= grid_total:
 		return _guard_spawn_near_finish_goal(rng, allow_obstacle_overlap, min_start_dist)
 	return _guard_grid_spawn_position(rng, guard_index, grid_total, allow_obstacle_overlap, min_start_dist)
@@ -1258,6 +1346,7 @@ func _update_ui() -> void:
 			_mission_timer_last_flash_total_sec = -1
 	if envelope_counts_label:
 		envelope_counts_label.text = _envelope_counts_label_text()
+	_refresh_hybrid_envelope_count_label()
 	if _game_won:
 		center_status.text = "Mission complete!"
 		center_status.show()
@@ -1326,7 +1415,7 @@ func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String
 	return "Active"
 
 
-func _sync_npcs_to_clients() -> void:
+func _collect_npc_sync_state(include_view_cones: bool) -> Dictionary:
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
@@ -1352,38 +1441,58 @@ func _sync_npcs_to_clients() -> void:
 				guard_is_tower.append(g.is_tower_guard())
 			else:
 				guard_is_tower.append(false)
-			if g.has_method("get_view_cone_polygon_for_network"):
-				guard_view_cones.append(g.get_view_cone_polygon_for_network())
-			else:
-				guard_view_cones.append(PackedVector2Array())
+			if include_view_cones:
+				if g.has_method("get_view_cone_polygon_for_network"):
+					guard_view_cones.append(g.get_view_cone_polygon_for_network())
+				else:
+					guard_view_cones.append(PackedVector2Array())
 	for p in pedestrians_container.get_children():
 		if is_instance_valid(p):
 			ped_positions.append(p.position)
 			ped_rotations.append(p.rotation)
 			ped_is_hunter.append(p.get("is_hunter"))
+	return {
+		"guard_positions": guard_positions,
+		"guard_rotations": guard_rotations,
+		"guard_is_elite": guard_is_elite,
+		"guard_is_flying": guard_is_flying,
+		"guard_is_tower": guard_is_tower,
+		"guard_view_cones": guard_view_cones,
+		"ped_positions": ped_positions,
+		"ped_rotations": ped_rotations,
+		"ped_is_hunter": ped_is_hunter,
+	}
+
+
+func _sync_npcs_to_clients() -> void:
+	var sync_view_cones := _npc_sync_tick % NPC_VIEW_CONE_SYNC_INTERVAL_TICKS == 0
+	var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones)
 	sync_npc_transforms.rpc(
-		guard_positions,
-		guard_rotations,
-		guard_is_elite,
-		guard_is_flying,
-		guard_is_tower,
-		guard_view_cones,
-		ped_positions,
-		ped_rotations,
-		ped_is_hunter
+		npc_sync["guard_positions"],
+		npc_sync["guard_rotations"],
+		npc_sync["guard_is_elite"],
+		npc_sync["guard_is_flying"],
+		npc_sync["guard_is_tower"],
+		npc_sync["guard_view_cones"],
+		npc_sync["ped_positions"],
+		npc_sync["ped_rotations"],
+		npc_sync["ped_is_hunter"],
+		sync_view_cones
 	)
-	# Periodic reliable keyframe corrects drift after packet loss.
+	# Periodic reliable keyframe corrects drift after packet loss (always includes view cones).
 	if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
+		if not sync_view_cones:
+			npc_sync = _collect_npc_sync_state(true)
 		sync_npc_transforms_keyframe.rpc(
-			guard_positions,
-			guard_rotations,
-			guard_is_elite,
-			guard_is_flying,
-			guard_is_tower,
-			guard_view_cones,
-			ped_positions,
-			ped_rotations,
-			ped_is_hunter
+			npc_sync["guard_positions"],
+			npc_sync["guard_rotations"],
+			npc_sync["guard_is_elite"],
+			npc_sync["guard_is_flying"],
+			npc_sync["guard_is_tower"],
+			npc_sync["guard_view_cones"],
+			npc_sync["ped_positions"],
+			npc_sync["ped_rotations"],
+			npc_sync["ped_is_hunter"]
 		)
 
 
@@ -1397,9 +1506,21 @@ func sync_npc_transforms(
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
-	ped_is_hunter: Array
+	ped_is_hunter: Array,
+	sync_view_cones: bool = true
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_is_tower, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(
+		guard_positions,
+		guard_rotations,
+		guard_is_elite,
+		guard_is_flying,
+		guard_is_tower,
+		guard_view_cones,
+		ped_positions,
+		ped_rotations,
+		ped_is_hunter,
+		sync_view_cones
+	)
 
 
 @rpc("reliable")
@@ -1414,7 +1535,18 @@ func sync_npc_transforms_keyframe(
 	ped_rotations: Array,
 	ped_is_hunter: Array
 ) -> void:
-	_apply_npc_transforms(guard_positions, guard_rotations, guard_is_elite, guard_is_flying, guard_is_tower, guard_view_cones, ped_positions, ped_rotations, ped_is_hunter)
+	_apply_npc_transforms(
+		guard_positions,
+		guard_rotations,
+		guard_is_elite,
+		guard_is_flying,
+		guard_is_tower,
+		guard_view_cones,
+		ped_positions,
+		ped_rotations,
+		ped_is_hunter,
+		true
+	)
 
 
 func _apply_npc_transforms(
@@ -1426,7 +1558,8 @@ func _apply_npc_transforms(
 	guard_view_cones: Array,
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
-	ped_is_hunter: Array
+	ped_is_hunter: Array,
+	sync_view_cones: bool = true
 ) -> void:
 	if multiplayer.is_server():
 		return
@@ -1442,7 +1575,15 @@ func _apply_npc_transforms(
 				if raw_cone is PackedVector2Array:
 					cone_poly = raw_cone as PackedVector2Array
 			if guards[i].has_method("apply_remote_state"):
-				guards[i].apply_remote_state(guard_positions[i], float(guard_rotations[i]), elite, flying, cone_poly, tower)
+				guards[i].apply_remote_state(
+					guard_positions[i],
+					float(guard_rotations[i]),
+					elite,
+					flying,
+					cone_poly,
+					tower,
+					sync_view_cones
+				)
 			else:
 				guards[i].position = guard_positions[i]
 				guards[i].rotation = guard_rotations[i]
@@ -1572,8 +1713,27 @@ func _is_guard_inside_obstacle(guard: Node2D) -> bool:
 	return false
 
 
+func _skill_level_strike_threshold(peer_id: int) -> int:
+	var pid: int = int(peer_id)
+	var info: Variant = Lobby.players.get(pid, Lobby.players.get(peer_id, {}))
+	if info is Dictionary:
+		return Lobby.get_elimination_strike_threshold_for_skill_level(
+			str((info as Dictionary).get("skill_level", ""))
+		)
+	return Lobby.get_elimination_strike_threshold_for_skill_level("")
+
+
 func _strike_elimination_threshold(peer_id: int) -> int:
-	return 3 + _player_extra_strike_capacity.get(peer_id, 0)
+	return _skill_level_strike_threshold(peer_id) + int(_player_extra_strike_capacity.get(peer_id, 0))
+
+
+func _apply_strike_threshold_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var th: int = _strike_elimination_threshold(peer_id)
+	var player_node: Node = players_container.get_node_or_null(str(peer_id))
+	if player_node and player_node.has_method("set_elimination_strike_threshold"):
+		player_node.set_elimination_strike_threshold.rpc(th)
 
 
 func apply_extra_hits_for_peer(peer_id: int) -> void:
@@ -1582,10 +1742,7 @@ func apply_extra_hits_for_peer(peer_id: int) -> void:
 	if _player_eliminated.get(peer_id, true):
 		return
 	_player_extra_strike_capacity[peer_id] = _player_extra_strike_capacity.get(peer_id, 0) + 5
-	var th := _strike_elimination_threshold(peer_id)
-	var player_node: Node = players_container.get_node_or_null(str(peer_id))
-	if player_node and player_node.has_method("set_elimination_strike_threshold"):
-		player_node.set_elimination_strike_threshold.rpc(th)
+	_apply_strike_threshold_for_peer(peer_id)
 
 
 @rpc("any_peer", "reliable")
@@ -1896,27 +2053,74 @@ func _on_lobby_after_mission_envelope_updated_for_end_summary() -> void:
 
 
 func _peer_shows_eliminated_on_end_summary(pid: int) -> bool:
+	return _peer_is_eliminated(pid)
+
+
+func _peer_is_eliminated(pid: int) -> bool:
 	var pl := players_container.get_node_or_null(str(pid))
 	if pl != null and pl.get("eliminated") != null:
 		return pl.eliminated as bool
 	return _player_eliminated.get(pid, false)
 
 
+func _bbcode_escape_plain(text: String) -> String:
+	return text.replace("[", "[lb]")
+
+
+func _envelope_player_display_label(peer_id: int) -> String:
+	var pid: int = int(peer_id)
+	var info: Dictionary = {}
+	if Lobby.players.has(pid) and Lobby.players[pid] is Dictionary:
+		info = Lobby.players[pid]
+	elif Lobby.players.has(str(pid)) and Lobby.players[str(pid)] is Dictionary:
+		info = Lobby.players[str(pid)]
+	var player_name := str(info.get("name", "")).strip_edges()
+	if player_name.is_empty():
+		player_name = "Player %s" % str(pid)
+	var color_name := str(info.get("color", "")).strip_edges()
+	if color_name.is_empty():
+		color_name = "Unknown"
+	return "%s (%s)" % [player_name, color_name]
+
+
 func _envelope_counts_label_text(end_summary: bool = false) -> String:
 	var rows: Array[String] = []
 	for peer_id in Lobby.players.keys():
 		var pid: int = int(peer_id)
-		var count := int(_player_envelope_counts.get(peer_id, 0))
-		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-		var player_name := str(info.get("name", "")).strip_edges()
-		if player_name.is_empty():
-			player_name = "Player %s" % str(peer_id)
-		if end_summary and _peer_shows_eliminated_on_end_summary(pid):
-			rows.append("%s: 0 - ELIMINATED (%d)" % [player_name, count])
+		var count := int(_player_envelope_counts.get(peer_id, _player_envelope_counts.get(pid, 0)))
+		var display_label := _envelope_player_display_label(pid)
+		if end_summary:
+			if _peer_shows_eliminated_on_end_summary(pid):
+				rows.append("%s: 0 - ELIMINATED (%d)" % [display_label, count])
+			else:
+				rows.append("%s: %d" % [display_label, count])
 		else:
-			rows.append("%s: %d" % [player_name, count])
+			var name_part := _bbcode_escape_plain(display_label)
+			if _peer_is_eliminated(pid):
+				rows.append("[s]%s[/s]: %d" % [name_part, count])
+			else:
+				rows.append("%s: %d" % [name_part, count])
 	rows.sort()
-	return "Envelopes\n%s" % "\n".join(rows)
+	var body := "\n".join(rows)
+	if end_summary:
+		return "Envelopes\n%s" % body
+	return "Envelopes\n%s" % body
+
+
+func _refresh_hybrid_envelope_count_label() -> void:
+	if hybrid_envelope_count_label == null:
+		return
+	var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
+	var show: bool = Lobby.selected_mission == 3 and _peer_is_hybrid(local_id)
+	hybrid_envelope_count_label.visible = show
+	if not show:
+		return
+	var total: int = _hybrid_total_envelope_count()
+	var need: int = MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
+	var line := "Hybrid envelopes: %d / %d" % [total, need]
+	if hybrid_support_hunters_unlocked_mission3():
+		line += "\nSupport may use T (hunters)"
+	hybrid_envelope_count_label.text = line
 
 
 func _envelope_winners_summary_text() -> String:
@@ -2388,26 +2592,8 @@ func request_activate_hunters() -> void:
 		return
 	if _is_full_game_round4_hybrid_ability_disabled():
 		return
-	var from_player: Node = players_container.get_node_or_null(str(from_peer))
-	if from_player != null and from_player.get("origin_state") != null:
-		var origin_state: int = int(from_player.get("origin_state"))
-		var duty_state: int = int(from_player.get("duty_state")) if from_player.get("duty_state") != null else 0
-		# Only Hybrid Mission is allowed to trigger hunter conversion.
-		if origin_state == 0 or duty_state == 1:
-			return
-	else:
-		# Fallback to lobby role when player node is unavailable.
-		var info: Variant = Lobby.players.get(from_peer, null)
-		if info is Dictionary:
-			if not Lobby.single_mission_mode:
-				if not Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(from_peer)):
-					return
-				if Lobby.get_full_game_mission_state_for_peer(from_peer) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
-					return
-			else:
-				var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
-				if role_name.find("human") != -1 or role_name.find("support") != -1:
-					return
+	if not can_peer_activate_hunters(from_peer):
+		return
 	if Lobby.is_peer_suppressed_basic_hybrid(from_peer):
 		return
 	if _player_used_f.get(from_peer, false):
@@ -2803,6 +2989,7 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 		var md_mult: float = Lobby.get_full_game_mysterious_device_move_mult_for_peer(peer_id)
 		if absf(md_mult - 1.0) > 0.0001 and player.has_method("set_mysterious_device_session_move_mult"):
 			player.set_mysterious_device_session_move_mult.rpc(md_mult)
+	_apply_strike_threshold_for_peer(peer_id)
 
 
 func _clamp_player_spawn_position(pos: Vector2) -> Vector2:

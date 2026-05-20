@@ -14,6 +14,10 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var name_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/NameEdit
 @onready var game_mode_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/GameModeLabel
 @onready var game_mode_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/GameModeOption
+@onready var difficulty_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/DifficultyLabel
+@onready var difficulty_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/DifficultyOption
+@onready var skill_level_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelLabel
+@onready var skill_level_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelOption
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/MissionOption
 @onready var briefcase_carrier_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierLabel
@@ -53,6 +57,8 @@ func _ready() -> void:
 	name_edit.focus_exited.connect(_on_name_focus_exited)
 	name_edit.text_changed.connect(_on_name_changed)
 	game_mode_option.item_selected.connect(_on_game_mode_selected)
+	difficulty_option.item_selected.connect(_on_difficulty_selected)
+	skill_level_option.item_selected.connect(_on_skill_level_selected)
 	mission_option.item_selected.connect(_on_mission_selected)
 	briefcase_carrier_option.item_selected.connect(_on_briefcase_carrier_selected)
 	role_option.item_selected.connect(_on_role_selected)
@@ -63,9 +69,12 @@ func _ready() -> void:
 	Lobby.server_disconnected.connect(_on_server_disconnected)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)
+	Lobby.lobby_difficulty_updated.connect(_on_lobby_difficulty_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	_setup_role_option()
+	_setup_difficulty_option()
+	_setup_skill_level_option()
 	_refresh_color_options()
 	_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
 	if Lobby.show_round_lobby_on_next_main_load:
@@ -91,6 +100,10 @@ func _set_lobby_state(state: LobbyState) -> void:
 			name_edit.visible = false
 			game_mode_label.visible = false
 			game_mode_option.visible = false
+			difficulty_label.visible = false
+			difficulty_option.visible = false
+			skill_level_label.visible = false
+			skill_level_option.visible = false
 			mission_label.visible = false
 			mission_option.visible = false
 			briefcase_carrier_label.visible = false
@@ -115,7 +128,13 @@ func _set_lobby_state(state: LobbyState) -> void:
 			name_edit.visible = true
 			game_mode_label.visible = true
 			game_mode_option.visible = true
+			difficulty_label.visible = true
+			difficulty_option.visible = true
+			skill_level_label.visible = true
+			skill_level_option.visible = true
 			_apply_host_game_mode_ui()
+			_sync_difficulty_from_lobby()
+			_sync_skill_level_from_player_info()
 			_update_role_ui_visibility()
 			_update_full_game_status_ui_visibility()
 			_refresh_lobby_lists_and_colors()
@@ -133,10 +152,15 @@ func _set_lobby_state(state: LobbyState) -> void:
 			name_edit.visible = true
 			game_mode_label.visible = false
 			game_mode_option.visible = false
+			difficulty_label.visible = false
+			difficulty_option.visible = false
+			skill_level_label.visible = true
+			skill_level_option.visible = true
 			mission_label.visible = false
 			mission_option.visible = false
 			briefcase_carrier_label.visible = false
 			briefcase_carrier_option.visible = false
+			_sync_skill_level_from_player_info()
 			_update_role_ui_visibility()
 			_update_full_game_status_ui_visibility()
 			_refresh_lobby_lists_and_colors()
@@ -156,6 +180,7 @@ func _restore_or_set_initial_lobby_state() -> void:
 		_set_lobby_state(LobbyState.CLIENT)
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_game_mode_snapshot.rpc_id(1)
+		Lobby.request_lobby_difficulty_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
 
 
@@ -228,6 +253,7 @@ func _sync_local_player_info_from_lobby_dict() -> void:
 	Lobby.player_info = Lobby.players[pid].duplicate(true)
 	_sync_role_from_player_info()
 	_sync_full_game_status_from_player_info()
+	_sync_skill_level_from_player_info()
 	if is_instance_valid(name_edit) and not name_edit.has_focus():
 		_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
 
@@ -236,6 +262,46 @@ func _setup_role_option() -> void:
 	role_option.clear()
 	for role_name in ROLE_OPTIONS:
 		role_option.add_item(role_name)
+
+
+func _setup_difficulty_option() -> void:
+	difficulty_option.clear()
+	for difficulty_name in Lobby.LOBBY_DIFFICULTY_OPTIONS:
+		difficulty_option.add_item(difficulty_name)
+
+
+func _setup_skill_level_option() -> void:
+	skill_level_option.clear()
+	for skill_name in Lobby.LOBBY_SKILL_LEVEL_OPTIONS:
+		skill_level_option.add_item(skill_name)
+
+
+func _sync_difficulty_from_lobby() -> void:
+	if not is_instance_valid(difficulty_option):
+		return
+	difficulty_option.set_block_signals(true)
+	var current: String = Lobby.lobby_difficulty
+	var idx: int = Lobby.LOBBY_DIFFICULTY_OPTIONS.find(current)
+	if idx < 0:
+		idx = Lobby.LOBBY_DIFFICULTY_OPTIONS.find(Lobby.LOBBY_DIFFICULTY_DEFAULT)
+	if idx < 0:
+		idx = 0
+	difficulty_option.selected = idx
+	difficulty_option.set_block_signals(false)
+
+
+func _sync_skill_level_from_player_info() -> void:
+	if not is_instance_valid(skill_level_option):
+		return
+	skill_level_option.set_block_signals(true)
+	var current: String = Lobby.normalize_lobby_skill_level(str(Lobby.player_info.get("skill_level", "")))
+	var idx: int = Lobby.LOBBY_SKILL_LEVEL_OPTIONS.find(current)
+	if idx < 0:
+		idx = Lobby.LOBBY_SKILL_LEVEL_OPTIONS.find(Lobby.LOBBY_SKILL_LEVEL_DEFAULT)
+	if idx < 0:
+		idx = 0
+	skill_level_option.selected = idx
+	skill_level_option.set_block_signals(false)
 	_sync_role_from_player_info()
 
 
@@ -437,6 +503,27 @@ func _on_game_mode_selected(_index: int) -> void:
 	_apply_host_game_mode_ui()
 
 
+func _on_difficulty_selected(index: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if index < 0 or index >= Lobby.LOBBY_DIFFICULTY_OPTIONS.size():
+		return
+	Lobby.set_lobby_difficulty(Lobby.LOBBY_DIFFICULTY_OPTIONS[index])
+
+
+func _on_skill_level_selected(index: int) -> void:
+	if index < 0 or index >= Lobby.LOBBY_SKILL_LEVEL_OPTIONS.size():
+		return
+	Lobby.player_info["skill_level"] = Lobby.LOBBY_SKILL_LEVEL_OPTIONS[index]
+	if multiplayer.multiplayer_peer != null:
+		Lobby.sync_local_player_info_to_session()
+
+
+func _on_lobby_difficulty_updated(_difficulty: String) -> void:
+	if multiplayer.is_server():
+		_sync_difficulty_from_lobby()
+
+
 func _on_game_mode_updated(_single_mission_enabled: bool) -> void:
 	_update_start_button_text()
 	_update_role_ui_visibility()
@@ -558,6 +645,7 @@ func _on_join_pressed() -> void:
 func _on_connected_to_server() -> void:
 	status_label.text = "Waiting for host to start."
 	Lobby.request_mission_results_snapshot.rpc_id(1)
+	Lobby.request_lobby_difficulty_snapshot.rpc_id(1)
 	_set_lobby_state(LobbyState.CLIENT)
 
 

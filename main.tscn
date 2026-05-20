@@ -48,6 +48,24 @@ selected = 0
 popup/item_0/text = "Full Game"
 popup/item_1/text = "Single Mission"
 
+[node name="DifficultyLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Difficulty:"
+visible = false
+
+[node name="DifficultyOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
+[node name="SkillLevelLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Skill level:"
+visible = false
+
+[node name="SkillLevelOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
 [node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = "Mission:"

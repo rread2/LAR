@@ -10,12 +10,15 @@ signal server_disconnected
 signal lobby_players_updated
 ## Emitted when host changes whether Single Mission mode is active.
 signal game_mode_updated(single_mission_enabled: bool)
+signal lobby_difficulty_updated(difficulty: String)
 ## Emitted when host changes selected mission.
 signal mission_selection_updated(selected_mission_id: int)
 ## Emitted when mission pass/fail counters change.
 signal mission_results_updated(passed_count: int, failed_count: int)
 ## Emitted when local player's private full-game primary state is updated.
 signal primary_state_updated(state_name: String)
+## Emitted when the local hybrid-only team roster changes (pre-first-mission lobbies).
+signal hybrid_team_roster_updated
 ## Emitted when the shared full-game lobby player order changes.
 signal full_game_player_order_updated
 ## Emitted when Captain assignment is updated.
@@ -81,7 +84,8 @@ const FULL_GAME_MISSION_STATE_SUPPORT := "Support"
 # Must match player.gd PLAYER_COLORS / main lobby UI order
 const PLAYER_COLOR_NAMES: PackedStringArray = [
 	"Cyan", "Magenta", "Olive", "Black", "White",
-	"Blue", "Green", "Pink", "Brown", "Lavender"
+	"Blue", "Green", "Pink", "Brown", "Lavender",
+	"Orange", "Red", "Yellow",
 ]
 ## After-mission lobby (full game 5–10 players): base pool for the random item.
 const AFTER_MISSION_LOBBY_ITEMS_BASE: PackedStringArray = [
@@ -93,6 +97,12 @@ const AFTER_MISSION_LOBBY_ITEMS_SEVEN_PLUS: PackedStringArray = [
 ]
 const MYSTERIOUS_DEVICE_SPEED_MULT_UP := 1.15
 const MYSTERIOUS_DEVICE_SPEED_MULT_DOWN := 0.85
+## Host-only lobby setting before Start Game (gameplay hooks added later).
+const LOBBY_DIFFICULTY_OPTIONS: PackedStringArray = ["Easy", "Normal", "Hard"]
+const LOBBY_DIFFICULTY_DEFAULT := "Normal"
+## Each player picks their own skill level in the first lobby (gameplay hooks added later).
+const LOBBY_SKILL_LEVEL_OPTIONS: PackedStringArray = ["Grandma", "Beginner", "Average", "Skilled"]
+const LOBBY_SKILL_LEVEL_DEFAULT := "Average"
 
 # Player info for every player, keyed by unique ID
 var players: Dictionary = {}
@@ -102,7 +112,8 @@ var player_info: Dictionary = {
 	"name": "Player",
 	"color": "Cyan",
 	"role": "Human - Active",
-	"full_game_status": "Human"
+	"full_game_status": "Human",
+	"skill_level": LOBBY_SKILL_LEVEL_DEFAULT,
 }
 
 var players_loaded: int = 0
@@ -110,12 +121,15 @@ var players_loaded: int = 0
 var primary_states_by_peer: Dictionary = {}
 ## Local player's private primary state; each peer only receives their own state.
 var local_primary_state: String = PRIMARY_STATE_HUMAN
+## Display lines for other hybrids; only populated for local hybrid players before mission 1.
+var hybrid_team_roster_lines_local: Array = []
 ## Server-authoritative mission result counters for current session.
 var missions_passed_count: int = 0
 var missions_failed_count: int = 0
 
 # Mission selection (1, 2, or 3). Host sets this before Start Game.
 var selected_mission: int = 1
+var lobby_difficulty: String = LOBBY_DIFFICULTY_DEFAULT
 ## True when host selected "Single Mission" in lobby.
 var single_mission_mode: bool = false
 ## Number of completed rounds in Full Game mode.
@@ -200,10 +214,52 @@ var full_game_blackmail_unused: bool = false
 ## Full game (5–10): Envelope winner for "Recount" may overturn one passed vote from Vote Results once per session.
 var full_game_recount_holder_peer_id: int = 0
 var full_game_recount_unused: bool = false
+## True after Overturn Vote is used; remains set for the rest of the full game.
+var full_game_recount_overturn_used: bool = false
 ## After-mission Blackmail: shown only to the envelope winner (via `relay_after_mission_blackmail_private_info`).
 var after_mission_blackmail_private_info_local: String = ""
 ## After-mission Recount: shown only to the envelope winner (`relay_after_mission_recount_private_info`).
 var after_mission_recount_private_info_local: String = ""
+## Public overview for each after-mission random event (shown once to all players in the lobby).
+const AFTER_MISSION_ITEM_OVERVIEW_TEXTS: Dictionary = {
+	"Suppressor": (
+		"The Envelope Winner chooses a player who cannot fail the mission during the first 30 seconds "
+		+ "of each mission (hunter activation has no effect on them until 30 seconds have passed). "
+		+ "This lasts for the rest of the full game."
+	),
+	"Blackmail": (
+		"The Envelope Winner gains a one-time ability to take the Captain title in a future round lobby "
+		+ "before a mission starts. Additional instructions are shown only to them."
+	),
+	"No Confidence": (
+		"The Envelope Winner chooses First Pick, who must vote before anyone else for the rest of this full game. "
+		+ "Their first vote in each voting round is revealed to all players."
+	),
+	"Recount": (
+		"The Envelope Winner gains a one-time ability to overturn a passed crew vote from Vote Results, "
+		+ "sending everyone back to the round lobby and counting it as a failed vote. "
+		+ "Additional instructions are shown only to them."
+	),
+	"Cloak": (
+		"The Envelope Winner assigns the Cloak to another player. That player may press K once during a mission "
+		+ "to reduce their strikes by 1; five extra flying guards spawn and the Cloak is spent for the rest of the full game."
+	),
+	"Mysterious Device": (
+		"The Envelope Winner chooses another player, then chooses whether to increase or decrease "
+		+ "that player's movement speed by 15% for the rest of the full game."
+	),
+	"Lab Test": (
+		"The Envelope Winner picks a player, who picks another player. "
+		+ "The second pick privately learns whether the first pick is Human or Hybrid."
+	),
+	"Interrogation": (
+		"The Envelope Winner picks First Pick, who chooses Second Pick from two candidates. "
+		+ "First Pick privately learns whether Second Pick is Human or Hybrid."
+	),
+	"Confide": (
+		"The Envelope Winner picks First Pick, who privately learns whether the Envelope Winner is Human or Hybrid."
+	),
+}
 ## No Confidence: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for voting order this session).
 var after_mission_no_confidence_phase: int = 0
 var after_mission_no_confidence_first_peer_id: int = 0
@@ -262,12 +318,14 @@ func create_game() -> Error:
 		return error
 	multiplayer.multiplayer_peer = peer
 	selected_mission = 1
+	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
 	single_mission_mode = false
 	full_game_rounds_completed = 0
 	full_game_round_activity_history.clear()
 	show_round_lobby_on_next_main_load = false
 	primary_states_by_peer.clear()
 	local_primary_state = PRIMARY_STATE_HUMAN
+	hybrid_team_roster_lines_local.clear()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
@@ -292,6 +350,7 @@ func create_game() -> Error:
 	full_game_blackmail_unused = false
 	full_game_recount_holder_peer_id = 0
 	full_game_recount_unused = false
+	full_game_recount_overturn_used = false
 	full_game_no_confidence_first_pick_peer_id = 0
 	full_game_no_confidence_revealed_vote_choice = ""
 	full_game_mysterious_device_move_mult_by_peer.clear()
@@ -321,6 +380,7 @@ func remove_multiplayer_peer() -> void:
 	players.clear()
 	primary_states_by_peer.clear()
 	local_primary_state = PRIMARY_STATE_HUMAN
+	hybrid_team_roster_lines_local.clear()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
@@ -345,6 +405,7 @@ func remove_multiplayer_peer() -> void:
 	full_game_blackmail_unused = false
 	full_game_recount_holder_peer_id = 0
 	full_game_recount_unused = false
+	full_game_recount_overturn_used = false
 	full_game_no_confidence_first_pick_peer_id = 0
 	full_game_no_confidence_revealed_vote_choice = ""
 	full_game_mysterious_device_move_mult_by_peer.clear()
@@ -413,6 +474,10 @@ func _register_player(new_player_info: Dictionary) -> void:
 		info["role"] = "Human - Active"
 	if not info.has("full_game_status"):
 		info["full_game_status"] = "Human"
+	if not info.has("skill_level"):
+		info["skill_level"] = LOBBY_SKILL_LEVEL_DEFAULT
+	else:
+		info["skill_level"] = normalize_lobby_skill_level(str(info.get("skill_level", "")))
 	if multiplayer.is_server():
 		info["color"] = _assign_unique_color_for_peer(new_player_id, str(info.get("color", "Cyan")))
 	players[new_player_id] = info
@@ -420,6 +485,8 @@ func _register_player(new_player_info: Dictionary) -> void:
 		if not primary_states_by_peer.has(new_player_id):
 			_set_primary_state_for_peer(new_player_id, _random_primary_state())
 		_send_primary_state_to_peer(new_player_id)
+		_send_hybrid_team_roster_to_peer(new_player_id)
+		_broadcast_hybrid_team_rosters_if_needed()
 	if multiplayer.is_server() and not full_game_player_order.is_empty():
 		if not full_game_player_order.has(new_player_id):
 			full_game_player_order.append(new_player_id)
@@ -453,7 +520,10 @@ func _register_player(new_player_info: Dictionary) -> void:
 			full_game_no_confidence_revealed_vote_choice
 		)
 		relay_full_game_recount_state.rpc_id(
-			new_player_id, full_game_recount_holder_peer_id, full_game_recount_unused
+			new_player_id,
+			full_game_recount_holder_peer_id,
+			full_game_recount_unused,
+			full_game_recount_overturn_used
 		)
 		_relay_full_game_mysterious_device_move_mults_to_peer(new_player_id)
 		relay_full_game_cloak_state.rpc_id(
@@ -528,6 +598,7 @@ func _on_player_disconnected(id: int) -> void:
 		full_game_recount_unused = false
 		if multiplayer.is_server():
 			_broadcast_full_game_recount_state()
+	# full_game_recount_overturn_used persists if holder leaves — ability stays spent for the game.
 	if full_game_mysterious_device_move_mult_by_peer.has(id):
 		full_game_mysterious_device_move_mult_by_peer.erase(id)
 		if multiplayer.is_server():
@@ -613,7 +684,12 @@ func request_lobby_snapshot() -> void:
 	relay_full_game_no_confidence_state.rpc_id(
 		requester, full_game_no_confidence_first_pick_peer_id, full_game_no_confidence_revealed_vote_choice
 	)
-	relay_full_game_recount_state.rpc_id(requester, full_game_recount_holder_peer_id, full_game_recount_unused)
+	relay_full_game_recount_state.rpc_id(
+		requester,
+		full_game_recount_holder_peer_id,
+		full_game_recount_unused,
+		full_game_recount_overturn_used
+	)
 	var md_pids: Array = []
 	var md_mults: Array = []
 	for pid_v in players.keys():
@@ -633,10 +709,12 @@ func lobby_players_signature() -> int:
 		var inf: Variant = players[k]
 		var c: String = ""
 		var n: String = ""
+		var sk: String = ""
 		if inf is Dictionary:
 			c = str((inf as Dictionary).get("color", ""))
 			n = str((inf as Dictionary).get("name", ""))
-		parts.append("%d:%s:%s" % [pid, c, n])
+			sk = str((inf as Dictionary).get("skill_level", ""))
+		parts.append("%d:%s:%s:%s" % [pid, c, n, sk])
 	parts.sort()
 	var joined: String = ""
 	for i in parts.size():
@@ -718,6 +796,7 @@ func _on_server_disconnected() -> void:
 	missions_passed_count = 0
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
+	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
 	server_disconnected.emit()
 
 
@@ -825,6 +904,75 @@ func assign_full_game_primary_states_if_needed() -> void:
 			_set_primary_state_for_peer(pid, _random_primary_state())
 	for pid_v in peer_ids:
 		_send_primary_state_to_peer(int(pid_v))
+	_broadcast_hybrid_team_rosters_if_needed()
+
+
+func is_full_game_pre_first_mission() -> bool:
+	return not single_mission_mode and full_game_rounds_completed == 0
+
+
+func should_show_hybrid_team_roster_for_local_player() -> bool:
+	if not is_full_game_pre_first_mission():
+		return false
+	if not is_hybrid_primary_state(get_local_primary_state()):
+		return false
+	return not hybrid_team_roster_lines_local.is_empty()
+
+
+func get_hybrid_team_roster_display_text() -> String:
+	var lines: Array[String] = []
+	for line in hybrid_team_roster_lines_local:
+		lines.append(str(line))
+	return "\n".join(lines)
+
+
+func _hybrid_team_roster_lines_for_peer(peer_id: int) -> PackedStringArray:
+	if not is_full_game_pre_first_mission():
+		return PackedStringArray()
+	if not is_hybrid_primary_state(get_primary_state_for_peer(peer_id)):
+		return PackedStringArray()
+	var hybrid_ids: Array[int] = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if is_hybrid_primary_state(get_primary_state_for_peer(pid)):
+			hybrid_ids.append(pid)
+	hybrid_ids.sort()
+	var lines := PackedStringArray()
+	for pid in hybrid_ids:
+		var state_name: String = get_primary_state_for_peer(pid)
+		var label: String = get_lobby_player_display_name(pid)
+		if state_name != PRIMARY_STATE_HYBRID:
+			label = "%s (%s)" % [label, state_name]
+		lines.append(label)
+	return lines
+
+
+func _send_hybrid_team_roster_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var lines: PackedStringArray = _hybrid_team_roster_lines_for_peer(peer_id)
+	if peer_id == 1:
+		relay_hybrid_team_roster(lines)
+	else:
+		relay_hybrid_team_roster.rpc_id(peer_id, lines)
+
+
+func _broadcast_hybrid_team_rosters_if_needed() -> void:
+	if not multiplayer.is_server():
+		return
+	for pid_v in players.keys():
+		_send_hybrid_team_roster_to_peer(int(pid_v))
+
+
+func _clear_hybrid_team_rosters_for_all_peers() -> void:
+	if not multiplayer.is_server():
+		return
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			relay_hybrid_team_roster(PackedStringArray())
+		else:
+			relay_hybrid_team_roster.rpc_id(pid, PackedStringArray())
 
 
 func assign_full_game_player_order_if_needed() -> void:
@@ -1968,14 +2116,38 @@ func reset_after_mission_recount_for_current_lobby() -> void:
 		after_mission_recount_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "Recount" and after_mission_lobby_envelope_winner_peer_id != 0:
-		full_game_recount_holder_peer_id = int(after_mission_lobby_envelope_winner_peer_id)
-		full_game_recount_unused = true
+		_grant_full_game_recount_overturn_if_available(int(after_mission_lobby_envelope_winner_peer_id))
 	if multiplayer.is_server():
 		_send_after_mission_recount_private_info_if_active()
 	after_mission_recount_updated.emit()
 
 
+func full_game_recount_overturn_available_for_peer(peer_id: int) -> bool:
+	if single_mission_mode or players.size() < 5:
+		return false
+	if full_game_recount_overturn_used:
+		return false
+	if not full_game_recount_unused:
+		return false
+	var pid: int = int(peer_id)
+	return pid != 0 and int(full_game_recount_holder_peer_id) == pid and players.has(pid)
+
+
+func _grant_full_game_recount_overturn_if_available(holder_peer_id: int) -> void:
+	if full_game_recount_overturn_used:
+		return
+	var h: int = int(holder_peer_id)
+	if h == 0 or not players.has(h):
+		return
+	full_game_recount_holder_peer_id = h
+	full_game_recount_unused = true
+	if multiplayer.is_server():
+		_broadcast_full_game_recount_state()
+
+
 func _recount_after_mission_private_message() -> String:
+	if full_game_recount_overturn_used:
+		return "Recount: You have already used Overturn Vote. This ability is spent for the rest of the game."
 	return (
 		"Recount: If the crew vote passes, you may overturn it once from Vote Results using "
 		+ "\"Overturn Vote\". Everyone returns to the round lobby and that counts as a failed vote. This ability is then spent."
@@ -1987,10 +2159,15 @@ func _send_after_mission_recount_private_info_if_active() -> void:
 		return
 	if single_mission_mode:
 		return
-	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
-		return
-	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+	var w: int = int(full_game_recount_holder_peer_id)
 	if w == 0 or not players.has(w):
+		if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
+			return
+		w = int(after_mission_lobby_envelope_winner_peer_id)
+	if w == 0 or not players.has(w):
+		return
+	var item_active: bool = str(after_mission_lobby_selected_item).strip_edges() == "Recount"
+	if not item_active and not full_game_recount_overturn_used:
 		return
 	var msg: String = _recount_after_mission_private_message()
 	if w == 1:
@@ -2007,9 +2184,7 @@ func _try_activate_recount_after_envelope_winner_resolved() -> void:
 	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
 	if w == 0 or not players.has(w):
 		return
-	full_game_recount_holder_peer_id = w
-	full_game_recount_unused = true
-	_broadcast_full_game_recount_state()
+	_grant_full_game_recount_overturn_if_available(w)
 	_send_after_mission_recount_private_info_if_active()
 
 
@@ -2020,9 +2195,10 @@ func relay_after_mission_recount_private_info(message: String) -> void:
 
 
 @rpc("any_peer", "reliable")
-func relay_full_game_recount_state(holder_peer_id: int, unused: bool) -> void:
+func relay_full_game_recount_state(holder_peer_id: int, unused: bool, overturn_used: bool = false) -> void:
 	full_game_recount_holder_peer_id = int(holder_peer_id)
-	full_game_recount_unused = bool(unused)
+	full_game_recount_overturn_used = bool(overturn_used)
+	full_game_recount_unused = bool(unused) and not full_game_recount_overturn_used
 	full_game_recount_state_updated.emit()
 
 
@@ -2030,13 +2206,14 @@ func _broadcast_full_game_recount_state() -> void:
 	if not multiplayer.is_server():
 		return
 	var h: int = full_game_recount_holder_peer_id
-	var u: bool = full_game_recount_unused
-	relay_full_game_recount_state(h, u)
+	var spent: bool = full_game_recount_overturn_used
+	var u: bool = full_game_recount_unused and not spent
+	relay_full_game_recount_state(h, u, spent)
 	for pid_v in players.keys():
 		var pid: int = int(pid_v)
 		if pid == 1:
 			continue
-		relay_full_game_recount_state.rpc_id(pid, h, u)
+		relay_full_game_recount_state.rpc_id(pid, h, u, spent)
 
 
 func _sync_after_mission_recount_state_to_peer(peer_id: int) -> void:
@@ -2044,15 +2221,21 @@ func _sync_after_mission_recount_state_to_peer(peer_id: int) -> void:
 		return
 	var target: int = int(peer_id)
 	var h: int = full_game_recount_holder_peer_id
-	var u: bool = full_game_recount_unused
+	var spent: bool = full_game_recount_overturn_used
+	var u: bool = full_game_recount_unused and not spent
 	if target == 1:
-		relay_full_game_recount_state(h, u)
+		relay_full_game_recount_state(h, u, spent)
 	else:
-		relay_full_game_recount_state.rpc_id(target, h, u)
-	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
-		return
-	var w: int = int(after_mission_lobby_envelope_winner_peer_id)
+		relay_full_game_recount_state.rpc_id(target, h, u, spent)
+	var w: int = int(full_game_recount_holder_peer_id)
+	if w == 0 or not players.has(w):
+		if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
+			return
+		w = int(after_mission_lobby_envelope_winner_peer_id)
 	if w == 0 or int(target) != w:
+		return
+	var item_active: bool = str(after_mission_lobby_selected_item).strip_edges() == "Recount"
+	if not item_active and not full_game_recount_overturn_used:
 		return
 	var msg: String = _recount_after_mission_private_message()
 	if target == 1:
@@ -2089,14 +2272,17 @@ func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
 		return
 	if int(full_game_recount_holder_peer_id) != h:
 		return
-	if not full_game_recount_unused:
+	if full_game_recount_overturn_used or not full_game_recount_unused:
 		return
 	if not full_game_vote_results_transitioned:
 		return
 	if not _current_full_game_vote_passed_on_server():
 		return
+	# Consume immediately so a second request in the same frame cannot apply twice.
+	full_game_recount_overturn_used = true
 	full_game_recount_unused = false
 	_broadcast_full_game_recount_state()
+	_send_after_mission_recount_private_info_if_active()
 	full_game_consecutive_vote_failures += 1
 	full_game_vote_results_transitioned = false
 	if full_game_consecutive_vote_failures >= 5:
@@ -2310,6 +2496,21 @@ func relay_full_game_no_confidence_state(first_pick_peer_id: int, revealed_vote_
 func get_full_game_vote_choice_ui(choice: String) -> String:
 	var c: String = str(choice).strip_edges()
 	return "Reject" if c == "Reject" else "Accept"
+
+
+func get_after_mission_item_overview_text(item_name: String) -> String:
+	var key: String = str(item_name).strip_edges()
+	if AFTER_MISSION_ITEM_OVERVIEW_TEXTS.has(key):
+		return str(AFTER_MISSION_ITEM_OVERVIEW_TEXTS[key])
+	return ""
+
+
+func get_after_mission_selected_item_overview_text() -> String:
+	return get_after_mission_item_overview_text(after_mission_lobby_selected_item)
+
+
+func get_after_mission_no_confidence_overview_text() -> String:
+	return get_after_mission_item_overview_text("No Confidence")
 
 
 func get_full_game_no_confidence_first_vote_reveal_line() -> String:
@@ -3760,6 +3961,14 @@ func relay_primary_state(state_name: String) -> void:
 
 
 @rpc("any_peer", "reliable")
+func relay_hybrid_team_roster(lines: PackedStringArray) -> void:
+	hybrid_team_roster_lines_local.clear()
+	for line in lines:
+		hybrid_team_roster_lines_local.append(str(line))
+	hybrid_team_roster_updated.emit()
+
+
+@rpc("any_peer", "reliable")
 func request_primary_state_snapshot() -> void:
 	if not multiplayer.is_server():
 		return
@@ -3767,6 +3976,17 @@ func request_primary_state_snapshot() -> void:
 	if requester == 0:
 		return
 	_send_primary_state_to_peer(requester)
+	_send_hybrid_team_roster_to_peer(requester)
+
+
+@rpc("any_peer", "reliable")
+func request_hybrid_team_roster_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	_send_hybrid_team_roster_to_peer(requester)
 
 
 @rpc("any_peer", "reliable")
@@ -3799,6 +4019,61 @@ func request_selected_mission_snapshot() -> void:
 	if requester == 0:
 		return
 	relay_selected_mission.rpc_id(requester, selected_mission)
+
+
+func normalize_lobby_difficulty(difficulty_name: String) -> String:
+	var d: String = str(difficulty_name).strip_edges()
+	if d in LOBBY_DIFFICULTY_OPTIONS:
+		return d
+	return LOBBY_DIFFICULTY_DEFAULT
+
+
+func normalize_lobby_skill_level(skill_name: String) -> String:
+	var s: String = str(skill_name).strip_edges()
+	if s in LOBBY_SKILL_LEVEL_OPTIONS:
+		return s
+	return LOBBY_SKILL_LEVEL_DEFAULT
+
+
+func get_elimination_strike_threshold_for_skill_level(skill_name: String) -> int:
+	match normalize_lobby_skill_level(skill_name):
+		"Grandma":
+			return 8
+		"Beginner":
+			return 5
+		"Average":
+			return 3
+		"Skilled":
+			return 2
+		_:
+			return 3
+
+
+func set_lobby_difficulty(difficulty_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var normalized: String = normalize_lobby_difficulty(difficulty_name)
+	if lobby_difficulty == normalized:
+		return
+	lobby_difficulty = normalized
+	lobby_difficulty_updated.emit(lobby_difficulty)
+	relay_lobby_difficulty.rpc(lobby_difficulty)
+
+
+@rpc("any_peer", "reliable")
+func relay_lobby_difficulty(difficulty_name: String) -> void:
+	lobby_difficulty = normalize_lobby_difficulty(difficulty_name)
+	lobby_difficulty_updated.emit(lobby_difficulty)
+
+
+@rpc("any_peer", "reliable")
+func request_lobby_difficulty_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_lobby_difficulty.rpc_id(requester, lobby_difficulty)
 
 
 func set_single_mission_mode(enabled: bool) -> void:
@@ -3847,6 +4122,8 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 		"active_peer_ids": active_peer_ids.duplicate()
 	})
 	_broadcast_full_game_round_activity_history()
+	if full_game_rounds_completed == 0:
+		_clear_hybrid_team_rosters_for_all_peers()
 	full_game_rounds_completed += 1
 	if players.size() != 4:
 		advance_full_game_captain_rotation()

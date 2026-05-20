@@ -13,8 +13,10 @@ const LEVEL_WIDTH := 7466.004
 const BARRIER_HITBOX := 40.0
 const BARRIER_COOLDOWN_MSEC := 3000
 const _OBSTACLE_SKIP_DIST_SQ := 420.0 * 420.0
+const BARRIER_CHECK_INTERVAL_FRAMES := 3
 
 var _target: Vector2 = Vector2.ZERO
+var _barrier_check_phase: int = 0
 var is_hunter: bool = false
 var _hunter_speed := 158.337  # +4% vs 152.247
 var _chase_target: Node2D = null  # Set by game when hunter
@@ -84,6 +86,7 @@ func _physics_process(_delta: float) -> void:
 	# Only server runs movement; clients receive position/rotation via game sync RPC
 	if not multiplayer.is_server():
 		return
+	_barrier_check_phase = (_barrier_check_phase + 1) % BARRIER_CHECK_INTERVAL_FRAMES
 	if is_hunter:
 		_process_hunter()
 	else:
@@ -213,8 +216,12 @@ func _pick_new_target() -> void:
 	_target = Vector2(LEVEL_WIDTH * 0.5, LEVEL_HEIGHT * 0.5)
 
 
+func _should_run_barrier_check() -> bool:
+	return _barrier_check_phase == 0
+
+
 func _process_wander() -> void:
-	if _is_near_barrier(global_position) and _barrier_response_ready():
+	if _should_run_barrier_check() and _is_near_barrier(global_position) and _barrier_response_ready():
 		_pick_new_target()
 		_trigger_barrier_response()
 	var dist := position.distance_to(_target)
@@ -246,7 +253,7 @@ func _process_hunter() -> void:
 		return
 	var to_target := position.direction_to(_chase_target.global_position)
 	velocity = to_target * _hunter_speed
-	if _is_near_barrier(global_position) and _barrier_response_ready():
+	if _should_run_barrier_check() and _is_near_barrier(global_position) and _barrier_response_ready():
 		var esc := _barrier_escape_vector(global_position)
 		if esc.length_squared() > 0.0001:
 			velocity = (to_target * 0.4 + esc * 0.6).normalized() * _hunter_speed

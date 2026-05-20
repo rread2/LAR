@@ -25,8 +25,12 @@ const PLAYER_COLORS := {
 	"Green": Color(0.2, 0.75, 0.3),
 	"Pink": Color(1.0, 0.55, 0.75),
 	"Brown": Color(0.5, 0.3, 0.18),
-	"Lavender": Color(0.72, 0.58, 0.95)
+	"Lavender": Color(0.72, 0.58, 0.95),
+	"Orange": Color(1.0, 0.5, 0.08),
+	"Red": Color(0.92, 0.12, 0.12),
+	"Yellow": Color(0.98, 0.9, 0.15),
 }
+const HIT_FLASH_MODULATE_DEFAULT := Color(2.5, 2.5, 2.5)
 const ROLE_HUMAN_MISSION := "Human - Active"
 const ROLE_HUMAN_SUPPORT := "Human - Support"
 const ROLE_HYBRID_MISSION := "Hybrid - Active"
@@ -38,9 +42,10 @@ enum PlayerDutyState { MISSION, SUPPORT }
 var strikes: int = 0
 var immune_until_msec: int = 0
 var eliminated: bool = false
-# Synced from server; guard eliminates when strikes >= this (base 3, +5 per P press)
+# Synced from server; guard eliminates when strikes >= this (skill level base, +5 per P press)
 var elimination_strike_threshold: int = 3
 var player_color: Color = PLAYER_COLOR
+var _lobby_color_name: String = "Cyan"
 var sprint_endurance: float = SPRINT_ENDURANCE_MAX
 var sprint_endurance_ratio: float = 1.0
 var sprint_exhausted: bool = false
@@ -96,6 +101,23 @@ func _create_glass_shatter_stream() -> AudioStreamWAV:
 	return stream
 
 
+func _is_yellow_lobby_player() -> bool:
+	return _lobby_color_name == "Yellow"
+
+
+func _immune_display_color(now_m: int, remaining_msec: int) -> Color:
+	if _is_yellow_lobby_player():
+		var red: Color = PLAYER_COLORS["Red"]
+		if remaining_msec > IMMUNITY_END_FLASH_WINDOW_MSEC:
+			return red
+		var flash_phase: int = int(now_m / IMMUNITY_END_FLASH_PERIOD_MSEC) % 2
+		return red if flash_phase == 0 else player_color
+	if remaining_msec > IMMUNITY_END_FLASH_WINDOW_MSEC:
+		return IMMUNE_BODY_COLOR
+	var flash_phase: int = int(now_m / IMMUNITY_END_FLASH_PERIOD_MSEC) % 2
+	return player_color if flash_phase == 0 else IMMUNE_BODY_COLOR
+
+
 func _draw() -> void:
 	var color: Color
 	if eliminated:
@@ -103,11 +125,7 @@ func _draw() -> void:
 	elif Time.get_ticks_msec() < immune_until_msec:
 		var now_m: int = Time.get_ticks_msec()
 		var remaining: int = immune_until_msec - now_m
-		if remaining <= IMMUNITY_END_FLASH_WINDOW_MSEC:
-			var flash_phase: int = int(now_m / IMMUNITY_END_FLASH_PERIOD_MSEC) % 2
-			color = player_color if flash_phase == 0 else IMMUNE_BODY_COLOR
-		else:
-			color = IMMUNE_BODY_COLOR
+		color = _immune_display_color(now_m, remaining)
 	else:
 		color = player_color
 	# Side-view person: head, torso, arms, legs
@@ -134,6 +152,9 @@ func _get_game() -> Node:
 
 
 func _can_trigger_hunter_transformation() -> bool:
+	var game := _get_game()
+	if game != null and game.has_method("can_peer_activate_hunters"):
+		return game.can_peer_activate_hunters(int(name))
 	return origin_state == PlayerOriginState.HYBRID and duty_state == PlayerDutyState.MISSION
 
 
@@ -172,9 +193,18 @@ func _guard_hit_screen_and_sound(play_glass_shatter: bool) -> void:
 
 func _tween_white_hit_flash() -> void:
 	var tween := create_tween()
-	tween.tween_property(self, "modulate", Color(2.5, 2.5, 2.5), 0.1)
+	tween.tween_property(self, "modulate", HIT_FLASH_MODULATE_DEFAULT, 0.1)
 	tween.tween_property(self, "modulate", Color(1, 1, 1), 0.08)
 	queue_redraw()
+
+
+## Yellow lobby color: immunity body tint handles hit feedback (solid red, then red/yellow flash).
+func _play_hit_visual_feedback() -> void:
+	if _is_yellow_lobby_player():
+		modulate = Color(1, 1, 1)
+		queue_redraw()
+		return
+	_tween_white_hit_flash()
 
 
 func _play_hit_sound_triple_burst() -> void:
@@ -340,7 +370,8 @@ func set_spawn_position(pos: Vector2) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func set_player_color_by_name(color_name: String) -> void:
-	player_color = PLAYER_COLORS.get(color_name, PLAYER_COLOR)
+	_lobby_color_name = str(color_name).strip_edges()
+	player_color = PLAYER_COLORS.get(_lobby_color_name, PLAYER_COLOR)
 	queue_redraw()
 
 
@@ -395,8 +426,7 @@ func apply_primary_state(primary_state_name: String, mission_state_name: String 
 @rpc("any_peer", "call_local", "reliable")
 func flash(play_glass_shatter: bool = false) -> void:
 	_guard_hit_screen_and_sound(play_glass_shatter)
-	# Brief white hit; modulate returns to neutral so immune color is pure yellow from _draw
-	_tween_white_hit_flash()
+	_play_hit_visual_feedback()
 
 
 ## Server-only strike path: one RPC so strikes, immunity tint, screen flash, and hit sound stay aligned on clients.
@@ -406,7 +436,7 @@ func apply_guard_strike_feedback(s: int, until_msec: int, play_glass_shatter: bo
 	immune_until_msec = until_msec
 	queue_redraw()
 	_guard_hit_screen_and_sound(play_glass_shatter)
-	_tween_white_hit_flash()
+	_play_hit_visual_feedback()
 
 
 @rpc("any_peer", "call_local", "reliable")

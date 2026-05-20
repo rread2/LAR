@@ -13,6 +13,8 @@ extends Control
 @onready var suppressed_player_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/SuppressedPlayerLabel
 @onready var suppressed_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/SuppressedPlayerOption
 @onready var primary_state_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PrimaryStateLabel
+@onready var hybrid_team_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection
+@onready var hybrid_team_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection/HybridTeamBody
 @onready var assignments_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsLabel
 @onready var assignments_container: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentsContainer
 @onready var blackmail_take_captain_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/BlackmailTakeCaptainButton
@@ -28,6 +30,7 @@ func _ready() -> void:
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.primary_state_updated.connect(_on_primary_state_updated)
+	Lobby.hybrid_team_roster_updated.connect(_on_hybrid_team_roster_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
 	Lobby.captain_assignment_updated.connect(_on_captain_assignment_updated)
 	Lobby.full_game_captain_history_updated.connect(_on_full_game_captain_history_updated)
@@ -53,6 +56,7 @@ func _ready() -> void:
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
 		Lobby.request_game_mode_snapshot.rpc_id(1)
 		Lobby.request_primary_state_snapshot.rpc_id(1)
+		Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
 		Lobby.request_full_game_captain_history_snapshot.rpc_id(1)
@@ -70,6 +74,7 @@ func _refresh_ui() -> void:
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	_update_assignment_rule_label()
 	primary_state_label.text = "Role: %s" % Lobby.get_local_primary_state()
+	_refresh_hybrid_team_roster_ui()
 	_assignments_visibility_refresh()
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
@@ -137,6 +142,20 @@ func _on_mission_selection_updated(_mission_id: int) -> void:
 
 func _on_primary_state_updated(_state_name: String) -> void:
 	_refresh_ui()
+	if _has_multiplayer_peer() and not multiplayer.is_server():
+		if Lobby.is_full_game_pre_first_mission() and Lobby.is_hybrid_primary_state(Lobby.get_local_primary_state()):
+			Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
+
+
+func _on_hybrid_team_roster_updated() -> void:
+	_refresh_hybrid_team_roster_ui()
+
+
+func _refresh_hybrid_team_roster_ui() -> void:
+	var show: bool = Lobby.should_show_hybrid_team_roster_for_local_player()
+	hybrid_team_section.visible = show
+	if show:
+		hybrid_team_body.text = Lobby.get_hybrid_team_roster_display_text()
 
 
 func _on_full_game_player_order_updated() -> void:

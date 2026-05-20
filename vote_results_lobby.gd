@@ -5,6 +5,8 @@ extends Control
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
 @onready var no_confidence_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceRevealLabel
+@onready var hybrid_team_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection
+@onready var hybrid_team_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection/HybridTeamBody
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
 @onready var vote_outcome_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/VoteOutcomeLabel
@@ -26,9 +28,13 @@ func _ready() -> void:
 	Lobby.full_game_vote_submissions_updated.connect(_on_full_game_vote_submissions_updated)
 	Lobby.full_game_no_confidence_state_updated.connect(_on_full_game_no_confidence_state_updated)
 	Lobby.full_game_recount_state_updated.connect(_on_full_game_recount_state_updated)
+	Lobby.hybrid_team_roster_updated.connect(_on_hybrid_team_roster_updated)
+	Lobby.primary_state_updated.connect(_on_primary_state_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
+		Lobby.request_primary_state_snapshot.rpc_id(1)
+		Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
 		Lobby.request_captain_assignment_snapshot.rpc_id(1)
@@ -54,6 +60,7 @@ func _refresh_ui() -> void:
 	var reveal_line: String = Lobby.get_full_game_no_confidence_first_vote_reveal_line()
 	no_confidence_reveal_label.text = reveal_line
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
+	_refresh_hybrid_team_roster_ui()
 	player_list.clear()
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	for peer_id in peer_ids:
@@ -79,14 +86,7 @@ func _refresh_ui() -> void:
 	var vote_passes: bool = approve_count > reject_count
 	vote_outcome_label.text = "Vote Passes" if vote_passes else "Vote Fails"
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
-	var show_overturn: bool = (
-		vote_passes
-		and not Lobby.single_mission_mode
-		and Lobby.players.size() >= 5
-		and Lobby.full_game_recount_unused
-		and int(Lobby.full_game_recount_holder_peer_id) == local_id
-		and Lobby.players.has(Lobby.full_game_recount_holder_peer_id)
-	)
+	var show_overturn: bool = vote_passes and Lobby.full_game_recount_overturn_available_for_peer(local_id)
 	overturn_vote_button.visible = show_overturn
 	overturn_vote_button.disabled = not show_overturn
 	var local_is_captain: bool = Lobby.is_captain_peer(local_id)
@@ -136,6 +136,23 @@ func _on_full_game_recount_state_updated() -> void:
 	_refresh_ui()
 
 
+func _on_primary_state_updated(_state_name: String) -> void:
+	if _has_multiplayer_peer() and not multiplayer.is_server():
+		if Lobby.is_full_game_pre_first_mission() and Lobby.is_hybrid_primary_state(Lobby.get_local_primary_state()):
+			Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
+
+
+func _on_hybrid_team_roster_updated() -> void:
+	_refresh_hybrid_team_roster_ui()
+
+
+func _refresh_hybrid_team_roster_ui() -> void:
+	var show: bool = Lobby.should_show_hybrid_team_roster_for_local_player()
+	hybrid_team_section.visible = show
+	if show:
+		hybrid_team_body.text = Lobby.get_hybrid_team_roster_display_text()
+
+
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
 	_refresh_ui()
 
@@ -166,9 +183,7 @@ func _on_overturn_vote_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
 	var local_id: int = multiplayer.get_unique_id()
-	if int(Lobby.full_game_recount_holder_peer_id) != local_id:
-		return
-	if not Lobby.full_game_recount_unused:
+	if not Lobby.full_game_recount_overturn_available_for_peer(local_id):
 		return
 	overturn_vote_button.disabled = true
 	if multiplayer.is_server():
