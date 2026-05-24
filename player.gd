@@ -31,6 +31,11 @@ const PLAYER_COLORS := {
 	"Yellow": Color(0.98, 0.9, 0.15),
 }
 const HIT_FLASH_MODULATE_DEFAULT := Color(2.5, 2.5, 2.5)
+## Mission 4 sidescroller movement.
+const SIDESCROLL_GRAVITY := 2000.0
+const SIDESCROLL_JUMP_VELOCITY := -560.0
+const SIDESCROLL_RUN_SPEED := 340.0
+const SIDESCROLL_LADDER_SPEED := 260.0
 const ROLE_HUMAN_MISSION := "Human - Active"
 const ROLE_HUMAN_SUPPORT := "Human - Support"
 const ROLE_HYBRID_MISSION := "Hybrid - Active"
@@ -70,6 +75,7 @@ var full_game_primary_state_name: String = ""
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
 var _pos_sync_frame: int = 0
+var _play_realm_sidescroll: bool = false
 
 @onready var _hit_sound: AudioStreamPlayer2D = $HitSound
 
@@ -219,10 +225,91 @@ func _play_hit_sound_triple_burst() -> void:
 	tw.tween_callback(_hit_sound.play)
 
 
+func _is_sidescroll_mission() -> bool:
+	return Lobby.is_sidescroll_mission_id()
+
+
+func _uses_sidescroll_physics() -> bool:
+	if Lobby.is_sidescroll_mission_id():
+		return true
+	return _play_realm_sidescroll
+
+
+func _sidescroll_ladder_world_rect(area: Area2D) -> Rect2:
+	var shape_node: CollisionShape2D = area.get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if shape_node == null or shape_node.shape == null:
+		return Rect2(area.global_position, Vector2.ZERO)
+	if shape_node.shape is RectangleShape2D:
+		var half: Vector2 = (shape_node.shape as RectangleShape2D).size * 0.5
+		var center: Vector2 = shape_node.global_position
+		return Rect2(center - half, half * 2.0)
+	return Rect2(area.global_position, Vector2.ZERO)
+
+
+func _is_on_sidescroll_ladder() -> bool:
+	var player_half := Vector2(16.0, 16.0)
+	var player_rect := Rect2(global_position - player_half, player_half * 2.0)
+	var grab_rect := player_rect.grow(14.0)
+	var climbing_input := (
+		Input.is_action_pressed("move_up")
+		or Input.is_action_pressed("move_down")
+		or Input.is_action_pressed("jump")
+	)
+	for node in get_tree().get_nodes_in_group("sidescroll_ladder"):
+		if not node is Area2D:
+			continue
+		var area := node as Area2D
+		if area.overlaps_body(self):
+			return true
+		for body in area.get_overlapping_bodies():
+			if body == self:
+				return true
+		if climbing_input and _sidescroll_ladder_world_rect(area).intersects(grab_rect):
+			return true
+	return false
+
+
+func _physics_process_sidescroll(delta: float) -> void:
+	var on_ladder := _is_on_sidescroll_ladder()
+	var move_x := 0.0
+	if Input.is_action_pressed("move_left"):
+		move_x -= 1.0
+	if Input.is_action_pressed("move_right"):
+		move_x += 1.0
+	if on_ladder:
+		motion_mode = MOTION_MODE_FLOATING
+		velocity.x = move_x * SIDESCROLL_LADDER_SPEED
+		var move_y := 0.0
+		if Input.is_action_pressed("move_up"):
+			move_y -= 1.0
+		if Input.is_action_pressed("move_down"):
+			move_y += 1.0
+		velocity.y = move_y * SIDESCROLL_LADDER_SPEED
+	else:
+		motion_mode = MOTION_MODE_GROUNDED
+		velocity.x = move_x * SIDESCROLL_RUN_SPEED
+		if not is_on_floor():
+			velocity.y += SIDESCROLL_GRAVITY * delta
+		else:
+			if velocity.y > 0.0:
+				velocity.y = 0.0
+			elif velocity.y < 0.0 and absf(velocity.y) < 40.0:
+				velocity.y = 0.0
+		if is_on_floor() and (Input.is_action_just_pressed("jump") or Input.is_action_just_pressed("move_up")):
+			velocity.y = SIDESCROLL_JUMP_VELOCITY
+	move_and_slide()
+	_pos_sync_frame += 1
+	if _pos_sync_frame % 2 == 0:
+		update_position.rpc(position)
+
+
 func _ready() -> void:
-	# Never treat moving bodies as platforms; prevents inheriting peer movement.
-	platform_floor_layers = 0
-	platform_wall_layers = 0
+	if _uses_sidescroll_physics():
+		platform_floor_layers = 1
+		platform_wall_layers = 1
+	else:
+		platform_floor_layers = 0
+		platform_wall_layers = 0
 	if _hit_sound:
 		_hit_sound.stream = _create_glass_shatter_stream()
 	if name.is_valid_int():
@@ -241,7 +328,12 @@ func _physics_process(delta: float) -> void:
 	if game.get("_game_won") and game._game_won or game.get("_game_failed") and game._game_failed:
 		velocity = Vector2.ZERO
 		return
-	if is_multiplayer_authority():
+	if _uses_sidescroll_physics():
+		if is_multiplayer_authority():
+			_physics_process_sidescroll(delta)
+		else:
+			position = position.lerp(_sync_position, 15.0 * delta)
+	elif is_multiplayer_authority():
 		var input_dir := Vector2.ZERO
 		if Input.is_action_pressed("move_right"):
 			input_dir.x += 1.0
@@ -360,6 +452,22 @@ func _physics_process(delta: float) -> void:
 @rpc("any_peer", "unreliable_ordered")
 func update_position(pos: Vector2) -> void:
 	_sync_position = pos
+
+
+func apply_play_realm(use_sidescroll: bool) -> void:
+	_play_realm_sidescroll = use_sidescroll
+	if use_sidescroll:
+		platform_floor_layers = 1
+		platform_wall_layers = 1
+		collision_mask = 1
+		motion_mode = MOTION_MODE_GROUNDED
+	else:
+		platform_floor_layers = 0
+		platform_wall_layers = 0
+		collision_mask = 1
+		motion_mode = MOTION_MODE_GROUNDED
+	velocity = Vector2.ZERO
+	queue_redraw()
 
 
 @rpc("any_peer", "call_local", "reliable")

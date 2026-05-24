@@ -28,6 +28,8 @@ const DEFAULT_GUARD_Z_INDEX := 25
 const FLYING_GUARD_Z_INDEX := 30
 const LEVEL_WIDTH := 7466.004
 const LEVEL_HEIGHT := 1440.0
+const SIDESCROLL_LEVEL_WIDTH := 2800.0
+const SIDESCROLL_LEVEL_HEIGHT := 1600.0
 const FLYING_BORDER_IDLE_DURATION_SEC := 3.0
 const CONE_SEGMENTS := 12
 const VIEW_CONE_UPDATE_INTERVAL_FRAMES := 2
@@ -616,9 +618,16 @@ func _enforce_obstacle_separation() -> void:
 		break
 
 
+func _playfield_size() -> Vector2:
+	if Lobby.is_sidescroll_mission_id() or is_in_group("manhole_sidescroll_guard"):
+		return Vector2(SIDESCROLL_LEVEL_WIDTH, SIDESCROLL_LEVEL_HEIGHT)
+	return Vector2(LEVEL_WIDTH, LEVEL_HEIGHT)
+
+
 func _clamp_to_level_bounds() -> bool:
-	var clamped_x := clampf(global_position.x, 0.0, LEVEL_WIDTH)
-	var clamped_y := clampf(global_position.y, 0.0, LEVEL_HEIGHT)
+	var size := _playfield_size()
+	var clamped_x := clampf(global_position.x, 0.0, size.x)
+	var clamped_y := clampf(global_position.y, 0.0, size.y)
 	var touched := not is_equal_approx(clamped_x, global_position.x) or not is_equal_approx(clamped_y, global_position.y)
 	global_position = Vector2(clamped_x, clamped_y)
 	return touched

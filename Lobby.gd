@@ -4007,7 +4007,7 @@ func request_game_mode_snapshot() -> void:
 
 @rpc("any_peer", "reliable")
 func relay_selected_mission(mission_id: int) -> void:
-	selected_mission = clampi(mission_id, 1, 3)
+	selected_mission = clampi(mission_id, 1, 4)
 	mission_selection_updated.emit(selected_mission)
 
 
@@ -4086,8 +4086,18 @@ func set_single_mission_mode(enabled: bool) -> void:
 	relay_single_mission_mode.rpc(single_mission_mode)
 
 
+func is_sidescroll_mission_id(mission_id: int = -1) -> bool:
+	var m: int = selected_mission if mission_id < 0 else mission_id
+	return int(m) == 4
+
+
+func uses_manhole_sidescroll(mission_id: int = -1) -> bool:
+	var m: int = selected_mission if mission_id < 0 else mission_id
+	return int(m) >= 1 and int(m) <= 3
+
+
 func mission_id_uses_briefcase(mission_id: int) -> bool:
-	var m: int = clampi(int(mission_id), 1, 3)
+	var m: int = clampi(int(mission_id), 1, 4)
 	return m == 2 or m == 3
 
 
@@ -4098,7 +4108,7 @@ func selected_mission_uses_briefcase() -> bool:
 func set_selected_mission(mission_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	var clamped: int = clampi(mission_id, 1, 3)
+	var clamped: int = clampi(mission_id, 1, 4)
 	if selected_mission == clamped:
 		return
 	selected_mission = clamped
@@ -4128,6 +4138,6 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 	if players.size() != 4:
 		advance_full_game_captain_rotation()
 	if mission_passed:
-		set_selected_mission((selected_mission % 3) + 1)
+		set_selected_mission((selected_mission % 4) + 1)
 	full_game_consecutive_vote_failures = 0
 	reset_full_game_vote_progress()

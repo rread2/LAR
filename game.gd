@@ -7,8 +7,10 @@ extends Node2D
 @onready var pedestrians_container: Node2D = $Pedestrians
 @onready var envelopes_container: Node2D = $Envelopes
 @onready var level: Node2D = $Level
+@onready var level_sidescroll: Node2D = $LevelSidescroll
 @onready var start_zone: Area2D = $Level/StartZone
 @onready var finish_zone: Area2D = $Level/FinishZone
+@onready var fog_layer: CanvasLayer = $FogLayer
 @onready var pedestrian_spawner: MultiplayerSpawner = $PedestrianSpawner
 @onready var camera: Camera2D = $Camera2D
 @onready var mission_label: Label = $GameUI/TopLeft/MissionLabel
@@ -35,6 +37,10 @@ extends Node2D
 var _endurance_label: Label
 var _endurance_bar: ProgressBar
 var _last_end_summary_envelope_tie_sig: String = ""
+var _player_realm: Dictionary = {}
+var _manhole_portals_root: Node2D = null
+var _manhole_left_position := Vector2(320.0, 720.0)
+var _manhole_right_position := Vector2(6680.0, 720.0)
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
@@ -70,8 +76,25 @@ const START_ZONE_CENTER := Vector2(195, 120)  # X +30%
 # Start zone right edge (center + half width); guards must stay beyond this + sight range
 const START_ZONE_RIGHT_EDGE := 325.0  # X +30%
 const GUARD_SIGHT_RANGE := 280.0
-const GUARD_MIN_DISTANCE_FROM_START := GUARD_SIGHT_RANGE + 50.0  # no guard sees start at game begin
+## Euclidean distance from `START_ZONE_CENTER` — keeps initial guard cones off the spawn cluster (280 sight + 50 buffer).
+const GUARD_MIN_DISTANCE_FROM_START := GUARD_SIGHT_RANGE + 50.0
+## Top-down regular guards must stay outside the top-left 60×60 world corner.
+const GUARD_SPAWN_TOP_LEFT_MARGIN := 60.0
+const FLYING_GUARD_PATROL_X_MIN := 480.0
+const GUARD_GRID_CELL_FILL_MIN := 0.06
+const GUARD_GRID_CELL_FILL_MAX := 0.94
 const IMMUNITY_MSEC := 4000
+const MISSION4_TIME_LIMIT_SEC := 300.0
+const SIDESCROLL_WORLD_SIZE := Vector2(2800.0, 1600.0)
+const MISSION4_NUM_FLYING_GUARDS := 16
+const MANHOLE_PORTAL_RADIUS := 55.0
+const MANHOLE_PORTAL_SCRIPT := preload("res://manhole_portal.gd")
+const MANHOLE_SIDESCROLL_GUARD_GROUP := "manhole_sidescroll_guard"
+const MANHOLE_SIDESCROLL_WORLD_MARGIN := 12.0
+enum PlayerRealm { TOPDOWN, MANHOLE_SIDESCROLL }
+const SIDESCROLL_PATROL_MARGIN_X := 48.0
+const SIDESCROLL_PATROL_MARGIN_TOP_Y := 96.0
+const SIDESCROLL_PATROL_MARGIN_BOTTOM_Y := 48.0
 ## Mission 3: combined hybrid envelope pickups unlock hunter activation (T) for Hybrid Support.
 const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 7
 
@@ -92,11 +115,10 @@ var _level_num_guards: int = BASE_NUM_GUARDS
 var _level_num_elite_guards: int = BASE_NUM_ORANGE_ELITE_GUARDS
 var _level_num_flying_guards: int = BASE_NUM_FLYING_GUARDS
 # These guards spawn in a band around the finish zone (goal end of the level)
-const GUARDS_SPAWN_NEAR_FINISH := 6
-## Redistribute spawns: weaker at patrol rectangle XY center, stronger toward finish (world units at full center weight).
-const GUARD_SPAWN_CENTER_TO_GOAL_NUDGE := 90.0
+const GUARDS_SPAWN_NEAR_FINISH := 0
 ## Near-finish band: blend random picks toward goal center (0 = uniform in band, 1 = at goal).
 const GUARD_SPAWN_NEAR_FINISH_GOAL_PULL := 0.11
+const SIDESCROLL_GUARD_SPAWN_CENTER_TO_GOAL_NUDGE := 55.0
 
 # Server-authoritative state per peer_id
 var _player_strikes: Dictionary = {}
@@ -241,9 +263,16 @@ func _ready() -> void:
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
 	pedestrian_spawner.add_spawnable_scene("res://pedestrian.tscn")
 	Lobby.player_loaded.rpc_id(1)
-	if finish_zone:
-		finish_zone.body_entered.connect(_on_finish_zone_body_entered)
-		finish_zone.body_exited.connect(_on_finish_zone_body_exited)
+	_wire_finish_zone(finish_zone)
+	if level_sidescroll:
+		level_sidescroll.visible = false
+		var side_finish: Area2D = level_sidescroll.get_node_or_null("FinishZone") as Area2D
+		if side_finish:
+			if not side_finish.body_entered.is_connected(_on_sidescroll_finish_zone_body_entered):
+				side_finish.body_entered.connect(_on_sidescroll_finish_zone_body_entered)
+			if not side_finish.body_exited.is_connected(_on_sidescroll_finish_zone_body_exited):
+				side_finish.body_exited.connect(_on_sidescroll_finish_zone_body_exited)
+	_setup_mission_level()
 	_ensure_endurance_ui()
 	MusicManager.play_ambient()
 
@@ -269,10 +298,305 @@ func _ensure_endurance_ui() -> void:
 	top_left_ui.add_child(_endurance_bar)
 
 
+func _is_mission_sidescroll() -> bool:
+	return Lobby.is_sidescroll_mission_id()
+
+
+func _uses_manhole_sidescroll() -> bool:
+	return Lobby.uses_manhole_sidescroll()
+
+
+func _uses_topdown_manhole_exclusion() -> bool:
+	return _uses_manhole_sidescroll() and not _is_mission_sidescroll()
+
+
+func _manhole_sidescroll_world_rect() -> Rect2:
+	return Rect2(Vector2.ZERO, SIDESCROLL_WORLD_SIZE)
+
+
+func _topdown_patrol_x_min() -> float:
+	if _uses_topdown_manhole_exclusion():
+		return maxf(LEVEL_PATROL_X_MIN, SIDESCROLL_WORLD_SIZE.x + MANHOLE_SIDESCROLL_WORLD_MARGIN)
+	return LEVEL_PATROL_X_MIN
+
+
+func _level_patrol_y_mid() -> float:
+	return (LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) * 0.5
+
+
+func _is_level_top_half_y(y: float) -> bool:
+	return y < _level_patrol_y_mid()
+
+
+func _regular_guard_spawn_x_min() -> float:
+	return GUARD_SPAWN_TOP_LEFT_MARGIN
+
+
+func _regular_guard_spawn_y_min() -> float:
+	return maxf(LEVEL_PATROL_Y_MIN, GUARD_SPAWN_TOP_LEFT_MARGIN)
+
+
+func _regular_guard_spawn_bounds() -> Rect2:
+	return Rect2(
+		Vector2(_regular_guard_spawn_x_min(), _regular_guard_spawn_y_min()),
+		Vector2(
+			LEVEL_PATROL_X_MAX - _regular_guard_spawn_x_min(),
+			LEVEL_PATROL_Y_MAX - _regular_guard_spawn_y_min()
+		)
+	)
+
+
+func _flying_guard_patrol_x_min() -> float:
+	return FLYING_GUARD_PATROL_X_MIN
+
+
+func _push_regular_guard_out_of_top_left_corner(pos: Vector2) -> Vector2:
+	var out := pos
+	if out.x < GUARD_SPAWN_TOP_LEFT_MARGIN:
+		out.x = GUARD_SPAWN_TOP_LEFT_MARGIN
+	if out.y < GUARD_SPAWN_TOP_LEFT_MARGIN:
+		out.y = GUARD_SPAWN_TOP_LEFT_MARGIN
+	return out
+
+
+func _push_regular_guard_out_of_sidescroll_top_half(pos: Vector2) -> Vector2:
+	if not _uses_topdown_manhole_exclusion() or not _is_level_top_half_y(pos.y):
+		return pos
+	var sidescroll_rect := _manhole_sidescroll_world_rect()
+	if sidescroll_rect.has_point(pos):
+		pos.x = sidescroll_rect.position.x + sidescroll_rect.size.x + MANHOLE_SIDESCROLL_WORLD_MARGIN
+	return pos
+
+
+func _push_guard_clear_of_start(pos: Vector2, min_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
+	var offset := pos - START_ZONE_CENTER
+	var dist := offset.length()
+	if dist >= min_dist or dist < 0.001:
+		return pos
+	return START_ZONE_CENTER + offset.normalized() * min_dist
+
+
+func _finalize_guard_world_position(pos: Vector2, regular_guard: bool = true) -> Vector2:
+	var out := _push_guard_clear_of_start(pos)
+	if regular_guard:
+		out = _push_regular_guard_out_of_top_left_corner(out)
+		out = _push_regular_guard_out_of_sidescroll_top_half(out)
+		out.x = clampf(out.x, _regular_guard_spawn_x_min(), LEVEL_PATROL_X_MAX)
+		out.y = clampf(out.y, _regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
+	elif _uses_topdown_manhole_exclusion():
+		var sidescroll_rect := _manhole_sidescroll_world_rect()
+		if sidescroll_rect.has_point(out):
+			out.x = sidescroll_rect.position.x + sidescroll_rect.size.x + MANHOLE_SIDESCROLL_WORLD_MARGIN
+		out.x = clampf(out.x, _flying_guard_patrol_x_min(), LEVEL_PATROL_X_MAX)
+		out.y = clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	else:
+		out.x = clampf(out.x, _flying_guard_patrol_x_min(), LEVEL_PATROL_X_MAX)
+		out.y = clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	return out
+
+
+func _finalize_topdown_world_position(pos: Vector2) -> Vector2:
+	var out := pos
+	if _uses_topdown_manhole_exclusion():
+		var sidescroll_rect := _manhole_sidescroll_world_rect()
+		if sidescroll_rect.has_point(out):
+			out.x = sidescroll_rect.position.x + sidescroll_rect.size.x + MANHOLE_SIDESCROLL_WORLD_MARGIN
+	out.x = clampf(out.x, _topdown_patrol_x_min(), LEVEL_PATROL_X_MAX)
+	out.y = clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	return out
+
+
+func _player_realm_for_peer(peer_id: int) -> int:
+	if _is_mission_sidescroll():
+		return PlayerRealm.MANHOLE_SIDESCROLL
+	return int(_player_realm.get(int(peer_id), PlayerRealm.TOPDOWN))
+
+
+func _count_peers_in_manhole_sidescroll() -> int:
+	if not _uses_manhole_sidescroll():
+		return 0
+	var count := 0
+	for peer_id in _player_realm.keys():
+		if int(_player_realm[peer_id]) == PlayerRealm.MANHOLE_SIDESCROLL:
+			if not _player_eliminated.get(int(peer_id), true):
+				count += 1
+	return count
+
+
+func _any_peer_in_manhole_sidescroll() -> bool:
+	return _count_peers_in_manhole_sidescroll() > 0
+
+
+func _peer_ids_in_manhole_sidescroll() -> Array:
+	var ids: Array = []
+	if not _uses_manhole_sidescroll():
+		return ids
+	for peer_id in _player_realm.keys():
+		var pid := int(peer_id)
+		if int(_player_realm[peer_id]) != PlayerRealm.MANHOLE_SIDESCROLL:
+			continue
+		if _player_eliminated.get(pid, true):
+			continue
+		ids.append(pid)
+	return ids
+
+
+func _ensure_manhole_tunnel_active() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	if level_sidescroll != null and level_sidescroll.has_method("ensure_layout_ready"):
+		level_sidescroll.ensure_layout_ready()
+	if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
+		set_sidescroll_finish_zone_position.rpc(level_sidescroll.get_finish_position())
+	_ensure_manhole_sidescroll_guards_spawned()
+
+
+func _deactivate_manhole_tunnel() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	_despawn_manhole_sidescroll_guards()
+
+
+func _update_manhole_tunnel_state() -> void:
+	if not _uses_manhole_sidescroll() or not multiplayer.is_server():
+		return
+	if _any_peer_in_manhole_sidescroll():
+		_ensure_manhole_tunnel_active()
+	else:
+		_deactivate_manhole_tunnel()
+
+
+func _ensure_manhole_sidescroll_guards_spawned() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	for g in guards_container.get_children():
+		if is_instance_valid(g) and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
+			return
+	_spawn_manhole_sidescroll_guards()
+
+
+func _despawn_manhole_sidescroll_guards() -> void:
+	if not multiplayer.is_server():
+		return
+	for g in guards_container.get_children():
+		if is_instance_valid(g) and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
+			g.queue_free()
+
+
+func is_peer_in_manhole_sidescroll(peer_id: int) -> bool:
+	return _uses_manhole_sidescroll() and _player_realm_for_peer(peer_id) == PlayerRealm.MANHOLE_SIDESCROLL
+
+
+func _local_player_in_manhole_sidescroll() -> bool:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return false
+	return is_peer_in_manhole_sidescroll(multiplayer.get_unique_id())
+
+
+func _local_player_views_sidescroll() -> bool:
+	return _is_mission_sidescroll() or _local_player_in_manhole_sidescroll()
+
+
+func _active_finish_zone() -> Area2D:
+	if _is_mission_sidescroll() and level_sidescroll != null and is_instance_valid(level_sidescroll):
+		var z: Area2D = level_sidescroll.get_node_or_null("FinishZone") as Area2D
+		if z != null:
+			return z
+	return finish_zone
+
+
+func _wire_finish_zone(zone: Area2D) -> void:
+	if zone == null or not is_instance_valid(zone):
+		return
+	if not zone.body_entered.is_connected(_on_finish_zone_body_entered):
+		zone.body_entered.connect(_on_finish_zone_body_entered)
+	if not zone.body_exited.is_connected(_on_finish_zone_body_exited):
+		zone.body_exited.connect(_on_finish_zone_body_exited)
+
+
+func _setup_mission_level() -> void:
+	var mission4 := _is_mission_sidescroll()
+	var manhole := _uses_manhole_sidescroll()
+	var local_sidescroll := _local_player_views_sidescroll()
+	if level != null:
+		level.visible = not local_sidescroll
+		level.process_mode = (
+			Node.PROCESS_MODE_DISABLED if (mission4 or local_sidescroll) else Node.PROCESS_MODE_INHERIT
+		)
+	if level_sidescroll != null:
+		level_sidescroll.visible = local_sidescroll
+		if mission4:
+			level_sidescroll.process_mode = Node.PROCESS_MODE_INHERIT
+		elif manhole:
+			if multiplayer.is_server():
+				level_sidescroll.process_mode = (
+					Node.PROCESS_MODE_INHERIT if _any_peer_in_manhole_sidescroll()
+					else Node.PROCESS_MODE_DISABLED
+				)
+			else:
+				level_sidescroll.process_mode = (
+					Node.PROCESS_MODE_INHERIT if local_sidescroll else Node.PROCESS_MODE_DISABLED
+				)
+		else:
+			level_sidescroll.process_mode = Node.PROCESS_MODE_DISABLED
+	if fog_layer != null:
+		fog_layer.visible = not local_sidescroll
+	if _manhole_portals_root != null and is_instance_valid(_manhole_portals_root):
+		_manhole_portals_root.visible = not local_sidescroll
+	_update_camera_limits_for_mission()
+	_refresh_player_visibility_for_local_client()
+	_refresh_npc_visibility_for_local_client()
+
+
+func _refresh_npc_visibility_for_local_client() -> void:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return
+	if not _uses_manhole_sidescroll():
+		for child in guards_container.get_children():
+			if is_instance_valid(child):
+				child.visible = true
+		for child in pedestrians_container.get_children():
+			if is_instance_valid(child):
+				child.visible = true
+		return
+	var in_manhole := _local_player_in_manhole_sidescroll()
+	for child in guards_container.get_children():
+		if not is_instance_valid(child):
+			continue
+		var manhole_guard := child.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+		child.visible = manhole_guard if in_manhole else not manhole_guard
+	for child in pedestrians_container.get_children():
+		if is_instance_valid(child):
+			child.visible = not in_manhole
+
+
+func _update_camera_limits_for_mission() -> void:
+	if not camera:
+		return
+	if _local_player_views_sidescroll():
+		camera.limit_left = 0
+		camera.limit_top = 0
+		camera.limit_right = int(SIDESCROLL_WORLD_SIZE.x)
+		camera.limit_bottom = int(SIDESCROLL_WORLD_SIZE.y)
+		camera.limit_smoothed = true
+	else:
+		camera.limit_left = -100000000
+		camera.limit_top = -100000000
+		camera.limit_right = 100000000
+		camera.limit_bottom = 100000000
+
+
+func _mission_time_limit_sec() -> float:
+	if _is_mission_sidescroll():
+		return MISSION4_TIME_LIMIT_SEC
+	return MISSION_TIME_LIMIT_SEC
+
+
 func _finish_zone_half_extents() -> Vector2:
-	if finish_zone == null or not is_instance_valid(finish_zone):
+	var zone := _active_finish_zone()
+	if zone == null or not is_instance_valid(zone):
 		return Vector2(100.0, 75.0)
-	var shape_node: CollisionShape2D = finish_zone.get_node_or_null("CollisionShape2D") as CollisionShape2D
+	var shape_node: CollisionShape2D = zone.get_node_or_null("CollisionShape2D") as CollisionShape2D
 	if shape_node == null or shape_node.shape == null:
 		return Vector2(100.0, 75.0)
 	if shape_node.shape is RectangleShape2D:
@@ -313,6 +637,19 @@ func _random_finish_zone_position() -> Vector2:
 func set_finish_zone_position(pos: Vector2) -> void:
 	if finish_zone and is_instance_valid(finish_zone):
 		finish_zone.global_position = pos
+	if _is_mission_sidescroll() and level_sidescroll != null:
+		var side_zone: Area2D = level_sidescroll.get_node_or_null("FinishZone") as Area2D
+		if side_zone != null:
+			side_zone.global_position = pos
+
+
+@rpc("any_peer", "call_local", "reliable")
+func set_sidescroll_finish_zone_position(pos: Vector2) -> void:
+	if level_sidescroll == null:
+		return
+	var side_zone: Area2D = level_sidescroll.get_node_or_null("FinishZone") as Area2D
+	if side_zone != null:
+		side_zone.global_position = pos
 
 
 func flash_hit_screen() -> void:
@@ -336,13 +673,42 @@ func flash_eliminate_screen() -> void:
 
 
 func _on_finish_zone_body_entered(body: Node2D) -> void:
-	if body.get_parent() == players_container and body.name.is_valid_int():
-		_players_in_finish[int(body.name)] = true
-		_check_win_condition()
+	if body.get_parent() != players_container or not body.name.is_valid_int():
+		return
+	if _is_mission_sidescroll():
+		return
+	_players_in_finish[int(body.name)] = true
+	_check_win_condition()
 
 
 func _on_finish_zone_body_exited(body: Node2D) -> void:
-	if body.get_parent() == players_container and body.name.is_valid_int():
+	if body.get_parent() != players_container or not body.name.is_valid_int():
+		return
+	if _is_mission_sidescroll():
+		return
+	_players_in_finish.erase(int(body.name))
+
+
+func _on_sidescroll_finish_zone_body_entered(body: Node2D) -> void:
+	if body.get_parent() != players_container or not body.name.is_valid_int():
+		return
+	var peer_id := int(body.name)
+	if _is_mission_sidescroll():
+		_players_in_finish[peer_id] = true
+		_check_win_condition()
+		return
+	if not _uses_manhole_sidescroll():
+		return
+	if _player_realm_for_peer(peer_id) != PlayerRealm.MANHOLE_SIDESCROLL:
+		return
+	if multiplayer.is_server():
+		_exit_manhole_sidescroll(peer_id)
+
+
+func _on_sidescroll_finish_zone_body_exited(body: Node2D) -> void:
+	if body.get_parent() != players_container or not body.name.is_valid_int():
+		return
+	if _is_mission_sidescroll():
 		_players_in_finish.erase(int(body.name))
 
 
@@ -350,7 +716,7 @@ func _check_win_condition() -> void:
 	if _game_won or _game_failed:
 		return
 	var mission: int = Lobby.selected_mission
-	if mission == 1:
+	if mission == 1 or mission == 4:
 		for pid in _players_in_finish:
 			if _can_player_activate_win_condition(int(pid)):
 				_game_won = true
@@ -403,9 +769,19 @@ func start_game() -> void:
 	if _game_started:
 		return
 	_game_started = true
+	_setup_mission_level()
 	if not multiplayer.is_server():
 		return
-	set_finish_zone_position.rpc(_random_finish_zone_position())
+	if _is_mission_sidescroll() and level_sidescroll != null:
+		if level_sidescroll.has_method("ensure_layout_ready"):
+			level_sidescroll.ensure_layout_ready()
+		if level_sidescroll.has_method("get_finish_position"):
+			set_finish_zone_position.rpc(level_sidescroll.get_finish_position())
+	elif _uses_manhole_sidescroll():
+		set_finish_zone_position.rpc(_random_finish_zone_position())
+	else:
+		set_finish_zone_position.rpc(_random_finish_zone_position())
+	_player_realm.clear()
 	_finish_ambush_hunters_done = false
 	_player_used_f = {}
 	_player_used_m = {}
@@ -423,19 +799,42 @@ func start_game() -> void:
 		_player_envelope_counts[peer_id] = 0
 		_spawn_player(peer_id, idx)
 		idx += 1
-	_spawn_guards()
-	_schedule_next_random_swivel_time()
-	_spawn_pedestrians()
-	_spawn_envelopes()
-	if Lobby.selected_mission_uses_briefcase():
-		_spawn_briefcase()
-	_mission_deadline_msec = Time.get_ticks_msec() + int(MISSION_TIME_LIMIT_SEC * 1000.0)
+	if _is_mission_sidescroll():
+		_spawn_mission4_flying_guards()
+	elif _uses_manhole_sidescroll():
+		_spawn_guards()
+		_schedule_next_random_swivel_time()
+		_spawn_pedestrians()
+		_spawn_envelopes()
+		if Lobby.selected_mission_uses_briefcase():
+			_spawn_briefcase()
+		for peer_id in Lobby.players:
+			_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
+		var manhole_positions := _roll_manhole_portal_positions()
+		sync_manhole_portal_positions.rpc(manhole_positions["left"], manhole_positions["right"])
+		_refresh_local_level_visibility()
+		_refresh_player_visibility_for_local_client()
+	else:
+		_spawn_guards()
+		_schedule_next_random_swivel_time()
+		_spawn_pedestrians()
+		_spawn_envelopes()
+		if Lobby.selected_mission_uses_briefcase():
+			_spawn_briefcase()
+	_mission_deadline_msec = Time.get_ticks_msec() + int(_mission_time_limit_sec() * 1000.0)
 	sync_mission_timer_deadline.rpc(_mission_deadline_msec)
 
 
 @rpc("reliable")
 func sync_mission_timer_deadline(deadline_msec: int) -> void:
 	_mission_deadline_msec = deadline_msec
+	if _uses_manhole_sidescroll():
+		if _manhole_portals_root == null or not is_instance_valid(_manhole_portals_root):
+			_setup_manhole_portals()
+		for peer_id in Lobby.players:
+			if not _player_realm.has(int(peer_id)):
+				_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
+	_setup_mission_level()
 
 
 func is_full_game_suppressor_first_pick_hunters_blocked_this_mission(peer_id: int) -> bool:
@@ -461,6 +860,8 @@ func _try_trigger_random_guard_swivel() -> void:
 	var candidates: Array = []
 	for g in guards_container.get_children():
 		if is_instance_valid(g) and g.has_method("can_begin_swivel") and g.can_begin_swivel():
+			if _uses_manhole_sidescroll() and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
+				continue
 			candidates.append(g)
 	if candidates.is_empty():
 		return
@@ -829,13 +1230,208 @@ func _spawn_guards() -> void:
 		guard.set_multiplayer_authority(1)
 
 
+func _spawn_mission4_flying_guards() -> void:
+	if not multiplayer.is_server():
+		return
+	for i in MISSION4_NUM_FLYING_GUARDS:
+		var path: Array = _make_sidescroll_flying_guard_patrol_path(i)
+		var guard := GUARD_SCENE.instantiate()
+		guard.name = "Guard%d" % i
+		guard.position = path[0]
+		guard.set_waypoints(path)
+		if guard.has_method("set_flying_guard"):
+			guard.set_flying_guard(true)
+		guards_container.add_child(guard)
+		guard.set_multiplayer_authority(1)
+	_schedule_next_random_swivel_time()
+
+
+func _spawn_manhole_sidescroll_guards() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	for i in MISSION4_NUM_FLYING_GUARDS:
+		var path: Array = _make_sidescroll_flying_guard_patrol_path(i)
+		var guard := GUARD_SCENE.instantiate()
+		guard.name = "ManholeFlyGuard%d" % i
+		guard.position = path[0]
+		guard.set_waypoints(path)
+		if guard.has_method("set_flying_guard"):
+			guard.set_flying_guard(true)
+		guard.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+		guards_container.add_child(guard)
+		guard.set_multiplayer_authority(1)
+
+
+func _manhole_portal_bounds(left_half: bool) -> Rect2:
+	const EDGE_PAD := 72.0
+	var half_x := LEVEL_PLAY_WIDTH * 0.5
+	var y_min := LEVEL_PATROL_Y_MIN
+	var y_max := LEVEL_PATROL_Y_MAX
+	if left_half:
+		return Rect2(
+			EDGE_PAD,
+			y_min,
+			maxf(120.0, half_x - EDGE_PAD * 2.0),
+			y_max - y_min
+		)
+	return Rect2(
+		half_x + EDGE_PAD,
+		y_min,
+		maxf(120.0, LEVEL_PLAY_WIDTH - half_x - EDGE_PAD * 2.0),
+		y_max - y_min
+	)
+
+
+func _pick_manhole_portal_position(left_half: bool, rng: RandomNumberGenerator) -> Vector2:
+	var bounds := _manhole_portal_bounds(left_half)
+	var obstacle_pad := MANHOLE_PORTAL_RADIUS + 22.0
+	for _i in 64:
+		var candidate := Vector2(
+			rng.randf_range(bounds.position.x, bounds.position.x + bounds.size.x),
+			rng.randf_range(bounds.position.y, bounds.position.y + bounds.size.y)
+		)
+		if not _point_inside_any_obstacle_expand(candidate, obstacle_pad):
+			return candidate
+	var fallback := Vector2(
+		rng.randf_range(bounds.position.x, bounds.position.x + bounds.size.x),
+		rng.randf_range(bounds.position.y, bounds.position.y + bounds.size.y)
+	)
+	var resolved := _resolve_point_outside_obstacles(fallback, obstacle_pad, rng)
+	resolved.x = clampf(resolved.x, bounds.position.x, bounds.position.x + bounds.size.x)
+	resolved.y = clampf(resolved.y, bounds.position.y, bounds.position.y + bounds.size.y)
+	return resolved
+
+
+func _roll_manhole_portal_positions() -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	return {
+		"left": _pick_manhole_portal_position(true, rng),
+		"right": _pick_manhole_portal_position(false, rng),
+	}
+
+
+@rpc("authority", "call_local", "reliable")
+func sync_manhole_portal_positions(left_pos: Vector2, right_pos: Vector2) -> void:
+	_manhole_left_position = left_pos
+	_manhole_right_position = right_pos
+	if _uses_manhole_sidescroll():
+		_setup_manhole_portals()
+
+
+func _setup_manhole_portals() -> void:
+	if not _uses_manhole_sidescroll():
+		return
+	if _manhole_portals_root != null and is_instance_valid(_manhole_portals_root):
+		_manhole_portals_root.queue_free()
+	_manhole_portals_root = Node2D.new()
+	_manhole_portals_root.name = "ManholePortals"
+	_manhole_portals_root.z_index = 22
+	add_child(_manhole_portals_root)
+	var left := Area2D.new()
+	left.set_script(MANHOLE_PORTAL_SCRIPT)
+	left.position = _manhole_left_position
+	left.set("portal_side", 0)
+	_manhole_portals_root.add_child(left)
+	var right := Area2D.new()
+	right.set_script(MANHOLE_PORTAL_SCRIPT)
+	right.position = _manhole_right_position
+	right.set("portal_side", 1)
+	_manhole_portals_root.add_child(right)
+
+
+func _manhole_sidescroll_spawn_position() -> Vector2:
+	if level_sidescroll != null and level_sidescroll.has_method("get_spawn_position"):
+		return level_sidescroll.get_spawn_position()
+	return Vector2(160.0, 1320.0)
+
+
+func _enter_manhole_sidescroll(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	set_player_realm.rpc(peer_id, PlayerRealm.MANHOLE_SIDESCROLL, _manhole_sidescroll_spawn_position())
+
+
+func _exit_manhole_sidescroll(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	set_player_realm.rpc(peer_id, PlayerRealm.TOPDOWN, _manhole_right_position)
+
+
+@rpc("authority", "call_local", "reliable")
+func set_player_realm(peer_id: int, realm: int, pos: Vector2) -> void:
+	_player_realm[int(peer_id)] = realm
+	if multiplayer.is_server() and _uses_manhole_sidescroll():
+		_update_manhole_tunnel_state()
+	var resolved_pos := pos
+	if realm == PlayerRealm.MANHOLE_SIDESCROLL and _uses_manhole_sidescroll():
+		resolved_pos = _manhole_sidescroll_spawn_position()
+	var player: Node = players_container.get_node_or_null(str(peer_id))
+	if player == null or not is_instance_valid(player):
+		if _uses_manhole_sidescroll():
+			_setup_mission_level()
+		return
+	player.apply_play_realm(realm == PlayerRealm.MANHOLE_SIDESCROLL)
+	if player.has_method("set_spawn_position"):
+		player.set_spawn_position(resolved_pos)
+	if _uses_manhole_sidescroll():
+		_setup_mission_level()
+	elif int(peer_id) == multiplayer.get_unique_id():
+		_refresh_local_level_visibility()
+	_refresh_player_visibility_for_local_client()
+
+
+func _refresh_local_level_visibility() -> void:
+	_setup_mission_level()
+
+
+func _refresh_player_visibility_for_local_client() -> void:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return
+	if not _uses_manhole_sidescroll():
+		for child in players_container.get_children():
+			if is_instance_valid(child):
+				child.visible = true
+		return
+	var local_id := multiplayer.get_unique_id()
+	var local_realm := _player_realm_for_peer(local_id)
+	for child in players_container.get_children():
+		if not is_instance_valid(child) or not child.name.is_valid_int():
+			continue
+		var peer_id := int(child.name)
+		if peer_id == local_id:
+			child.visible = true
+			continue
+		child.visible = _player_realm_for_peer(peer_id) == local_realm
+
+
+func _check_manhole_portal_entries() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	for child in players_container.get_children():
+		if not is_instance_valid(child) or not child.name.is_valid_int():
+			continue
+		var peer_id := int(child.name)
+		if _player_eliminated.get(peer_id, true):
+			continue
+		if _player_realm_for_peer(peer_id) != PlayerRealm.TOPDOWN:
+			continue
+		var player_pos: Vector2 = (child as Node2D).global_position
+		if player_pos.distance_to(_manhole_left_position) <= MANHOLE_PORTAL_RADIUS + 18.0:
+			_enter_manhole_sidescroll(peer_id)
+
+
 func _make_cloak_bonus_flying_guard_patrol_path(seq: int) -> Array:
+	if _is_mission_sidescroll():
+		return _make_sidescroll_flying_guard_patrol_path(MISSION4_NUM_FLYING_GUARDS + seq)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("cloak_bonus_fly") + int(seq) * 7919 + Time.get_ticks_msec()
 	var points: Array = []
 	points.append(_flying_guard_random_spawn_position(rng))
 	for _j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
-		points.append(_edge_weighted_patrol_waypoint(rng))
+		points.append(_edge_weighted_patrol_waypoint(rng, false))
 	return points
 
 
@@ -861,94 +1457,28 @@ func _finish_goal_center() -> Vector2:
 	return Vector2(7336.004, 600.0)
 
 
-func _guard_patrol_xy_center_weight(pos: Vector2) -> float:
-	var x_min := LEVEL_PATROL_X_MIN
-	var x_max := LEVEL_PATROL_X_MAX
-	var y_min := LEVEL_PATROL_Y_MIN
-	var y_max := LEVEL_PATROL_Y_MAX
-	var patrol_w := x_max - x_min
-	var patrol_h := y_max - y_min
-	if patrol_w <= 0.0 or patrol_h <= 0.0:
-		return 0.0
-	var nx := (pos.x - x_min) / patrol_w
-	var ny := (pos.y - y_min) / patrol_h
-	var wx := 1.0 - 2.0 * absf(nx - 0.5)
-	var wy := 1.0 - 2.0 * absf(ny - 0.5)
-	return clampf(wx, 0.0, 1.0) * clampf(wy, 0.0, 1.0)
-
-
-func _guard_nudge_spawn_from_center_toward_goal(pos: Vector2) -> Vector2:
-	var w := _guard_patrol_xy_center_weight(pos)
-	if w <= 0.0:
-		return pos
-	var goal := _finish_goal_center()
-	var patrol_mid := Vector2(
-		(LEVEL_PATROL_X_MIN + LEVEL_PATROL_X_MAX) * 0.5,
-		(LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) * 0.5
-	)
-	var to_goal := goal - patrol_mid
-	var len_sq := to_goal.length_squared()
-	if len_sq < 1.0:
-		to_goal = Vector2(1.0, 0.0)
-	else:
-		to_goal /= sqrt(len_sq)
-	var out := pos + to_goal * (GUARD_SPAWN_CENTER_TO_GOAL_NUDGE * w)
-	return Vector2(
-		clampf(out.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
-		clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
-	)
-
-
-func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
-	var fc := _finish_goal_center()
-	# Band west of and around the finish (stay inside patrol bounds)
-	var x0 := maxf(LEVEL_PATROL_X_MIN, fc.x - 540.0)
-	var x1 := minf(LEVEL_PATROL_X_MAX, fc.x + 45.0)
-	var y0 := maxf(LEVEL_PATROL_Y_MIN, fc.y - 230.0)
-	var y1 := minf(LEVEL_PATROL_Y_MAX, fc.y + 115.0)
-	var cx := rng.randf_range(x0, x1)
-	var cy := rng.randf_range(y0, y1)
-	var spawn := Vector2(cx, cy)
-	if spawn.distance_to(START_ZONE_CENTER) < min_start_dist:
-		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
-		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
-	spawn.y = clampf(spawn.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
-	spawn = spawn.lerp(fc, GUARD_SPAWN_NEAR_FINISH_GOAL_PULL)
-	spawn.x = clampf(spawn.x, x0, x1)
-	spawn.y = clampf(spawn.y, y0, y1)
-	spawn = _guard_nudge_spawn_from_center_toward_goal(spawn)
-	spawn.x = clampf(spawn.x, x0, x1)
-	spawn.y = clampf(spawn.y, y0, y1)
-	if allow_obstacle_overlap:
-		return spawn
-	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
-
-
 func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
-	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
-	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
+	var bounds := _regular_guard_spawn_bounds()
+	var x0 := bounds.position.x
+	var y0 := bounds.position.y
+	var patrol_w := bounds.size.x
+	var patrol_h := bounds.size.y
 	var n := maxi(1, grid_total)
 	var aspect := patrol_w / patrol_h
 	var cols := maxi(1, int(round(sqrt(float(n) * aspect))))
 	var rows := int(ceil(float(n) / float(cols)))
-	var cell_w := patrol_w / float(cols)
-	var cell_h := patrol_h / float(rows)
 	var col := grid_index % cols
 	var row := grid_index / cols
-	var jx := rng.randf_range(-0.28, 0.28) * cell_w
-	var jy := rng.randf_range(-0.28, 0.28) * cell_h
-	var cx := LEVEL_PATROL_X_MIN + (float(col) + 0.5) * cell_w + jx
-	var cy := LEVEL_PATROL_Y_MIN + (float(row) + 0.5) * cell_h + jy
-	cx = clampf(cx, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
-	cy = clampf(cy, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+	var cell_w := patrol_w / float(cols)
+	var cell_h := patrol_h / float(rows)
+	var cx := x0 + float(col) * cell_w + rng.randf_range(GUARD_GRID_CELL_FILL_MIN, GUARD_GRID_CELL_FILL_MAX) * cell_w
+	var cy := y0 + float(row) * cell_h + rng.randf_range(GUARD_GRID_CELL_FILL_MIN, GUARD_GRID_CELL_FILL_MAX) * cell_h
 	var spawn := Vector2(cx, cy)
-	if spawn.distance_to(START_ZONE_CENTER) < min_start_dist:
-		spawn.x = maxf(spawn.x, START_ZONE_RIGHT_EDGE + min_start_dist)
-		spawn.x = clampf(spawn.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
-	spawn = _guard_nudge_spawn_from_center_toward_goal(spawn)
+	spawn = _finalize_guard_world_position(spawn)
 	if allow_obstacle_overlap:
 		return spawn
-	return _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
+	spawn = _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
+	return _finalize_guard_world_position(spawn)
 
 
 func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
@@ -961,24 +1491,193 @@ func _guard_initial_spawn_position(rng: RandomNumberGenerator, guard_index: int,
 	return _guard_grid_spawn_position(rng, guard_index, grid_total, allow_obstacle_overlap, min_start_dist)
 
 
+func _guard_spawn_near_finish_goal(rng: RandomNumberGenerator, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
+	var fc := _finish_goal_center()
+	var bounds := _regular_guard_spawn_bounds()
+	var x0 := maxf(bounds.position.x, fc.x - 540.0)
+	var x1 := minf(bounds.position.x + bounds.size.x, fc.x + 45.0)
+	var y0 := maxf(bounds.position.y, fc.y - 230.0)
+	var y1 := minf(bounds.position.y + bounds.size.y, fc.y + 115.0)
+	var spawn := Vector2(rng.randf_range(x0, x1), rng.randf_range(y0, y1))
+	spawn = spawn.lerp(fc, GUARD_SPAWN_NEAR_FINISH_GOAL_PULL)
+	spawn.x = clampf(spawn.x, x0, x1)
+	spawn.y = clampf(spawn.y, y0, y1)
+	spawn = _finalize_guard_world_position(spawn)
+	if allow_obstacle_overlap:
+		return spawn
+	spawn = _resolve_point_outside_obstacles(spawn, GUARD_SPAWN_OBSTACLE_PAD, rng)
+	return _finalize_guard_world_position(spawn)
+
+
 func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	# Flying guards should be distributed across the map, but never near player spawn.
+	var patrol_x_min := _flying_guard_patrol_x_min()
 	for _i in 96:
 		var spawn := Vector2(
-			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
-			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+			rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
+			rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
 		)
 		if spawn.distance_to(START_ZONE_CENTER) >= GUARD_MIN_DISTANCE_FROM_START:
-			return _guard_nudge_spawn_from_center_toward_goal(spawn)
-	# Fallback clamps to the same safe min distance on X.
+			return _finalize_guard_world_position(spawn, false)
 	var fallback := Vector2(
-		rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
-		rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+		rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
+		rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
 	)
-	if fallback.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
-		fallback.x = maxf(fallback.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
-		fallback.x = clampf(fallback.x, LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
-	return _guard_nudge_spawn_from_center_toward_goal(fallback)
+	return _finalize_guard_world_position(fallback, false)
+
+
+func _sidescroll_patrol_x_min() -> float:
+	return SIDESCROLL_PATROL_MARGIN_X
+
+
+func _sidescroll_patrol_x_max() -> float:
+	return SIDESCROLL_WORLD_SIZE.x - SIDESCROLL_PATROL_MARGIN_X
+
+
+func _sidescroll_patrol_y_min() -> float:
+	return SIDESCROLL_PATROL_MARGIN_TOP_Y
+
+
+func _sidescroll_patrol_y_max() -> float:
+	return SIDESCROLL_WORLD_SIZE.y - SIDESCROLL_PATROL_MARGIN_BOTTOM_Y
+
+
+func _sidescroll_start_center() -> Vector2:
+	if level_sidescroll != null and level_sidescroll.has_method("get_spawn_position"):
+		return level_sidescroll.get_spawn_position()
+	return Vector2(160.0, SIDESCROLL_WORLD_SIZE.y - 120.0)
+
+
+func _sidescroll_guard_patrol_xy_center_weight(pos: Vector2) -> float:
+	var x_min := _sidescroll_patrol_x_min()
+	var x_max := _sidescroll_patrol_x_max()
+	var y_min := _sidescroll_patrol_y_min()
+	var y_max := _sidescroll_patrol_y_max()
+	var patrol_w := x_max - x_min
+	var patrol_h := y_max - y_min
+	if patrol_w <= 0.0 or patrol_h <= 0.0:
+		return 0.0
+	var nx := (pos.x - x_min) / patrol_w
+	var ny := (pos.y - y_min) / patrol_h
+	var wx := 1.0 - 2.0 * absf(nx - 0.5)
+	var wy := 1.0 - 2.0 * absf(ny - 0.5)
+	return clampf(wx, 0.0, 1.0) * clampf(wy, 0.0, 1.0)
+
+
+func _sidescroll_nudge_spawn_toward_goal(pos: Vector2) -> Vector2:
+	var w := _sidescroll_guard_patrol_xy_center_weight(pos)
+	if w <= 0.0:
+		return pos
+	var goal := _finish_goal_center()
+	var patrol_mid := Vector2(
+		(_sidescroll_patrol_x_min() + _sidescroll_patrol_x_max()) * 0.5,
+		(_sidescroll_patrol_y_min() + _sidescroll_patrol_y_max()) * 0.5
+	)
+	var to_goal := goal - patrol_mid
+	var len_sq := to_goal.length_squared()
+	if len_sq < 1.0:
+		to_goal = Vector2(1.0, 0.0)
+	else:
+		to_goal /= sqrt(len_sq)
+	var out := pos + to_goal * (SIDESCROLL_GUARD_SPAWN_CENTER_TO_GOAL_NUDGE * w)
+	return Vector2(
+		clampf(out.x, _sidescroll_patrol_x_min(), _sidescroll_patrol_x_max()),
+		clampf(out.y, _sidescroll_patrol_y_min(), _sidescroll_patrol_y_max())
+	)
+
+
+func _sidescroll_guard_grid_spawn_position(
+	rng: RandomNumberGenerator, grid_index: int, grid_total: int, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START
+) -> Vector2:
+	var patrol_w := _sidescroll_patrol_x_max() - _sidescroll_patrol_x_min()
+	var patrol_h := _sidescroll_patrol_y_max() - _sidescroll_patrol_y_min()
+	var n := maxi(1, grid_total)
+	var aspect := patrol_w / patrol_h
+	var cols := maxi(1, int(round(sqrt(float(n) * aspect))))
+	var rows := int(ceil(float(n) / float(cols)))
+	var cell_w := patrol_w / float(cols)
+	var cell_h := patrol_h / float(rows)
+	var col := grid_index % cols
+	var row := grid_index / cols
+	var jx := rng.randf_range(-0.28, 0.28) * cell_w
+	var jy := rng.randf_range(-0.28, 0.28) * cell_h
+	var cx := _sidescroll_patrol_x_min() + (float(col) + 0.5) * cell_w + jx
+	var cy := _sidescroll_patrol_y_min() + (float(row) + 0.5) * cell_h + jy
+	cx = clampf(cx, _sidescroll_patrol_x_min(), _sidescroll_patrol_x_max())
+	cy = clampf(cy, _sidescroll_patrol_y_min(), _sidescroll_patrol_y_max())
+	var spawn := Vector2(cx, cy)
+	var start_center := _sidescroll_start_center()
+	if spawn.distance_to(start_center) < min_start_dist:
+		spawn.x = maxf(spawn.x, start_center.x + min_start_dist)
+		spawn.x = clampf(spawn.x, _sidescroll_patrol_x_min(), _sidescroll_patrol_x_max())
+	return _sidescroll_nudge_spawn_toward_goal(spawn)
+
+
+func _sidescroll_flying_guard_spawn_position(rng: RandomNumberGenerator, guard_index: int) -> Vector2:
+	for _i in 96:
+		var spawn := _sidescroll_guard_grid_spawn_position(rng, guard_index, MISSION4_NUM_FLYING_GUARDS)
+		if spawn.distance_to(_sidescroll_start_center()) >= GUARD_MIN_DISTANCE_FROM_START:
+			return spawn
+	var fallback := _sidescroll_guard_grid_spawn_position(rng, guard_index, MISSION4_NUM_FLYING_GUARDS)
+	if fallback.distance_to(_sidescroll_start_center()) < GUARD_MIN_DISTANCE_FROM_START:
+		fallback.x = maxf(fallback.x, _sidescroll_start_center().x + GUARD_MIN_DISTANCE_FROM_START)
+		fallback.x = clampf(fallback.x, _sidescroll_patrol_x_min(), _sidescroll_patrol_x_max())
+	return _sidescroll_nudge_spawn_toward_goal(fallback)
+
+
+func _sidescroll_edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Vector2:
+	var x_min := _sidescroll_patrol_x_min()
+	var x_max := _sidescroll_patrol_x_max()
+	var y_min := _sidescroll_patrol_y_min()
+	var y_max := _sidescroll_patrol_y_max()
+	var patrol_w := x_max - x_min
+	var patrol_h := y_max - y_min
+	var band_w := maxf(60.0, patrol_w * GUARD_PATROL_EDGE_BAND_RATIO)
+	var band_h := maxf(60.0, patrol_h * GUARD_PATROL_EDGE_BAND_RATIO)
+	var p := Vector2(
+		rng.randf_range(x_min, x_max),
+		rng.randf_range(y_min, y_max)
+	)
+	if rng.randf() < GUARD_PATROL_EDGE_SAMPLE_CHANCE:
+		var edge_pick := rng.randi_range(0, 3)
+		match edge_pick:
+			0:
+				p = Vector2(
+					rng.randf_range(x_min, minf(x_max, x_min + band_w)),
+					rng.randf_range(y_min, y_max)
+				)
+			1:
+				p = Vector2(
+					rng.randf_range(maxf(x_min, x_max - band_w), x_max),
+					rng.randf_range(y_min, y_max)
+				)
+			2:
+				p = Vector2(
+					rng.randf_range(x_min, x_max),
+					rng.randf_range(y_min, minf(y_max, y_min + band_h))
+				)
+			_:
+				p = Vector2(
+					rng.randf_range(x_min, x_max),
+					rng.randf_range(maxf(y_min, y_max - band_h), y_max)
+				)
+	var start_center := _sidescroll_start_center()
+	if p.distance_to(start_center) < GUARD_MIN_DISTANCE_FROM_START:
+		p.x = maxf(p.x, start_center.x + GUARD_MIN_DISTANCE_FROM_START)
+	return Vector2(
+		clampf(p.x, x_min, x_max),
+		clampf(p.y, y_min, y_max)
+	)
+
+
+func _make_sidescroll_flying_guard_patrol_path(guard_index: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("m4_fly_guard") + guard_index * 19349663 + Time.get_ticks_msec()
+	var points: Array = []
+	points.append(_sidescroll_flying_guard_spawn_position(rng, guard_index))
+	for _j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
+		points.append(_sidescroll_edge_weighted_patrol_waypoint(rng))
+	return points
 
 
 func _make_guard_patrol_path(guard_index: int) -> Array:
@@ -992,34 +1691,36 @@ func _make_guard_patrol_path(guard_index: int) -> Array:
 	# First waypoint = spawn: grid for most guards; last GUARDS_SPAWN_NEAR_FINISH near the goal
 	points.append(_guard_initial_spawn_position(rng, guard_index, flying_guard))
 	for j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
-		points.append(_edge_weighted_patrol_waypoint(rng))
+		points.append(_edge_weighted_patrol_waypoint(rng, not flying_guard))
 	return points
 
 
 func _tower_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
-	var x_lo: float = maxf(TOWER_GUARD_SPAWN_X_MIN, LEVEL_PATROL_X_MIN)
+	var x_lo: float = maxf(TOWER_GUARD_SPAWN_X_MIN, _flying_guard_patrol_x_min())
 	var x_hi: float = LEVEL_PATROL_X_MAX
-	var base := Vector2(rng.randf_range(x_lo, x_hi), rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX))
-	base = _guard_nudge_spawn_from_center_toward_goal(base)
+	var base := Vector2(
+		rng.randf_range(x_lo, x_hi),
+		rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
+	)
 	var pos := _resolve_point_outside_obstacles(base, GUARD_SPAWN_OBSTACLE_PAD, rng)
 	pos.x = clampf(pos.x, x_lo, x_hi)
-	pos.y = clampf(pos.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
-	return pos
+	pos.y = clampf(pos.y, _regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
+	return _finalize_guard_world_position(pos, false)
 
 
-func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Vector2:
-	var x_min := LEVEL_PATROL_X_MIN
+func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator, regular_guard: bool = true) -> Vector2:
 	var x_max := LEVEL_PATROL_X_MAX
-	var y_min := LEVEL_PATROL_Y_MIN
 	var y_max := LEVEL_PATROL_Y_MAX
-	var patrol_w := x_max - x_min
-	var patrol_h := y_max - y_min
-	var band_w := maxf(60.0, patrol_w * GUARD_PATROL_EDGE_BAND_RATIO)
-	var band_h := maxf(60.0, patrol_h * GUARD_PATROL_EDGE_BAND_RATIO)
+	var x_min := _regular_guard_spawn_x_min() if regular_guard else _flying_guard_patrol_x_min()
+	var y_min := _regular_guard_spawn_y_min() if regular_guard else LEVEL_PATROL_Y_MIN
 	var p := Vector2(
 		rng.randf_range(x_min, x_max),
 		rng.randf_range(y_min, y_max)
 	)
+	var patrol_w := x_max - x_min
+	var patrol_h := y_max - y_min
+	var band_w := maxf(60.0, patrol_w * GUARD_PATROL_EDGE_BAND_RATIO)
+	var band_h := maxf(60.0, patrol_h * GUARD_PATROL_EDGE_BAND_RATIO)
 	if rng.randf() < GUARD_PATROL_EDGE_SAMPLE_CHANCE:
 		var edge_pick := rng.randi_range(0, 3)
 		match edge_pick:
@@ -1044,11 +1745,11 @@ func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Vector2:
 					rng.randf_range(maxf(y_min, y_max - band_h), y_max)
 				)
 	# Keep non-flying patrol waypoints away from player spawn lane.
-	if p.distance_to(START_ZONE_CENTER) < GUARD_MIN_DISTANCE_FROM_START:
-		p.x = maxf(p.x, START_ZONE_RIGHT_EDGE + GUARD_MIN_DISTANCE_FROM_START)
-	return Vector2(
-		clampf(p.x, x_min, x_max),
-		clampf(p.y, y_min, y_max)
+	x_min = _regular_guard_spawn_x_min() if regular_guard else _flying_guard_patrol_x_min()
+	y_min = _regular_guard_spawn_y_min() if regular_guard else LEVEL_PATROL_Y_MIN
+	return _finalize_guard_world_position(
+		Vector2(clampf(p.x, x_min, x_max), clampf(p.y, y_min, y_max)),
+		regular_guard
 	)
 
 
@@ -1058,14 +1759,17 @@ func _spawn_pedestrians() -> void:
 	const N := 15
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
+	var patrol_x_min := _topdown_patrol_x_min()
 	for i in N:
 		var ped := PEDESTRIAN_SCENE.instantiate()
 		ped.name = "Pedestrian%d" % i
 		var base := Vector2(
-			rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+			rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
 			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
 		)
-		ped.position = _resolve_point_outside_obstacles(base, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
+		ped.position = _finalize_topdown_world_position(
+			_resolve_point_outside_obstacles(base, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
+		)
 		ped.set_multiplayer_authority(1)
 		pedestrians_container.add_child(ped)
 
@@ -1285,13 +1989,16 @@ func _physics_process(_delta: float) -> void:
 		return
 	if multiplayer.is_server():
 		_process_delayed_guard_effect_tasks()
-		_update_dropped_briefcase_pickup()
-		_update_envelope_pickups()
-		_check_player_pedestrian_touch_effects()
-		_check_mission_time_limit()
+		if not _is_mission_sidescroll():
+			_update_dropped_briefcase_pickup()
+			_update_envelope_pickups()
+			_check_player_pedestrian_touch_effects()
+			_check_hunter_contact()
+			_check_finish_ambush_hunters()
+		if _uses_manhole_sidescroll():
+			_check_manhole_portal_entries()
 		_check_guard_sight()
-		_check_hunter_contact()
-		_check_finish_ambush_hunters()
+		_check_mission_time_limit()
 		_check_game_failed()
 		if _game_started and Time.get_ticks_msec() >= _next_random_swivel_time_msec:
 			_try_trigger_random_guard_swivel()
@@ -1305,7 +2012,8 @@ func _physics_process(_delta: float) -> void:
 		if _npc_sync_tick % sync_interval == 0:
 			_sync_npcs_to_clients()
 	else:
-		_client_check_local_envelope_pickups()
+		if not _is_mission_sidescroll():
+			_client_check_local_envelope_pickups()
 
 
 func _update_camera_follow_local_player() -> void:
@@ -1321,7 +2029,20 @@ func _update_camera_follow_local_player() -> void:
 
 func _update_ui() -> void:
 	var mission: int = Lobby.selected_mission
-	mission_label.text = "Mission %d" % mission
+	if _is_mission_sidescroll():
+		mission_label.text = "Mission 4 — Lode Runner climb (goal: top-right)"
+	else:
+		mission_label.text = "Mission %d" % mission
+	if envelope_counts_label:
+		envelope_counts_label.visible = not _is_mission_sidescroll()
+	if hybrid_envelope_count_label:
+		var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
+		var show_hybrid_env: bool = (
+			not _is_mission_sidescroll()
+			and mission == 3
+			and _peer_is_hybrid(local_id)
+		)
+		hybrid_envelope_count_label.visible = show_hybrid_env
 	if mission_timer_label:
 		if _game_failed:
 			mission_timer_label.text = "0:00"
@@ -1342,7 +2063,8 @@ func _update_ui() -> void:
 			else:
 				_mission_timer_last_flash_total_sec = -1
 		else:
-			mission_timer_label.text = "3:00"
+			var limit_sec: int = int(_mission_time_limit_sec())
+			mission_timer_label.text = "%d:%02d" % [limit_sec / 60, limit_sec % 60]
 			_mission_timer_last_flash_total_sec = -1
 	if envelope_counts_label:
 		envelope_counts_label.text = _envelope_counts_label_text()
@@ -1362,7 +2084,55 @@ func _update_ui() -> void:
 	var local_state_name: String = _resolve_local_duty_state_name(local_id, local_player)
 	if duty_state_label:
 		duty_state_label.text = "State: %s" % local_state_name
-	if local_player and local_player.get("strikes") != null:
+	if _is_mission_sidescroll():
+		if _endurance_bar:
+			_endurance_bar.visible = false
+		if _endurance_label:
+			_endurance_label.visible = false
+		if local_player and local_player.get("strikes") != null:
+			var max_s_m4: int = 3
+			if local_player.get("elimination_strike_threshold") != null:
+				max_s_m4 = local_player.elimination_strike_threshold
+			if strikes_label:
+				strikes_label.text = (
+					"Strikes: %d/%d · Arrows move · Space jump · Up/Down ladders"
+					% [local_player.strikes, max_s_m4]
+				)
+			if local_player.get("eliminated") and local_player.eliminated:
+				status_label.text = "Eliminated"
+				status_label.show()
+			else:
+				status_label.text = ""
+				status_label.hide()
+		else:
+			if strikes_label:
+				strikes_label.text = "Strikes: 0/3 · Arrows move · Space jump · Up/Down ladders"
+			status_label.hide()
+	elif _uses_manhole_sidescroll() and _local_player_in_manhole_sidescroll():
+		if _endurance_bar:
+			_endurance_bar.visible = false
+		if _endurance_label:
+			_endurance_label.visible = false
+		if local_player and local_player.get("strikes") != null:
+			var max_s_mh: int = 3
+			if local_player.get("elimination_strike_threshold") != null:
+				max_s_mh = local_player.elimination_strike_threshold
+			if strikes_label:
+				strikes_label.text = (
+					"Manhole tunnel · Strikes: %d/%d · Arrows · Space jump · Up/Down ladders"
+					% [local_player.strikes, max_s_mh]
+				)
+			if local_player.get("eliminated") and local_player.eliminated:
+				status_label.text = "Eliminated"
+				status_label.show()
+			else:
+				status_label.text = ""
+				status_label.hide()
+		else:
+			if strikes_label:
+				strikes_label.text = "Manhole tunnel · Arrows · Space jump · Up/Down ladders"
+			status_label.hide()
+	elif local_player and local_player.get("strikes") != null:
 		var max_s: int = 3
 		if local_player.get("elimination_strike_threshold") != null:
 			max_s = local_player.elimination_strike_threshold
@@ -1376,7 +2146,7 @@ func _update_ui() -> void:
 	else:
 		strikes_label.text = "Strikes: 0/3"
 		status_label.hide()
-	if _endurance_bar and _endurance_label and local_player:
+	if not _is_mission_sidescroll() and not _local_player_in_manhole_sidescroll() and _endurance_bar and _endurance_label and local_player:
 		var endurance_ratio: float = local_player.get("sprint_endurance_ratio")
 		var exhausted: bool = local_player.get("sprint_exhausted")
 		var sprint_held := Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
@@ -1415,7 +2185,8 @@ func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String
 	return "Active"
 
 
-func _collect_npc_sync_state(include_view_cones: bool) -> Dictionary:
+func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "all") -> Dictionary:
+	var guard_names: Array = []
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
@@ -1426,32 +2197,44 @@ func _collect_npc_sync_state(include_view_cones: bool) -> Dictionary:
 	var ped_rotations: Array = []
 	var ped_is_hunter: Array = []
 	for g in guards_container.get_children():
-		if is_instance_valid(g):
-			guard_positions.append(g.position)
-			guard_rotations.append(g.rotation)
-			if g.has_method("is_elite_orange_guard"):
-				guard_is_elite.append(g.is_elite_orange_guard())
+		if not is_instance_valid(g):
+			continue
+		var is_manhole := g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+		match guard_filter:
+			"topdown":
+				if is_manhole:
+					continue
+			"manhole":
+				if not is_manhole:
+					continue
+		guard_names.append(g.name)
+		guard_positions.append(g.position)
+		guard_rotations.append(g.rotation)
+		if g.has_method("is_elite_orange_guard"):
+			guard_is_elite.append(g.is_elite_orange_guard())
+		else:
+			guard_is_elite.append(false)
+		if g.has_method("is_flying_guard"):
+			guard_is_flying.append(g.is_flying_guard())
+		else:
+			guard_is_flying.append(false)
+		if g.has_method("is_tower_guard"):
+			guard_is_tower.append(g.is_tower_guard())
+		else:
+			guard_is_tower.append(false)
+		if include_view_cones:
+			if g.has_method("get_view_cone_polygon_for_network"):
+				guard_view_cones.append(g.get_view_cone_polygon_for_network())
 			else:
-				guard_is_elite.append(false)
-			if g.has_method("is_flying_guard"):
-				guard_is_flying.append(g.is_flying_guard())
-			else:
-				guard_is_flying.append(false)
-			if g.has_method("is_tower_guard"):
-				guard_is_tower.append(g.is_tower_guard())
-			else:
-				guard_is_tower.append(false)
-			if include_view_cones:
-				if g.has_method("get_view_cone_polygon_for_network"):
-					guard_view_cones.append(g.get_view_cone_polygon_for_network())
-				else:
-					guard_view_cones.append(PackedVector2Array())
-	for p in pedestrians_container.get_children():
-		if is_instance_valid(p):
-			ped_positions.append(p.position)
-			ped_rotations.append(p.rotation)
-			ped_is_hunter.append(p.get("is_hunter"))
+				guard_view_cones.append(PackedVector2Array())
+	if guard_filter != "manhole":
+		for p in pedestrians_container.get_children():
+			if is_instance_valid(p):
+				ped_positions.append(p.position)
+				ped_rotations.append(p.rotation)
+				ped_is_hunter.append(p.get("is_hunter"))
 	return {
+		"guard_names": guard_names,
 		"guard_positions": guard_positions,
 		"guard_rotations": guard_rotations,
 		"guard_is_elite": guard_is_elite,
@@ -1464,10 +2247,92 @@ func _collect_npc_sync_state(include_view_cones: bool) -> Dictionary:
 	}
 
 
+func _should_ignore_npc_sync_batch(realm_batch: int) -> bool:
+	if multiplayer.is_server():
+		return true
+	if not _uses_manhole_sidescroll() or _is_mission_sidescroll():
+		return false
+	var in_manhole := _local_player_in_manhole_sidescroll()
+	if realm_batch == 0 and in_manhole:
+		return true
+	if realm_batch == 1 and not in_manhole:
+		return true
+	return false
+
+
 func _sync_npcs_to_clients() -> void:
 	var sync_view_cones := _npc_sync_tick % NPC_VIEW_CONE_SYNC_INTERVAL_TICKS == 0
-	var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones)
+	if _uses_manhole_sidescroll() and not _is_mission_sidescroll():
+		var topdown_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "topdown")
+		sync_npc_transforms.rpc(
+			topdown_sync["guard_names"],
+			topdown_sync["guard_positions"],
+			topdown_sync["guard_rotations"],
+			topdown_sync["guard_is_elite"],
+			topdown_sync["guard_is_flying"],
+			topdown_sync["guard_is_tower"],
+			topdown_sync["guard_view_cones"],
+			topdown_sync["ped_positions"],
+			topdown_sync["ped_rotations"],
+			topdown_sync["ped_is_hunter"],
+			sync_view_cones,
+			0
+		)
+		if _any_peer_in_manhole_sidescroll():
+			var manhole_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "manhole")
+			for peer_id in _peer_ids_in_manhole_sidescroll():
+				sync_npc_transforms.rpc_id(
+					peer_id,
+					manhole_sync["guard_names"],
+					manhole_sync["guard_positions"],
+					manhole_sync["guard_rotations"],
+					manhole_sync["guard_is_elite"],
+					manhole_sync["guard_is_flying"],
+					manhole_sync["guard_is_tower"],
+					manhole_sync["guard_view_cones"],
+					manhole_sync["ped_positions"],
+					manhole_sync["ped_rotations"],
+					manhole_sync["ped_is_hunter"],
+					sync_view_cones,
+					1
+				)
+		if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
+			if not sync_view_cones:
+				topdown_sync = _collect_npc_sync_state(true, "topdown")
+			sync_npc_transforms_keyframe.rpc(
+				topdown_sync["guard_names"],
+				topdown_sync["guard_positions"],
+				topdown_sync["guard_rotations"],
+				topdown_sync["guard_is_elite"],
+				topdown_sync["guard_is_flying"],
+				topdown_sync["guard_is_tower"],
+				topdown_sync["guard_view_cones"],
+				topdown_sync["ped_positions"],
+				topdown_sync["ped_rotations"],
+				topdown_sync["ped_is_hunter"],
+				0
+			)
+			if _any_peer_in_manhole_sidescroll():
+				var manhole_keyframe: Dictionary = _collect_npc_sync_state(true, "manhole")
+				for peer_id in _peer_ids_in_manhole_sidescroll():
+					sync_npc_transforms_keyframe.rpc_id(
+						peer_id,
+						manhole_keyframe["guard_names"],
+						manhole_keyframe["guard_positions"],
+						manhole_keyframe["guard_rotations"],
+						manhole_keyframe["guard_is_elite"],
+						manhole_keyframe["guard_is_flying"],
+						manhole_keyframe["guard_is_tower"],
+						manhole_keyframe["guard_view_cones"],
+						manhole_keyframe["ped_positions"],
+						manhole_keyframe["ped_rotations"],
+						manhole_keyframe["ped_is_hunter"],
+						1
+					)
+		return
+	var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "all")
 	sync_npc_transforms.rpc(
+		npc_sync["guard_names"],
 		npc_sync["guard_positions"],
 		npc_sync["guard_rotations"],
 		npc_sync["guard_is_elite"],
@@ -1477,13 +2342,15 @@ func _sync_npcs_to_clients() -> void:
 		npc_sync["ped_positions"],
 		npc_sync["ped_rotations"],
 		npc_sync["ped_is_hunter"],
-		sync_view_cones
+		sync_view_cones,
+		0
 	)
 	# Periodic reliable keyframe corrects drift after packet loss (always includes view cones).
 	if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
 		if not sync_view_cones:
-			npc_sync = _collect_npc_sync_state(true)
+			npc_sync = _collect_npc_sync_state(true, "all")
 		sync_npc_transforms_keyframe.rpc(
+			npc_sync["guard_names"],
 			npc_sync["guard_positions"],
 			npc_sync["guard_rotations"],
 			npc_sync["guard_is_elite"],
@@ -1492,12 +2359,14 @@ func _sync_npcs_to_clients() -> void:
 			npc_sync["guard_view_cones"],
 			npc_sync["ped_positions"],
 			npc_sync["ped_rotations"],
-			npc_sync["ped_is_hunter"]
+			npc_sync["ped_is_hunter"],
+			0
 		)
 
 
 @rpc("unreliable_ordered")
 func sync_npc_transforms(
+	guard_names: Array,
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
@@ -1507,9 +2376,13 @@ func sync_npc_transforms(
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array,
-	sync_view_cones: bool = true
+	sync_view_cones: bool = true,
+	realm_batch: int = 0
 ) -> void:
+	if _should_ignore_npc_sync_batch(realm_batch):
+		return
 	_apply_npc_transforms(
+		guard_names,
 		guard_positions,
 		guard_rotations,
 		guard_is_elite,
@@ -1519,37 +2392,14 @@ func sync_npc_transforms(
 		ped_positions,
 		ped_rotations,
 		ped_is_hunter,
-		sync_view_cones
+		sync_view_cones,
+		realm_batch
 	)
 
 
 @rpc("reliable")
 func sync_npc_transforms_keyframe(
-	guard_positions: PackedVector2Array,
-	guard_rotations: Array,
-	guard_is_elite: Array,
-	guard_is_flying: Array,
-	guard_is_tower: Array,
-	guard_view_cones: Array,
-	ped_positions: PackedVector2Array,
-	ped_rotations: Array,
-	ped_is_hunter: Array
-) -> void:
-	_apply_npc_transforms(
-		guard_positions,
-		guard_rotations,
-		guard_is_elite,
-		guard_is_flying,
-		guard_is_tower,
-		guard_view_cones,
-		ped_positions,
-		ped_rotations,
-		ped_is_hunter,
-		true
-	)
-
-
-func _apply_npc_transforms(
+	guard_names: Array,
 	guard_positions: PackedVector2Array,
 	guard_rotations: Array,
 	guard_is_elite: Array,
@@ -1559,40 +2409,77 @@ func _apply_npc_transforms(
 	ped_positions: PackedVector2Array,
 	ped_rotations: Array,
 	ped_is_hunter: Array,
-	sync_view_cones: bool = true
+	realm_batch: int = 0
+) -> void:
+	if _should_ignore_npc_sync_batch(realm_batch):
+		return
+	_apply_npc_transforms(
+		guard_names,
+		guard_positions,
+		guard_rotations,
+		guard_is_elite,
+		guard_is_flying,
+		guard_is_tower,
+		guard_view_cones,
+		ped_positions,
+		ped_rotations,
+		ped_is_hunter,
+		true,
+		realm_batch
+	)
+
+
+func _apply_npc_transforms(
+	guard_names: Array,
+	guard_positions: PackedVector2Array,
+	guard_rotations: Array,
+	guard_is_elite: Array,
+	guard_is_flying: Array,
+	guard_is_tower: Array,
+	guard_view_cones: Array,
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array,
+	sync_view_cones: bool = true,
+	realm_batch: int = 0
 ) -> void:
 	if multiplayer.is_server():
 		return
-	var guards := guards_container.get_children()
-	for i in guards.size():
-		if i < guard_positions.size() and is_instance_valid(guards[i]):
-			var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
-			var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
-			var tower := bool(guard_is_tower[i]) if i < guard_is_tower.size() else false
-			var cone_poly := PackedVector2Array()
-			if i < guard_view_cones.size():
-				var raw_cone: Variant = guard_view_cones[i]
-				if raw_cone is PackedVector2Array:
-					cone_poly = raw_cone as PackedVector2Array
-			if guards[i].has_method("apply_remote_state"):
-				guards[i].apply_remote_state(
-					guard_positions[i],
-					float(guard_rotations[i]),
-					elite,
-					flying,
-					cone_poly,
-					tower,
-					sync_view_cones
-				)
-			else:
-				guards[i].position = guard_positions[i]
-				guards[i].rotation = guard_rotations[i]
-				if guards[i].has_method("set_tower_guard"):
-					guards[i].set_tower_guard(tower)
-				if not tower and guards[i].has_method("set_elite_orange"):
-					guards[i].set_elite_orange(elite)
-				if not tower and guards[i].has_method("set_flying_guard"):
-					guards[i].set_flying_guard(flying)
+	for i in guard_names.size():
+		if i >= guard_positions.size():
+			break
+		var g: Node = guards_container.get_node_or_null(str(guard_names[i]))
+		if g == null or not is_instance_valid(g):
+			continue
+		var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
+		var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
+		var tower := bool(guard_is_tower[i]) if i < guard_is_tower.size() else false
+		var cone_poly := PackedVector2Array()
+		if i < guard_view_cones.size():
+			var raw_cone: Variant = guard_view_cones[i]
+			if raw_cone is PackedVector2Array:
+				cone_poly = raw_cone as PackedVector2Array
+		if g.has_method("apply_remote_state"):
+			g.apply_remote_state(
+				guard_positions[i],
+				float(guard_rotations[i]),
+				elite,
+				flying,
+				cone_poly,
+				tower,
+				sync_view_cones
+			)
+		else:
+			g.position = guard_positions[i]
+			g.rotation = guard_rotations[i]
+			if g.has_method("set_tower_guard"):
+				g.set_tower_guard(tower)
+			if not tower and g.has_method("set_elite_orange"):
+				g.set_elite_orange(elite)
+			if not tower and g.has_method("set_flying_guard"):
+				g.set_flying_guard(flying)
+	if realm_batch == 1:
+		return
 	var peds := pedestrians_container.get_children()
 	for i in peds.size():
 		if i < ped_positions.size() and is_instance_valid(peds[i]):
@@ -1619,6 +2506,15 @@ const GUARD_SIGHT_BATCH_SIZE := 10
 var _guard_sight_batch_offset: int = 0
 
 
+func _guard_matches_player_realm(guard: Node, player_realm: int) -> bool:
+	if _is_mission_sidescroll():
+		return true
+	var manhole_guard := guard.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+	if _uses_manhole_sidescroll():
+		return manhole_guard == (player_realm == PlayerRealm.MANHOLE_SIDESCROLL)
+	return not manhole_guard
+
+
 func _check_guard_sight() -> void:
 	var space := get_world_2d().direct_space_state
 	var exclude_rids: Array[RID] = _npc_sight_exclude_rids_cached()
@@ -1642,11 +2538,15 @@ func _check_guard_sight() -> void:
 		var guard = guards[gi]
 		if not is_instance_valid(guard):
 			continue
+		if guard.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP) and not _any_peer_in_manhole_sidescroll():
+			continue
 		if (not (guard.has_method("is_flying_guard") and guard.is_flying_guard())) and _is_guard_inside_obstacle(guard):
 			continue
 		var guard_pos: Vector2 = guard.global_position
 		for player in active_players:
 			var peer_id := int(player.name)
+			if not _guard_matches_player_realm(guard, _player_realm_for_peer(peer_id)):
+				continue
 			var to_player: Vector2 = player.global_position - guard_pos
 			var dist := to_player.length()
 			var sight_limit: float = GUARD_SIGHT_RANGE
@@ -2951,19 +3851,38 @@ func set_briefcase_carrier(peer_id: int) -> void:
 	_set_briefcase_carrier_internal(peer_id)
 
 
+func _sidescroll_spawn_position(spawn_index: int) -> Vector2:
+	var base := Vector2(160.0, 1320.0)
+	if level_sidescroll != null and level_sidescroll.has_method("get_spawn_position"):
+		base = level_sidescroll.get_spawn_position()
+	return _clamp_sidescroll_spawn_position(base + Vector2(float(spawn_index) * 44.0, 0.0))
+
+
+func _clamp_sidescroll_spawn_position(pos: Vector2) -> Vector2:
+	return Vector2(
+		clampf(pos.x, PLAYER_SPAWN_MARGIN, SIDESCROLL_WORLD_SIZE.x - PLAYER_SPAWN_MARGIN),
+		clampf(pos.y, PLAYER_SPAWN_MARGIN, SIDESCROLL_WORLD_SIZE.y - PLAYER_SPAWN_MARGIN)
+	)
+
+
 func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	if players_container.has_node(str(peer_id)):
 		return
 	var player := PLAYER_SCENE.instantiate()
 	player.name = str(peer_id)
-	var first_spawn := _clamp_player_spawn_position(START_ZONE_CENTER + SPAWN_OFFSETS[0])
-	var slot_index := spawn_index
-	if slot_index >= MULTIPLAYER_SPAWN_OFFSETS.size():
-		slot_index = MULTIPLAYER_SPAWN_OFFSETS.size() - 1
-	var slot: Vector2 = MULTIPLAYER_SPAWN_OFFSETS[slot_index]
-	var preferred_spawn: Vector2 = _clamp_player_spawn_position(first_spawn + slot * PLAYER_SPAWN_SEPARATION)
-	var spawn_pos: Vector2 = _resolve_spawn_position(preferred_spawn, first_spawn)
-	player.position = _clamp_player_spawn_position(spawn_pos)
+	var spawn_pos: Vector2
+	if _is_mission_sidescroll():
+		spawn_pos = _sidescroll_spawn_position(spawn_index)
+	else:
+		var first_spawn := _clamp_player_spawn_position(START_ZONE_CENTER + SPAWN_OFFSETS[0])
+		var slot_index := spawn_index
+		if slot_index >= MULTIPLAYER_SPAWN_OFFSETS.size():
+			slot_index = MULTIPLAYER_SPAWN_OFFSETS.size() - 1
+		var slot: Vector2 = MULTIPLAYER_SPAWN_OFFSETS[slot_index]
+		var preferred_spawn: Vector2 = _clamp_player_spawn_position(first_spawn + slot * PLAYER_SPAWN_SEPARATION)
+		spawn_pos = _resolve_spawn_position(preferred_spawn, first_spawn)
+		spawn_pos = _clamp_player_spawn_position(spawn_pos)
+	player.position = spawn_pos
 	_used_spawn_positions.append(player.position)
 	players_container.add_child(player, true)
 	var player_info: Dictionary = Lobby.players.get(peer_id, {})

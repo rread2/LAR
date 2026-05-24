@@ -532,7 +532,7 @@ func _on_game_mode_updated(_single_mission_enabled: bool) -> void:
 
 func _on_mission_selection_updated(selected_mission_id: int) -> void:
 	if is_instance_valid(mission_option):
-		mission_option.selected = clampi(selected_mission_id, 1, 3) - 1
+		mission_option.selected = clampi(selected_mission_id, 1, 4) - 1
 
 
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:

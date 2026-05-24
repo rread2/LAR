@@ -74,11 +74,12 @@ visible = false
 [node name="MissionOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 visible = false
-item_count = 3
+item_count = 4
 selected_index = 0
 popup/item_0/text = "Mission 1 (one player to finish)"
 popup/item_1/text = "Mission 2 (briefcase to finish)"
 popup/item_2/text = "Mission 3 (briefcase + two Active to finish)"
+popup/item_3/text = "Mission 4 (sidescroller — reach top-right goal)"
 
 [node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2

@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" uid="uid://cybwq3oq324lw" path="res://game.gd" id="1_game"]
 [ext_resource type="PackedScene" uid="uid://level1scene" path="res://level.tscn" id="2_level"]
+[ext_resource type="PackedScene" uid="uid://levelsidescroll1" path="res://level_sidescroll.tscn" id="7_sidescroll"]
 [ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
 [ext_resource type="PackedScene" uid="uid://pedestrian1scene" path="res://pedestrian.tscn" id="4_pedestrian"]
 [ext_resource type="Shader" path="res://fog_of_war.gdshader" id="5_fog_shader"]
@@ -14,6 +15,9 @@ shader = ExtResource("5_fog_shader")
 script = ExtResource("1_game")
 
 [node name="Level" parent="." instance=ExtResource("2_level")]
+
+[node name="LevelSidescroll" parent="." instance=ExtResource("7_sidescroll")]
+visible = false
 
 [node name="Guards" type="Node2D" parent="."]
 
