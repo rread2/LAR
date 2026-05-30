@@ -41,6 +41,7 @@ var _player_realm: Dictionary = {}
 var _manhole_portals_root: Node2D = null
 var _manhole_left_position := Vector2(320.0, 720.0)
 var _manhole_right_position := Vector2(6680.0, 720.0)
+var _manhole_portal_cooldown_until_msec: Dictionary = {}
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
@@ -87,16 +88,33 @@ const IMMUNITY_MSEC := 4000
 const MISSION4_TIME_LIMIT_SEC := 300.0
 const SIDESCROLL_WORLD_SIZE := Vector2(2800.0, 1600.0)
 const MISSION4_NUM_FLYING_GUARDS := 16
+const MISSION4_NUM_SIDE_GUARDS := 5
+const MANHOLE_NUM_FLYING_GUARDS := 14
+const MANHOLE_NUM_SIDE_GUARDS := 5
+const SIDE_GUARD_SPAWN_GRID_COLS := 4
+const SIDE_GUARD_SPAWN_GRID_ROWS := 4
 const MANHOLE_PORTAL_RADIUS := 55.0
+const MANHOLE_PORTAL_COOLDOWN_MSEC := 900
 const MANHOLE_PORTAL_SCRIPT := preload("res://manhole_portal.gd")
 const MANHOLE_SIDESCROLL_GUARD_GROUP := "manhole_sidescroll_guard"
+const MANHOLE_SIDESCROLL_GUARD_NAME_PREFIX := "ManholeFlyGuard"
+const MANHOLE_TOWER_GUARD_NAME := "ManholeTowerGuard"
+const MANHOLE_TOWER_GUARD_NAME_PREFIX := "ManholeTowerGuard"
+const MANHOLE_SIDESCROLL_TOWER_GUARD_CHANCE := 0.2
+const MANHOLE_SIDESCROLL_PED_GROUP := "manhole_sidescroll_ped"
+const SIDESCROLL_HUNTER_GROUP := "sidescroll_hunter"
+const MANHOLE_NUM_SIDESCROLL_PEDESTRIANS := 5
+const NUM_SIDESCROLL_HUNTERS_ON_ACTIVATION := 5
+const HUNTERS_PER_PLAYER_ON_ACTIVATION := 2
+const SIDESCROLL_SIDE_GUARD_GROUP := "sidescroll_side_guard"
+const SIDE_GUARD_NAME_PREFIX := "SideGuard"
 const MANHOLE_SIDESCROLL_WORLD_MARGIN := 12.0
 enum PlayerRealm { TOPDOWN, MANHOLE_SIDESCROLL }
 const SIDESCROLL_PATROL_MARGIN_X := 48.0
 const SIDESCROLL_PATROL_MARGIN_TOP_Y := 96.0
 const SIDESCROLL_PATROL_MARGIN_BOTTOM_Y := 48.0
 ## Mission 3: combined hybrid envelope pickups unlock hunter activation (T) for Hybrid Support.
-const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 7
+const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 10
 
 # Playing area (level) bounds for guard patrol waypoints (X +30%)
 const LEVEL_PATROL_X_MIN := 780.0
@@ -203,6 +221,11 @@ var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _delayed_guard_effect_tasks: Array = []
 var _player_touching_pedestrian_prev: Dictionary = {}
 var _player_envelope_counts: Dictionary = {}
+var _saved_topdown_envelope_positions: Array = []
+## Sidescroll layout indices (0..N-1) already collected this match; persists across manhole trips.
+var _collected_sidescroll_envelope_indices: Dictionary = {}
+## Match seed for sidescroll flying-guard patrol paths (stable once sidescroller first loads).
+var _sidescroll_guard_path_seed: int = 0
 var _mission_deadline_msec: int = 0
 var _mission_timer_last_flash_total_sec: int = -1
 var _npc_sync_tick: int = 0
@@ -441,20 +464,31 @@ func _peer_ids_in_manhole_sidescroll() -> Array:
 	return ids
 
 
+func _pregenerate_manhole_sidescroll_layout() -> void:
+	## Build procedural sidescroll geometry at match start so the first manhole entry does not hitch.
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll() or _is_mission_sidescroll():
+		return
+	if level_sidescroll == null or not level_sidescroll.has_method("ensure_layout_ready"):
+		return
+	level_sidescroll.ensure_layout_ready()
+
+
 func _ensure_manhole_tunnel_active() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	if level_sidescroll != null and level_sidescroll.has_method("ensure_layout_ready"):
-		level_sidescroll.ensure_layout_ready()
+	_pregenerate_manhole_sidescroll_layout()
 	if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
 		set_sidescroll_finish_zone_position.rpc(level_sidescroll.get_finish_position())
+	_spawn_sidescroll_envelopes()
 	_ensure_manhole_sidescroll_guards_spawned()
+	_ensure_sidescroll_side_guards_spawned()
+	_ensure_manhole_sidescroll_pedestrians_spawned()
 
 
 func _deactivate_manhole_tunnel() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	_despawn_manhole_sidescroll_guards()
+	_restore_topdown_envelopes()
 
 
 func _update_manhole_tunnel_state() -> void:
@@ -466,6 +500,160 @@ func _update_manhole_tunnel_state() -> void:
 		_deactivate_manhole_tunnel()
 
 
+func _ensure_manhole_sidescroll_pedestrians_spawned() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	for p in pedestrians_container.get_children():
+		if is_instance_valid(p) and p.is_in_group(MANHOLE_SIDESCROLL_PED_GROUP):
+			return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for i in MANHOLE_NUM_SIDESCROLL_PEDESTRIANS:
+		var pos := _sidescroll_guard_grid_spawn_position(
+			rng,
+			i,
+			MANHOLE_NUM_SIDESCROLL_PEDESTRIANS,
+			0.0
+		)
+		var ped := PEDESTRIAN_SCENE.instantiate()
+		ped.name = "ManholePedestrian%d" % i
+		ped.global_position = pos
+		pedestrians_container.add_child(ped)
+		ped.add_to_group(MANHOLE_SIDESCROLL_PED_GROUP)
+		ped.set_multiplayer_authority(1)
+		if ped.has_method("apply_sidescroll_realm"):
+			ped.apply_sidescroll_realm(true)
+
+
+func _is_manhole_sidescroll_pedestrian_node(node: Node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	return (
+		node.is_in_group(MANHOLE_SIDESCROLL_PED_GROUP)
+		or str(node.name).begins_with("ManholePedestrian")
+	)
+
+
+func _is_sidescroll_hunter_node(node: Node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	return node.is_in_group(SIDESCROLL_HUNTER_GROUP) or (
+		_is_manhole_sidescroll_pedestrian_node(node) and bool(node.get("is_hunter"))
+	)
+
+
+func _pedestrian_eligible_for_topdown_hunter_conversion(ped: Node) -> bool:
+	return is_instance_valid(ped) and not _is_manhole_sidescroll_pedestrian_node(ped)
+
+
+func _activate_sidescroll_hunters_on_t() -> void:
+	if not _uses_manhole_sidescroll():
+		return
+	# Spawn manhole pedestrians in the sidescroller if the tunnel has not been entered yet.
+	_ensure_manhole_sidescroll_pedestrians_spawned()
+	var candidates: Array = []
+	for child in pedestrians_container.get_children():
+		var ped: Node2D = child as Node2D
+		if ped == null or not is_instance_valid(ped):
+			continue
+		if not _is_manhole_sidescroll_pedestrian_node(ped):
+			continue
+		if ped.get("is_hunter"):
+			continue
+		candidates.append(ped)
+	if candidates.is_empty():
+		return
+	candidates.shuffle()
+	var count: int = mini(NUM_SIDESCROLL_HUNTERS_ON_ACTIVATION, candidates.size())
+	var spawn_items: Array = []
+	for i in range(count):
+		var ped: Node2D = candidates[i]
+		if not ped.is_in_group(SIDESCROLL_HUNTER_GROUP):
+			ped.add_to_group(SIDESCROLL_HUNTER_GROUP)
+		if ped.has_method("apply_sidescroll_realm"):
+			ped.apply_sidescroll_realm(true)
+		ped.become_hunter()
+		var nearest: Node2D = _get_nearest_non_eliminated_player_for_sidescroll_hunter(
+			ped.global_position
+		)
+		if nearest and ped.has_method("set_chase_target"):
+			ped.set_chase_target(nearest)
+		spawn_items.append({"name": ped.name, "x": ped.position.x, "y": ped.position.y})
+	sync_sidescroll_hunters_activation.rpc(spawn_items)
+	_push_manhole_ped_npc_sync()
+
+
+func _get_nearest_non_eliminated_player_for_sidescroll_hunter(from_pos: Vector2) -> Node2D:
+	var best: Node2D = null
+	var best_dist := 1e10
+	for child in players_container.get_children():
+		var pid: int = int(child.name)
+		if _player_eliminated.get(pid, true):
+			continue
+		if _player_realm_for_peer(pid) != PlayerRealm.MANHOLE_SIDESCROLL:
+			continue
+		var d: float = (child as Node2D).global_position.distance_squared_to(from_pos)
+		if d < best_dist:
+			best_dist = d
+			best = child as Node2D
+	return best
+
+
+@rpc("reliable")
+func sync_sidescroll_hunters_activation(items: Array) -> void:
+	if multiplayer.is_server():
+		return
+	for item in items:
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var ped_name := str(item.get("name", ""))
+		if ped_name.is_empty():
+			continue
+		var ped: Node = pedestrians_container.get_node_or_null(ped_name)
+		if ped == null or not is_instance_valid(ped):
+			ped = PEDESTRIAN_SCENE.instantiate()
+			ped.name = ped_name
+			ped.position = Vector2(float(item.get("x", 0.0)), float(item.get("y", 0.0)))
+			pedestrians_container.add_child(ped)
+			ped.add_to_group(MANHOLE_SIDESCROLL_PED_GROUP)
+		if not ped.is_in_group(SIDESCROLL_HUNTER_GROUP):
+			ped.add_to_group(SIDESCROLL_HUNTER_GROUP)
+		if ped.has_method("apply_sidescroll_realm"):
+			ped.apply_sidescroll_realm(true)
+		if ped.has_method("become_hunter"):
+			ped.become_hunter()
+		elif bool(ped.get("is_hunter")) != true:
+			ped.set("is_hunter", true)
+			if ped.has_method("apply_flight_state"):
+				ped.apply_flight_state()
+			ped.queue_redraw()
+	_refresh_npc_visibility_for_local_client()
+
+
+func _push_manhole_ped_npc_sync() -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	var sync: Dictionary = _collect_npc_sync_state(false, "manhole")
+	if sync["ped_positions"].is_empty():
+		return
+	for peer_id in _peer_ids_in_manhole_sidescroll():
+		sync_npc_transforms.rpc_id(
+			peer_id,
+			sync["guard_names"],
+			sync["guard_positions"],
+			sync["guard_rotations"],
+			sync["guard_is_elite"],
+			sync["guard_is_flying"],
+			sync["guard_is_tower"],
+			sync["guard_view_cones"],
+			sync["ped_positions"],
+			sync["ped_rotations"],
+			sync["ped_is_hunter"],
+			false,
+			1
+		)
+
+
 func _ensure_manhole_sidescroll_guards_spawned() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
@@ -473,14 +661,141 @@ func _ensure_manhole_sidescroll_guards_spawned() -> void:
 		if is_instance_valid(g) and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
 			return
 	_spawn_manhole_sidescroll_guards()
+	for peer_id in _peer_ids_in_manhole_sidescroll():
+		_send_manhole_guards_keyframe_to_peer(int(peer_id))
 
 
-func _despawn_manhole_sidescroll_guards() -> void:
-	if not multiplayer.is_server():
-		return
+func _is_manhole_sidescroll_guard_node(node: Node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	return (
+		node.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+		or str(node.name).begins_with(MANHOLE_SIDESCROLL_GUARD_NAME_PREFIX)
+		or str(node.name).begins_with(MANHOLE_TOWER_GUARD_NAME_PREFIX)
+	)
+
+
+func _is_sidescroll_side_guard_node(node: Node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	return node.is_in_group(SIDESCROLL_SIDE_GUARD_GROUP) or str(node.name).begins_with(
+		SIDE_GUARD_NAME_PREFIX
+	)
+
+
+func _is_sidescroll_realm_guard_node(node: Node) -> bool:
+	return _is_manhole_sidescroll_guard_node(node) or _is_sidescroll_side_guard_node(node)
+
+
+func _ensure_client_manhole_sidescroll_guard(guard_name: String, position: Vector2 = Vector2.ZERO) -> Node:
+	if multiplayer.is_server():
+		return null
+	var g: Node = guards_container.get_node_or_null(guard_name)
+	if g == null or not is_instance_valid(g):
+		g = GUARD_SCENE.instantiate()
+		g.name = guard_name
+		g.position = position
+		guards_container.add_child(g)
+	if not g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
+		g.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+	if str(guard_name).begins_with(MANHOLE_TOWER_GUARD_NAME_PREFIX):
+		if g.has_method("set_tower_guard"):
+			g.set_tower_guard(true)
+	elif g.has_method("set_flying_guard"):
+		g.set_flying_guard(true)
+	if g.has_method("apply_collision_realm"):
+		g.apply_collision_realm(true)
+	return g
+
+
+func _ensure_client_sidescroll_side_guard(item: Dictionary) -> Node:
+	if multiplayer.is_server():
+		return null
+	var guard_name := str(item.get("name", ""))
+	if guard_name.is_empty():
+		return null
+	var g: Node = guards_container.get_node_or_null(guard_name)
+	if g == null or not is_instance_valid(g):
+		g = GUARD_SCENE.instantiate()
+		g.name = guard_name
+		guards_container.add_child(g)
+	if not g.is_in_group(SIDESCROLL_SIDE_GUARD_GROUP):
+		g.add_to_group(SIDESCROLL_SIDE_GUARD_GROUP)
+	if (
+		g.has_method("set_side_guard_patrol")
+		and item.has("left_x")
+		and item.has("right_x")
+		and item.has("deck_y")
+	):
+		g.set_side_guard_patrol(
+			float(item.get("left_x", 0.0)),
+			float(item.get("right_x", 0.0)),
+			float(item.get("deck_y", 0.0))
+		)
+	if g.has_method("apply_collision_realm"):
+		g.apply_collision_realm(true)
+	return g
+
+
+func _pack_manhole_sidescroll_guard_spawn() -> Array:
+	var items: Array = []
 	for g in guards_container.get_children():
-		if is_instance_valid(g) and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
-			g.queue_free()
+		if not is_instance_valid(g) or not _is_manhole_sidescroll_guard_node(g):
+			continue
+		items.append({"name": g.name, "x": g.position.x, "y": g.position.y})
+	return items
+
+
+@rpc("reliable")
+func sync_manhole_sidescroll_guards_spawn(items: Array) -> void:
+	if multiplayer.is_server():
+		return
+	for item in items:
+		var guard_name := str(item.get("name", ""))
+		if guard_name.is_empty():
+			continue
+		var pos := Vector2(float(item.get("x", 0.0)), float(item.get("y", 0.0)))
+		_ensure_client_manhole_sidescroll_guard(guard_name, pos)
+	_refresh_npc_visibility_for_local_client()
+
+
+@rpc("reliable")
+func sync_sidescroll_side_guards_spawn(items: Array) -> void:
+	if multiplayer.is_server():
+		return
+	for item in items:
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		_ensure_client_sidescroll_side_guard(item)
+	_refresh_npc_visibility_for_local_client()
+
+
+func _send_manhole_guards_keyframe_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+		return
+	var packed_spawn := _pack_manhole_sidescroll_guard_spawn()
+	if not packed_spawn.is_empty():
+		sync_manhole_sidescroll_guards_spawn.rpc_id(peer_id, packed_spawn)
+	var side_spawn := _pack_sidescroll_side_guard_spawn()
+	if not side_spawn.is_empty():
+		sync_sidescroll_side_guards_spawn.rpc_id(peer_id, side_spawn)
+	var sync: Dictionary = _collect_npc_sync_state(true, "manhole")
+	if sync["guard_names"].is_empty() and sync["ped_positions"].is_empty():
+		return
+	sync_npc_transforms_keyframe.rpc_id(
+		peer_id,
+		sync["guard_names"],
+		sync["guard_positions"],
+		sync["guard_rotations"],
+		sync["guard_is_elite"],
+		sync["guard_is_flying"],
+		sync["guard_is_tower"],
+		sync["guard_view_cones"],
+		sync["ped_positions"],
+		sync["ped_rotations"],
+		sync["ped_is_hunter"],
+		1
+	)
 
 
 func is_peer_in_manhole_sidescroll(peer_id: int) -> bool:
@@ -563,11 +878,13 @@ func _refresh_npc_visibility_for_local_client() -> void:
 	for child in guards_container.get_children():
 		if not is_instance_valid(child):
 			continue
-		var manhole_guard := child.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
-		child.visible = manhole_guard if in_manhole else not manhole_guard
+		var realm_guard := _is_sidescroll_realm_guard_node(child)
+		child.visible = realm_guard if in_manhole else not realm_guard
 	for child in pedestrians_container.get_children():
-		if is_instance_valid(child):
-			child.visible = not in_manhole
+		if not is_instance_valid(child):
+			continue
+		var manhole_ped := _is_manhole_sidescroll_pedestrian_node(child)
+		child.visible = manhole_ped if in_manhole else not manhole_ped
 
 
 func _update_camera_limits_for_mission() -> void:
@@ -696,13 +1013,6 @@ func _on_sidescroll_finish_zone_body_entered(body: Node2D) -> void:
 	if _is_mission_sidescroll():
 		_players_in_finish[peer_id] = true
 		_check_win_condition()
-		return
-	if not _uses_manhole_sidescroll():
-		return
-	if _player_realm_for_peer(peer_id) != PlayerRealm.MANHOLE_SIDESCROLL:
-		return
-	if multiplayer.is_server():
-		_exit_manhole_sidescroll(peer_id)
 
 
 func _on_sidescroll_finish_zone_body_exited(body: Node2D) -> void:
@@ -777,11 +1087,14 @@ func start_game() -> void:
 			level_sidescroll.ensure_layout_ready()
 		if level_sidescroll.has_method("get_finish_position"):
 			set_finish_zone_position.rpc(level_sidescroll.get_finish_position())
+		_spawn_sidescroll_envelopes()
 	elif _uses_manhole_sidescroll():
+		_pregenerate_manhole_sidescroll_layout()
 		set_finish_zone_position.rpc(_random_finish_zone_position())
 	else:
 		set_finish_zone_position.rpc(_random_finish_zone_position())
 	_player_realm.clear()
+	_manhole_portal_cooldown_until_msec.clear()
 	_finish_ambush_hunters_done = false
 	_player_used_f = {}
 	_player_used_m = {}
@@ -789,7 +1102,10 @@ func start_game() -> void:
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
 	_player_envelope_counts.clear()
+	_collected_sidescroll_envelope_indices.clear()
+	_sidescroll_guard_path_seed = 0
 	_player_extra_strike_capacity.clear()
+	_sidescroll_guard_path_seed = randi()
 	var idx := 0
 	for peer_id in Lobby.players:
 		_player_strikes[peer_id] = 0
@@ -801,6 +1117,7 @@ func start_game() -> void:
 		idx += 1
 	if _is_mission_sidescroll():
 		_spawn_mission4_flying_guards()
+		_spawn_sidescroll_side_guards()
 	elif _uses_manhole_sidescroll():
 		_spawn_guards()
 		_schedule_next_random_swivel_time()
@@ -860,7 +1177,7 @@ func _try_trigger_random_guard_swivel() -> void:
 	var candidates: Array = []
 	for g in guards_container.get_children():
 		if is_instance_valid(g) and g.has_method("can_begin_swivel") and g.can_begin_swivel():
-			if _uses_manhole_sidescroll() and g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP):
+			if _uses_manhole_sidescroll() and _is_sidescroll_realm_guard_node(g):
 				continue
 			candidates.append(g)
 	if candidates.is_empty():
@@ -916,11 +1233,7 @@ func hybrid_support_hunters_unlocked_mission3() -> bool:
 	return _hybrid_total_envelope_count() >= MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
 
 
-func can_peer_activate_hunters(peer_id: int) -> bool:
-	if _can_peer_trigger_hybrid_mission_ability(peer_id):
-		return true
-	if not hybrid_support_hunters_unlocked_mission3():
-		return false
+func _peer_is_hybrid_support(peer_id: int) -> bool:
 	var pid: int = int(peer_id)
 	var player_node: Node = players_container.get_node_or_null(str(pid))
 	if player_node != null and player_node.get("origin_state") != null:
@@ -937,6 +1250,40 @@ func can_peer_activate_hunters(peer_id: int) -> bool:
 		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
 		return role_name.find("hybrid") != -1 and role_name.find("support") != -1
 	return false
+
+
+func _peer_is_hybrid_active(peer_id: int) -> bool:
+	return _peer_is_hybrid(peer_id) and not _peer_is_hybrid_support(peer_id)
+
+
+func can_peer_activate_sidescroll_hunters(peer_id: int) -> bool:
+	# Active hybrid only: T converts 5 manhole pedestrians to sidescroll hunters.
+	if int(peer_id) == 0 or not _uses_manhole_sidescroll():
+		return false
+	if not _peer_is_hybrid_active(peer_id):
+		return false
+	if Lobby.is_peer_suppressed_basic_hybrid(peer_id):
+		return false
+	if _is_full_game_round4_hybrid_ability_disabled():
+		return false
+	return true
+
+
+func can_peer_activate_topdown_hunters(peer_id: int) -> bool:
+	if _can_peer_trigger_hybrid_mission_ability(peer_id):
+		if _is_full_game_round4_hybrid_ability_disabled():
+			return false
+		return true
+	if not hybrid_support_hunters_unlocked_mission3():
+		return false
+	return _peer_is_hybrid_support(peer_id)
+
+
+func can_peer_activate_hunters(peer_id: int) -> bool:
+	return (
+		can_peer_activate_topdown_hunters(peer_id)
+		or can_peer_activate_sidescroll_hunters(peer_id)
+	)
 
 
 func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
@@ -1228,6 +1575,8 @@ func _spawn_guards() -> void:
 				guard.set_flying_guard(true)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
+		if guard.has_method("apply_collision_realm"):
+			guard.apply_collision_realm(false)
 
 
 func _spawn_mission4_flying_guards() -> void:
@@ -1243,13 +1592,15 @@ func _spawn_mission4_flying_guards() -> void:
 			guard.set_flying_guard(true)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
+		if guard.has_method("apply_collision_realm"):
+			guard.apply_collision_realm(true)
 	_schedule_next_random_swivel_time()
 
 
 func _spawn_manhole_sidescroll_guards() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	for i in MISSION4_NUM_FLYING_GUARDS:
+	for i in MANHOLE_NUM_FLYING_GUARDS:
 		var path: Array = _make_sidescroll_flying_guard_patrol_path(i)
 		var guard := GUARD_SCENE.instantiate()
 		guard.name = "ManholeFlyGuard%d" % i
@@ -1260,30 +1611,276 @@ func _spawn_manhole_sidescroll_guards() -> void:
 		guard.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
+		if guard.has_method("apply_collision_realm"):
+			guard.apply_collision_realm(true)
+	_spawn_manhole_sidescroll_tower_guard_if_rolled()
+	sync_manhole_sidescroll_guards_spawn.rpc(_pack_manhole_sidescroll_guard_spawn())
 
 
-func _manhole_portal_bounds(left_half: bool) -> Rect2:
-	const EDGE_PAD := 72.0
-	var half_x := LEVEL_PLAY_WIDTH * 0.5
-	var y_min := LEVEL_PATROL_Y_MIN
-	var y_max := LEVEL_PATROL_Y_MAX
-	if left_half:
-		return Rect2(
-			EDGE_PAD,
-			y_min,
-			maxf(120.0, half_x - EDGE_PAD * 2.0),
-			y_max - y_min
+func _spawn_manhole_sidescroll_tower_guard_if_rolled() -> void:
+	var rng := RandomNumberGenerator.new()
+	if _sidescroll_guard_path_seed == 0:
+		_sidescroll_guard_path_seed = randi()
+	rng.seed = _sidescroll_guard_path_seed + 837291
+	if rng.randf() >= MANHOLE_SIDESCROLL_TOWER_GUARD_CHANCE:
+		return
+	var guard := GUARD_SCENE.instantiate()
+	guard.name = MANHOLE_TOWER_GUARD_NAME
+	guard.position = _manhole_sidescroll_tower_spawn_position(rng)
+	if guard.has_method("set_tower_guard"):
+		guard.set_tower_guard(true)
+	guard.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+	guards_container.add_child(guard)
+	guard.set_multiplayer_authority(1)
+	if guard.has_method("apply_collision_realm"):
+		guard.apply_collision_realm(true)
+
+
+func _manhole_sidescroll_tower_spawn_position(rng: RandomNumberGenerator) -> Vector2:
+	var x_min := _sidescroll_patrol_x_min()
+	var x_max := _sidescroll_patrol_x_max()
+	var y_min := _sidescroll_patrol_y_min()
+	var y_max := _sidescroll_patrol_y_max()
+	var third_w := (x_max - x_min) / 3.0
+	var center_x_lo := x_min + third_w
+	var center_x_hi := x_min + third_w * 2.0
+	var third_h := (y_max - y_min) / 3.0
+	var center_y_lo := y_min + third_h
+	var center_y_hi := y_min + third_h * 2.0
+	var start_center := _sidescroll_start_center()
+	if level_sidescroll != null and level_sidescroll.has_method("collect_side_guard_patrol_slots"):
+		if level_sidescroll.has_method("ensure_layout_ready"):
+			level_sidescroll.ensure_layout_ready()
+		var center_slots: Array = []
+		for slot in _filter_side_guard_slots_for_spawn(
+			level_sidescroll.collect_side_guard_patrol_slots()
+		):
+			var center := _side_guard_slot_center(slot)
+			if center.x < center_x_lo or center.x > center_x_hi:
+				continue
+			if center.y < center_y_lo or center.y > center_y_hi:
+				continue
+			center_slots.append(slot)
+		if not center_slots.is_empty():
+			var pick: Dictionary = center_slots[rng.randi_range(0, center_slots.size() - 1)]
+			var slot_center := _side_guard_slot_center(pick)
+			return Vector2(slot_center.x, float(pick.get("deck_y", slot_center.y)))
+	for _i in 64:
+		var pos := Vector2(
+			rng.randf_range(center_x_lo, center_x_hi),
+			rng.randf_range(center_y_lo, center_y_hi)
 		)
-	return Rect2(
-		half_x + EDGE_PAD,
-		y_min,
-		maxf(120.0, LEVEL_PLAY_WIDTH - half_x - EDGE_PAD * 2.0),
-		y_max - y_min
+		if pos.distance_to(start_center) >= GUARD_MIN_DISTANCE_FROM_START * 0.75:
+			return pos
+	return Vector2((center_x_lo + center_x_hi) * 0.5, (center_y_lo + center_y_hi) * 0.5)
+
+
+func _ensure_sidescroll_side_guards_spawned() -> void:
+	if not multiplayer.is_server():
+		return
+	for g in guards_container.get_children():
+		if is_instance_valid(g) and _is_sidescroll_side_guard_node(g):
+			return
+	_spawn_sidescroll_side_guards()
+
+
+func _sidescroll_side_guard_spawn_cap() -> int:
+	if _is_mission_sidescroll():
+		return MISSION4_NUM_SIDE_GUARDS
+	return MANHOLE_NUM_SIDE_GUARDS
+
+
+func _pack_sidescroll_side_guard_spawn() -> Array:
+	var items: Array = []
+	for child in guards_container.get_children():
+		if not is_instance_valid(child) or not _is_sidescroll_side_guard_node(child):
+			continue
+		var g := child as Node2D
+		if g == null:
+			continue
+		var left_x := 0.0
+		var right_x := 0.0
+		var deck_y: float = g.position.y
+		if g.has_method("get_side_guard_patrol_bounds"):
+			var bounds: Vector3 = g.get_side_guard_patrol_bounds()
+			left_x = bounds.x
+			right_x = bounds.y
+			deck_y = bounds.z
+		items.append({
+			"name": g.name,
+			"x": g.position.x,
+			"y": g.position.y,
+			"left_x": left_x,
+			"right_x": right_x,
+			"deck_y": deck_y,
+		})
+	return items
+
+
+func _side_guard_slot_center(slot: Dictionary) -> Vector2:
+	return Vector2(
+		(float(slot.get("left_x", 0.0)) + float(slot.get("right_x", 0.0))) * 0.5,
+		float(slot.get("deck_y", 0.0))
 	)
 
 
-func _pick_manhole_portal_position(left_half: bool, rng: RandomNumberGenerator) -> Vector2:
-	var bounds := _manhole_portal_bounds(left_half)
+func _filter_side_guard_slots_for_spawn(slots: Array) -> Array:
+	var start_center := _sidescroll_start_center()
+	var out: Array = []
+	for slot in slots:
+		if typeof(slot) != TYPE_DICTIONARY:
+			continue
+		if _side_guard_slot_center(slot).distance_to(start_center) < GUARD_MIN_DISTANCE_FROM_START:
+			continue
+		out.append(slot)
+	return out
+
+
+func _pick_even_side_guard_slots(slots: Array, count: int, rng: RandomNumberGenerator) -> Array:
+	if count <= 0 or slots.is_empty():
+		return []
+	if count >= slots.size():
+		return slots.duplicate()
+	var x_min := _sidescroll_patrol_x_min()
+	var x_max := _sidescroll_patrol_x_max()
+	var y_min := _sidescroll_patrol_y_min()
+	var y_max := _sidescroll_patrol_y_max()
+	var patrol_w := maxf(x_max - x_min, 1.0)
+	var patrol_h := maxf(y_max - y_min, 1.0)
+	var buckets: Dictionary = {}
+	for slot in slots:
+		var center := _side_guard_slot_center(slot)
+		var col := clampi(
+			int(floor((center.x - x_min) / patrol_w * float(SIDE_GUARD_SPAWN_GRID_COLS))),
+			0,
+			SIDE_GUARD_SPAWN_GRID_COLS - 1
+		)
+		var row := clampi(
+			int(floor((center.y - y_min) / patrol_h * float(SIDE_GUARD_SPAWN_GRID_ROWS))),
+			0,
+			SIDE_GUARD_SPAWN_GRID_ROWS - 1
+		)
+		var key := "%d,%d" % [col, row]
+		if not buckets.has(key):
+			buckets[key] = []
+		(buckets[key] as Array).append(slot)
+	var keys: Array = buckets.keys()
+	for i in range(keys.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp = keys[i]
+		keys[i] = keys[j]
+		keys[j] = tmp
+	var picked: Array = []
+	var used: Dictionary = {}
+	for key in keys:
+		if picked.size() >= count:
+			break
+		var bucket: Array = buckets[key]
+		if bucket.is_empty():
+			continue
+		var slot: Dictionary = bucket[rng.randi_range(0, bucket.size() - 1)]
+		var slot_id := "%f,%f" % [slot.get("left_x"), slot.get("deck_y")]
+		if used.has(slot_id):
+			continue
+		used[slot_id] = true
+		picked.append(slot)
+	var remaining: Array = []
+	for slot in slots:
+		var slot_id := "%f,%f" % [slot.get("left_x"), slot.get("deck_y")]
+		if not used.has(slot_id):
+			remaining.append(slot)
+	while picked.size() < count and not remaining.is_empty():
+		var best_idx := 0
+		var best_score := -1.0
+		for i in remaining.size():
+			var center := _side_guard_slot_center(remaining[i])
+			var min_dist_sq := 1e18
+			for chosen in picked:
+				min_dist_sq = minf(min_dist_sq, center.distance_squared_to(_side_guard_slot_center(chosen)))
+			var score := min_dist_sq + rng.randf_range(0.0, 4000.0)
+			if score > best_score:
+				best_score = score
+				best_idx = i
+		var pick: Dictionary = remaining[best_idx]
+		remaining.remove_at(best_idx)
+		picked.append(pick)
+	return picked
+
+
+func _spawn_sidescroll_side_guards() -> void:
+	if not multiplayer.is_server():
+		return
+	if level_sidescroll == null or not level_sidescroll.has_method("collect_side_guard_patrol_slots"):
+		return
+	if level_sidescroll.has_method("ensure_layout_ready"):
+		level_sidescroll.ensure_layout_ready()
+	var slots: Array = _filter_side_guard_slots_for_spawn(
+		level_sidescroll.collect_side_guard_patrol_slots()
+	)
+	if slots.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	if _sidescroll_guard_path_seed == 0:
+		_sidescroll_guard_path_seed = randi()
+	rng.seed = _sidescroll_guard_path_seed + 424242
+	var count := mini(_sidescroll_side_guard_spawn_cap(), slots.size())
+	var chosen: Array = _pick_even_side_guard_slots(slots, count, rng)
+	var spawn_items: Array = []
+	for i in chosen.size():
+		var slot: Dictionary = chosen[i]
+		var left_x := float(slot.get("left_x", 0.0))
+		var right_x := float(slot.get("right_x", 0.0))
+		var deck_y := float(slot.get("deck_y", 0.0))
+		var guard := GUARD_SCENE.instantiate()
+		guard.name = "%s%d" % [SIDE_GUARD_NAME_PREFIX, i]
+		guard.add_to_group(SIDESCROLL_SIDE_GUARD_GROUP)
+		if guard.has_method("set_side_guard_patrol"):
+			guard.set_side_guard_patrol(left_x, right_x, deck_y)
+		guards_container.add_child(guard)
+		guard.set_multiplayer_authority(1)
+		if guard.has_method("apply_collision_realm"):
+			guard.apply_collision_realm(true)
+		spawn_items.append({
+			"name": guard.name,
+			"x": guard.position.x,
+			"y": guard.position.y,
+			"left_x": left_x,
+			"right_x": right_x,
+			"deck_y": deck_y,
+		})
+	if spawn_items.is_empty():
+		return
+	sync_sidescroll_side_guards_spawn.rpc(spawn_items)
+
+
+func _manhole_portal_bounds(zone: String) -> Rect2:
+	const EDGE_PAD := 72.0
+	var y_min := LEVEL_PATROL_Y_MIN
+	var y_max := LEVEL_PATROL_Y_MAX
+	var third_w := LEVEL_PLAY_WIDTH / 3.0
+	var x_min := EDGE_PAD
+	var x_max := LEVEL_PLAY_WIDTH - EDGE_PAD
+	match zone:
+		"left":
+			return Rect2(
+				x_min,
+				y_min,
+				maxf(120.0, third_w - EDGE_PAD - x_min),
+				y_max - y_min
+			)
+		"center":
+			return Rect2(
+				third_w + EDGE_PAD,
+				y_min,
+				maxf(120.0, third_w - EDGE_PAD * 2.0),
+				y_max - y_min
+			)
+		_:
+			return Rect2(x_min, y_min, maxf(120.0, x_max - x_min), y_max - y_min)
+
+
+func _pick_manhole_portal_position(zone: String, rng: RandomNumberGenerator) -> Vector2:
+	var bounds := _manhole_portal_bounds(zone)
 	var obstacle_pad := MANHOLE_PORTAL_RADIUS + 22.0
 	for _i in 64:
 		var candidate := Vector2(
@@ -1306,8 +1903,8 @@ func _roll_manhole_portal_positions() -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	return {
-		"left": _pick_manhole_portal_position(true, rng),
-		"right": _pick_manhole_portal_position(false, rng),
+		"left": _pick_manhole_portal_position("left", rng),
+		"right": _pick_manhole_portal_position("center", rng),
 	}
 
 
@@ -1346,18 +1943,37 @@ func _manhole_sidescroll_spawn_position() -> Vector2:
 	return Vector2(160.0, 1320.0)
 
 
-func _enter_manhole_sidescroll(peer_id: int) -> void:
+func _manhole_sidescroll_finish_position() -> Vector2:
+	if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
+		return level_sidescroll.get_finish_position()
+	return Vector2(2620.0, 140.0)
+
+
+func _arm_manhole_portal_cooldown(peer_id: int) -> void:
+	_manhole_portal_cooldown_until_msec[int(peer_id)] = Time.get_ticks_msec() + MANHOLE_PORTAL_COOLDOWN_MSEC
+
+
+func _manhole_portal_on_cooldown(peer_id: int) -> bool:
+	return Time.get_ticks_msec() < int(_manhole_portal_cooldown_until_msec.get(peer_id, 0))
+
+
+func _enter_manhole_sidescroll(peer_id: int, at_finish: bool) -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
 	if _player_eliminated.get(peer_id, true):
 		return
-	set_player_realm.rpc(peer_id, PlayerRealm.MANHOLE_SIDESCROLL, _manhole_sidescroll_spawn_position())
+	_ensure_manhole_tunnel_active()
+	var entry_pos := (
+		_manhole_sidescroll_finish_position() if at_finish else _manhole_sidescroll_spawn_position()
+	)
+	set_player_realm.rpc(peer_id, PlayerRealm.MANHOLE_SIDESCROLL, entry_pos)
 
 
-func _exit_manhole_sidescroll(peer_id: int) -> void:
+func _exit_manhole_sidescroll(peer_id: int, at_left: bool) -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	set_player_realm.rpc(peer_id, PlayerRealm.TOPDOWN, _manhole_right_position)
+	var exit_pos := _manhole_left_position if at_left else _manhole_right_position
+	set_player_realm.rpc(peer_id, PlayerRealm.TOPDOWN, exit_pos)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -1365,9 +1981,10 @@ func set_player_realm(peer_id: int, realm: int, pos: Vector2) -> void:
 	_player_realm[int(peer_id)] = realm
 	if multiplayer.is_server() and _uses_manhole_sidescroll():
 		_update_manhole_tunnel_state()
+		if int(realm) == PlayerRealm.MANHOLE_SIDESCROLL:
+			_send_manhole_guards_keyframe_to_peer(int(peer_id))
+	_arm_manhole_portal_cooldown(peer_id)
 	var resolved_pos := pos
-	if realm == PlayerRealm.MANHOLE_SIDESCROLL and _uses_manhole_sidescroll():
-		resolved_pos = _manhole_sidescroll_spawn_position()
 	var player: Node = players_container.get_node_or_null(str(peer_id))
 	if player == null or not is_instance_valid(player):
 		if _uses_manhole_sidescroll():
@@ -1407,20 +2024,55 @@ func _refresh_player_visibility_for_local_client() -> void:
 		child.visible = _player_realm_for_peer(peer_id) == local_realm
 
 
-func _check_manhole_portal_entries() -> void:
-	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
+func _player_overlaps_sidescroll_zone(zone_name: String, player: Node2D) -> bool:
+	if level_sidescroll == null or player == null or not is_instance_valid(player):
+		return false
+	var zone := level_sidescroll.get_node_or_null(zone_name) as Area2D
+	if zone == null or not is_instance_valid(zone):
+		return false
+	if zone.overlaps_body(player):
+		return true
+	for body in zone.get_overlapping_bodies():
+		if body == player:
+			return true
+	return false
+
+
+@rpc("any_peer", "reliable")
+func request_manhole_portal_use() -> void:
+	if not multiplayer.is_server():
 		return
-	for child in players_container.get_children():
-		if not is_instance_valid(child) or not child.name.is_valid_int():
-			continue
-		var peer_id := int(child.name)
-		if _player_eliminated.get(peer_id, true):
-			continue
-		if _player_realm_for_peer(peer_id) != PlayerRealm.TOPDOWN:
-			continue
-		var player_pos: Vector2 = (child as Node2D).global_position
-		if player_pos.distance_to(_manhole_left_position) <= MANHOLE_PORTAL_RADIUS + 18.0:
-			_enter_manhole_sidescroll(peer_id)
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	try_manhole_portal_use(sender_id)
+
+
+func try_manhole_portal_use(peer_id: int) -> void:
+	if not multiplayer.is_server() or not _uses_manhole_sidescroll() or _is_mission_sidescroll():
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	if _manhole_portal_on_cooldown(peer_id):
+		return
+	var player := players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player == null or not is_instance_valid(player):
+		return
+	var realm := _player_realm_for_peer(peer_id)
+	if realm == PlayerRealm.TOPDOWN:
+		var portal_reach := MANHOLE_PORTAL_RADIUS + 18.0
+		var player_pos := player.global_position
+		var dist_left := player_pos.distance_to(_manhole_left_position)
+		var dist_right := player_pos.distance_to(_manhole_right_position)
+		if dist_left <= portal_reach and dist_left <= dist_right:
+			_enter_manhole_sidescroll(peer_id, false)
+		elif dist_right <= portal_reach:
+			_enter_manhole_sidescroll(peer_id, true)
+	elif realm == PlayerRealm.MANHOLE_SIDESCROLL:
+		if _player_overlaps_sidescroll_zone("StartZone", player):
+			_exit_manhole_sidescroll(peer_id, true)
+		elif _player_overlaps_sidescroll_zone("FinishZone", player):
+			_exit_manhole_sidescroll(peer_id, false)
 
 
 func _make_cloak_bonus_flying_guard_patrol_path(seq: int) -> Array:
@@ -1449,6 +2101,8 @@ func _spawn_cloak_bonus_flying_guards() -> void:
 			guard.set_flying_guard(true)
 		guards_container.add_child(guard)
 		guard.set_multiplayer_authority(1)
+		if guard.has_method("apply_collision_realm"):
+			guard.apply_collision_realm(true)
 
 
 func _finish_goal_center() -> Vector2:
@@ -1613,12 +2267,19 @@ func _sidescroll_guard_grid_spawn_position(
 	return _sidescroll_nudge_spawn_toward_goal(spawn)
 
 
+func _sidescroll_flying_guard_count() -> int:
+	if _is_mission_sidescroll():
+		return MISSION4_NUM_FLYING_GUARDS
+	return MANHOLE_NUM_FLYING_GUARDS
+
+
 func _sidescroll_flying_guard_spawn_position(rng: RandomNumberGenerator, guard_index: int) -> Vector2:
+	var grid_total := _sidescroll_flying_guard_count()
 	for _i in 96:
-		var spawn := _sidescroll_guard_grid_spawn_position(rng, guard_index, MISSION4_NUM_FLYING_GUARDS)
+		var spawn := _sidescroll_guard_grid_spawn_position(rng, guard_index, grid_total)
 		if spawn.distance_to(_sidescroll_start_center()) >= GUARD_MIN_DISTANCE_FROM_START:
 			return spawn
-	var fallback := _sidescroll_guard_grid_spawn_position(rng, guard_index, MISSION4_NUM_FLYING_GUARDS)
+	var fallback := _sidescroll_guard_grid_spawn_position(rng, guard_index, grid_total)
 	if fallback.distance_to(_sidescroll_start_center()) < GUARD_MIN_DISTANCE_FROM_START:
 		fallback.x = maxf(fallback.x, _sidescroll_start_center().x + GUARD_MIN_DISTANCE_FROM_START)
 		fallback.x = clampf(fallback.x, _sidescroll_patrol_x_min(), _sidescroll_patrol_x_max())
@@ -1672,7 +2333,9 @@ func _sidescroll_edge_weighted_patrol_waypoint(rng: RandomNumberGenerator) -> Ve
 
 func _make_sidescroll_flying_guard_patrol_path(guard_index: int) -> Array:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash("m4_fly_guard") + guard_index * 19349663 + Time.get_ticks_msec()
+	if _sidescroll_guard_path_seed == 0:
+		_sidescroll_guard_path_seed = randi()
+	rng.seed = _sidescroll_guard_path_seed + guard_index * 19349663
 	var points: Array = []
 	points.append(_sidescroll_flying_guard_spawn_position(rng, guard_index))
 	for _j in GUARD_PATROL_WAYPOINTS_PER_PATH - 1:
@@ -1756,22 +2419,56 @@ func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator, regular_guard: b
 func _spawn_pedestrians() -> void:
 	if not multiplayer.is_server():
 		return
-	const N := 15
+	const N := 20
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var patrol_x_min := _topdown_patrol_x_min()
+	var patrol_w := LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
+	var patrol_h := LEVEL_PATROL_Y_MAX - LEVEL_PATROL_Y_MIN
+	var aspect := patrol_w / patrol_h
+	var cols := maxi(1, int(round(sqrt(float(N) * aspect))))
+	var rows := int(ceil(float(N) / float(cols)))
+	var cell_w := patrol_w / float(cols)
+	var cell_h := patrol_h / float(rows)
+	var cell_indices: Array[int] = []
+	for i in range(cols * rows):
+		cell_indices.append(i)
+	cell_indices.shuffle()
+	var placed := 0
 	for i in N:
+		var cell_pick := cell_indices[i % cell_indices.size()]
+		var col := cell_pick % cols
+		var row := cell_pick / cols
+		var x0 := LEVEL_PATROL_X_MIN + float(col) * cell_w
+		var x1 := x0 + cell_w
+		var y0 := LEVEL_PATROL_Y_MIN + float(row) * cell_h
+		var y1 := y0 + cell_h
 		var ped := PEDESTRIAN_SCENE.instantiate()
 		ped.name = "Pedestrian%d" % i
-		var base := Vector2(
-			rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
-			rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
-		)
-		ped.position = _finalize_topdown_world_position(
-			_resolve_point_outside_obstacles(base, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
-		)
+		var spawned := false
+		for _attempt in 40:
+			var base := Vector2(
+				rng.randf_range(x0, x1),
+				rng.randf_range(y0, y1)
+			)
+			var candidate := _resolve_point_outside_obstacles(base, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
+			candidate.x = clampf(candidate.x, x0, x1)
+			candidate.y = clampf(candidate.y, y0, y1)
+			if _is_point_inside_obstacle_collision(candidate):
+				continue
+			ped.position = _finalize_topdown_world_position(candidate)
+			spawned = true
+			break
+		if not spawned:
+			var fallback := Vector2(
+				rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX),
+				rng.randf_range(LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
+			)
+			ped.position = _finalize_topdown_world_position(
+				_resolve_point_outside_obstacles(fallback, PEDESTRIAN_SPAWN_OBSTACLE_PAD, rng)
+			)
 		ped.set_multiplayer_authority(1)
 		pedestrians_container.add_child(ped)
+		placed += 1
 
 
 func _spawn_envelopes() -> void:
@@ -1828,8 +2525,111 @@ func _spawn_envelopes() -> void:
 					continue
 				spawned_positions.append(candidate2)
 				break
+	_saved_topdown_envelope_positions = spawned_positions.duplicate()
 	_rebuild_envelopes_from_positions(spawned_positions)
 	sync_envelopes_layout.rpc(spawned_positions)
+
+
+func _should_show_sidescroll_envelopes() -> bool:
+	if _is_mission_sidescroll():
+		return true
+	return _uses_manhole_sidescroll() and _any_peer_in_manhole_sidescroll()
+
+
+func apply_sidescroll_envelope_positions(_positions: Array) -> void:
+	if not _should_show_sidescroll_envelopes():
+		return
+	if not multiplayer.is_server():
+		return
+	_rebuild_sidescroll_envelopes()
+	sync_sidescroll_envelopes.rpc(_pack_sidescroll_envelope_sync())
+
+
+func _spawn_sidescroll_envelopes() -> void:
+	if not multiplayer.is_server():
+		return
+	_rebuild_sidescroll_envelopes()
+	sync_sidescroll_envelopes.rpc(_pack_sidescroll_envelope_sync())
+
+
+func _sidescroll_layout_envelope_positions() -> Array:
+	if level_sidescroll == null or not level_sidescroll.has_method("get_envelope_positions"):
+		return []
+	if level_sidescroll.has_method("ensure_layout_ready"):
+		level_sidescroll.ensure_layout_ready()
+	return level_sidescroll.get_envelope_positions()
+
+
+func _sidescroll_envelope_index_from_name(envelope_name: String) -> int:
+	if not envelope_name.begins_with("SidescrollEnv"):
+		return -1
+	var suffix := envelope_name.substr("SidescrollEnv".length())
+	if not suffix.is_valid_int():
+		return -1
+	return int(suffix)
+
+
+func _rebuild_sidescroll_envelopes() -> void:
+	while envelopes_container.get_child_count() > 0:
+		var c := envelopes_container.get_child(0)
+		envelopes_container.remove_child(c)
+		c.queue_free()
+	var positions: Array = _sidescroll_layout_envelope_positions()
+	for i in range(positions.size()):
+		if _collected_sidescroll_envelope_indices.get(i, false):
+			continue
+		var env := ENVELOPE_SCENE.instantiate()
+		env.name = "SidescrollEnv%d" % i
+		env.position = positions[i] as Vector2
+		env.z_as_relative = false
+		env.z_index = ENVELOPE_Z_INDEX
+		envelopes_container.add_child(env)
+
+
+func _pack_sidescroll_envelope_sync() -> Array:
+	var packed: Array = []
+	var positions: Array = _sidescroll_layout_envelope_positions()
+	for i in range(positions.size()):
+		if _collected_sidescroll_envelope_indices.get(i, false):
+			continue
+		var p: Vector2 = positions[i]
+		packed.append({"i": i, "x": p.x, "y": p.y})
+	return packed
+
+
+func _rebuild_sidescroll_envelopes_from_sync(items: Array) -> void:
+	while envelopes_container.get_child_count() > 0:
+		var c := envelopes_container.get_child(0)
+		envelopes_container.remove_child(c)
+		c.queue_free()
+	for item in items:
+		var layout_index := int(item.get("i", -1))
+		if layout_index < 0:
+			continue
+		var env := ENVELOPE_SCENE.instantiate()
+		env.name = "SidescrollEnv%d" % layout_index
+		env.position = Vector2(float(item.get("x", 0.0)), float(item.get("y", 0.0)))
+		env.z_as_relative = false
+		env.z_index = ENVELOPE_Z_INDEX
+		envelopes_container.add_child(env)
+
+
+@rpc("reliable")
+func sync_sidescroll_envelopes(items: Array) -> void:
+	if multiplayer.is_server():
+		return
+	if not _should_show_sidescroll_envelopes():
+		return
+	_rebuild_sidescroll_envelopes_from_sync(items)
+
+
+func _restore_topdown_envelopes() -> void:
+	if not multiplayer.is_server():
+		return
+	if _saved_topdown_envelope_positions.is_empty():
+		return
+	_rebuild_envelopes_from_positions(_saved_topdown_envelope_positions)
+	sync_envelopes_layout.rpc(_saved_topdown_envelope_positions)
 
 
 func _rebuild_envelopes_from_positions(positions: Array) -> void:
@@ -1926,6 +2726,9 @@ func _server_collect_envelope(envelope_name: String, collector_peer_id: int) -> 
 	var envelope := envelopes_container.get_node_or_null(envelope_name)
 	if envelope == null or not is_instance_valid(envelope):
 		return
+	var layout_index := _sidescroll_envelope_index_from_name(envelope_name)
+	if layout_index >= 0:
+		_collected_sidescroll_envelope_indices[layout_index] = true
 	var count := int(_player_envelope_counts.get(collector_peer_id, 0)) + 1
 	_player_envelope_counts[collector_peer_id] = count
 	envelope_collected.rpc(envelope_name, collector_peer_id, count)
@@ -1991,12 +2794,10 @@ func _physics_process(_delta: float) -> void:
 		_process_delayed_guard_effect_tasks()
 		if not _is_mission_sidescroll():
 			_update_dropped_briefcase_pickup()
-			_update_envelope_pickups()
 			_check_player_pedestrian_touch_effects()
 			_check_hunter_contact()
 			_check_finish_ambush_hunters()
-		if _uses_manhole_sidescroll():
-			_check_manhole_portal_entries()
+		_update_envelope_pickups()
 		_check_guard_sight()
 		_check_mission_time_limit()
 		_check_game_failed()
@@ -2012,8 +2813,7 @@ func _physics_process(_delta: float) -> void:
 		if _npc_sync_tick % sync_interval == 0:
 			_sync_npcs_to_clients()
 	else:
-		if not _is_mission_sidescroll():
-			_client_check_local_envelope_pickups()
+		_client_check_local_envelope_pickups()
 
 
 func _update_camera_follow_local_player() -> void:
@@ -2034,7 +2834,7 @@ func _update_ui() -> void:
 	else:
 		mission_label.text = "Mission %d" % mission
 	if envelope_counts_label:
-		envelope_counts_label.visible = not _is_mission_sidescroll()
+		envelope_counts_label.visible = true
 	if hybrid_envelope_count_label:
 		var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
 		var show_hybrid_env: bool = (
@@ -2199,13 +2999,13 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 	for g in guards_container.get_children():
 		if not is_instance_valid(g):
 			continue
-		var is_manhole := g.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+		var is_realm := _is_sidescroll_realm_guard_node(g)
 		match guard_filter:
 			"topdown":
-				if is_manhole:
+				if is_realm:
 					continue
 			"manhole":
-				if not is_manhole:
+				if not is_realm:
 					continue
 		guard_names.append(g.name)
 		guard_positions.append(g.position)
@@ -2227,12 +3027,24 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 				guard_view_cones.append(g.get_view_cone_polygon_for_network())
 			else:
 				guard_view_cones.append(PackedVector2Array())
-	if guard_filter != "manhole":
-		for p in pedestrians_container.get_children():
-			if is_instance_valid(p):
-				ped_positions.append(p.position)
-				ped_rotations.append(p.rotation)
-				ped_is_hunter.append(p.get("is_hunter"))
+	var ped_nodes: Array = []
+	for p in pedestrians_container.get_children():
+		if not is_instance_valid(p):
+			continue
+		var manhole_ped := _is_manhole_sidescroll_pedestrian_node(p)
+		match guard_filter:
+			"topdown":
+				if manhole_ped:
+					continue
+			"manhole":
+				if not manhole_ped:
+					continue
+		ped_nodes.append(p)
+	ped_nodes.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	for p in ped_nodes:
+		ped_positions.append(p.position)
+		ped_rotations.append(p.rotation)
+		ped_is_hunter.append(p.get("is_hunter"))
 	return {
 		"guard_names": guard_names,
 		"guard_positions": guard_positions,
@@ -2448,7 +3260,20 @@ func _apply_npc_transforms(
 	for i in guard_names.size():
 		if i >= guard_positions.size():
 			break
-		var g: Node = guards_container.get_node_or_null(str(guard_names[i]))
+		var guard_name := str(guard_names[i])
+		if (
+			realm_batch == 1
+			or str(guard_name).begins_with(MANHOLE_SIDESCROLL_GUARD_NAME_PREFIX)
+			or str(guard_name).begins_with(MANHOLE_TOWER_GUARD_NAME_PREFIX)
+		):
+			_ensure_client_manhole_sidescroll_guard(guard_name, guard_positions[i])
+		elif guard_name.begins_with(SIDE_GUARD_NAME_PREFIX):
+			_ensure_client_sidescroll_side_guard({
+				"name": guard_name,
+				"x": guard_positions[i].x,
+				"y": guard_positions[i].y,
+			})
+		var g: Node = guards_container.get_node_or_null(guard_name)
 		if g == null or not is_instance_valid(g):
 			continue
 		var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
@@ -2479,15 +3304,60 @@ func _apply_npc_transforms(
 			if not tower and g.has_method("set_flying_guard"):
 				g.set_flying_guard(flying)
 	if realm_batch == 1:
+		_apply_manhole_ped_sync(ped_positions, ped_rotations, ped_is_hunter)
+		_refresh_npc_visibility_for_local_client()
 		return
-	var peds := pedestrians_container.get_children()
+	_apply_topdown_ped_sync(ped_positions, ped_rotations, ped_is_hunter)
+
+
+func _apply_topdown_ped_sync(
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array
+) -> void:
+	var peds: Array = []
+	for p in pedestrians_container.get_children():
+		if is_instance_valid(p) and not _is_manhole_sidescroll_pedestrian_node(p):
+			peds.append(p)
+	peds.sort_custom(func(a, b): return str(a.name) < str(b.name))
 	for i in peds.size():
-		if i < ped_positions.size() and is_instance_valid(peds[i]):
-			peds[i].position = ped_positions[i]
-			peds[i].rotation = ped_rotations[i]
-			if i < ped_is_hunter.size() and peds[i].get("is_hunter") != ped_is_hunter[i]:
-				peds[i].set("is_hunter", ped_is_hunter[i])
-				peds[i].queue_redraw()
+		if i >= ped_positions.size():
+			break
+		var ped: Node = peds[i]
+		ped.position = ped_positions[i]
+		ped.rotation = ped_rotations[i] if i < ped_rotations.size() else ped.rotation
+		if i < ped_is_hunter.size() and ped.get("is_hunter") != ped_is_hunter[i]:
+			ped.set("is_hunter", ped_is_hunter[i])
+			if ped.has_method("apply_flight_state"):
+				ped.apply_flight_state()
+			ped.queue_redraw()
+
+
+func _apply_manhole_ped_sync(
+	ped_positions: PackedVector2Array,
+	ped_rotations: Array,
+	ped_is_hunter: Array
+) -> void:
+	var peds: Array = []
+	for p in pedestrians_container.get_children():
+		if is_instance_valid(p) and _is_manhole_sidescroll_pedestrian_node(p):
+			peds.append(p)
+	peds.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	for i in peds.size():
+		if i >= ped_positions.size():
+			break
+		var ped: Node = peds[i]
+		ped.position = ped_positions[i]
+		ped.rotation = ped_rotations[i] if i < ped_rotations.size() else ped.rotation
+		if i < ped_is_hunter.size() and ped.get("is_hunter") != ped_is_hunter[i]:
+			ped.set("is_hunter", ped_is_hunter[i])
+			if ped.has_method("apply_flight_state"):
+				ped.apply_flight_state()
+			if ped.has_method("apply_sidescroll_realm"):
+				ped.apply_sidescroll_realm(true)
+			if bool(ped_is_hunter[i]) and not ped.is_in_group(SIDESCROLL_HUNTER_GROUP):
+				ped.add_to_group(SIDESCROLL_HUNTER_GROUP)
+			ped.queue_redraw()
 
 
 func _npc_sight_exclude_rids_cached() -> Array[RID]:
@@ -2506,13 +3376,17 @@ const GUARD_SIGHT_BATCH_SIZE := 10
 var _guard_sight_batch_offset: int = 0
 
 
+func _guard_los_hits_players_only(guard: Node) -> bool:
+	return guard.has_method("is_flying_guard") and guard.is_flying_guard()
+
+
 func _guard_matches_player_realm(guard: Node, player_realm: int) -> bool:
 	if _is_mission_sidescroll():
 		return true
-	var manhole_guard := guard.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+	var realm_guard := _is_sidescroll_realm_guard_node(guard)
 	if _uses_manhole_sidescroll():
-		return manhole_guard == (player_realm == PlayerRealm.MANHOLE_SIDESCROLL)
-	return not manhole_guard
+		return realm_guard == (player_realm == PlayerRealm.MANHOLE_SIDESCROLL)
+	return not realm_guard
 
 
 func _check_guard_sight() -> void:
@@ -2538,11 +3412,21 @@ func _check_guard_sight() -> void:
 		var guard = guards[gi]
 		if not is_instance_valid(guard):
 			continue
-		if guard.is_in_group(MANHOLE_SIDESCROLL_GUARD_GROUP) and not _any_peer_in_manhole_sidescroll():
+		# Only manhole flying guards idle when the tunnel is empty; side guards always see on Mission 4.
+		if _is_manhole_sidescroll_guard_node(guard) and not _any_peer_in_manhole_sidescroll():
 			continue
-		if (not (guard.has_method("is_flying_guard") and guard.is_flying_guard())) and _is_guard_inside_obstacle(guard):
+		if (
+			not _guard_los_hits_players_only(guard)
+			and not (guard.has_method("is_side_guard") and guard.is_side_guard())
+			and _is_guard_inside_obstacle(guard)
+		):
 			continue
 		var guard_pos: Vector2 = guard.global_position
+		var is_side: bool = (
+			guard.has_method("is_side_guard") and bool(guard.call("is_side_guard"))
+		)
+		if is_side and guard.has_method("ensure_view_cone_fresh"):
+			guard.ensure_view_cone_fresh()
 		for player in active_players:
 			var peer_id := int(player.name)
 			if not _guard_matches_player_realm(guard, _player_realm_for_peer(peer_id)):
@@ -2554,8 +3438,13 @@ func _check_guard_sight() -> void:
 				sight_limit = guard.get_sight_range()
 			if dist > sight_limit + PLAYER_CONE_HIT_RADIUS:
 				continue
-			# Only count as seen if player is inside the guard's cone of vision
-			if guard.has_method("get_facing_angle") and guard.has_method("get_cone_half_angle"):
+			# Only count as seen if the player lies inside the guard's visible cone polygon.
+			if is_side:
+				if not guard.has_method("is_world_point_in_view_cone") or not guard.is_world_point_in_view_cone(
+					player.global_position, PLAYER_CONE_HIT_RADIUS
+				):
+					continue
+			elif guard.has_method("get_facing_angle") and guard.has_method("get_cone_half_angle"):
 				var facing: float = guard.get_facing_angle()
 				var half_cone: float = guard.get_cone_half_angle()
 				var angle_to_player: float = atan2(to_player.y, to_player.x)
@@ -2581,14 +3470,25 @@ func _check_guard_sight() -> void:
 			]
 			var has_los := false
 			for target in ray_targets:
+				var to_target := target - guard_pos
+				var target_dist := to_target.length()
+				if target_dist < 0.001:
+					has_los = true
+					break
+				var ray_dir := to_target / target_dist
 				var query := PhysicsRayQueryParameters2D.create(guard_pos, target)
 				query.exclude = exclude_rids
-				# Flying guards ignore world/door blockers for LOS; non-flying guards remain blocked.
-				if guard.has_method("is_flying_guard") and guard.is_flying_guard():
-					query.collision_mask = 1 << 1
+				# Flying guards ignore world blockers; side guards respect sidescroll platforms.
+				if _guard_los_hits_players_only(guard):
+					query.collision_mask = PhysicsLayers.PLAYER
+				elif _is_sidescroll_realm_guard_node(guard):
+					query.collision_mask = PhysicsLayers.PLAYER | PhysicsLayers.SIDESCROLL_WORLD
 				else:
-					# Keep LOS deterministic: only players + world blockers participate.
-					query.collision_mask = (1 << 0) | (1 << 1) | (1 << 6)
+					query.collision_mask = (
+						PhysicsLayers.PLAYER
+						| PhysicsLayers.TOPDOWN_WORLD
+						| PhysicsLayers.VISION_BLOCKER
+					)
 				var result: Dictionary = space.intersect_ray(query)
 				if result.is_empty():
 					continue
@@ -2603,7 +3503,7 @@ func _check_guard_sight() -> void:
 func _is_guard_inside_obstacle(guard: Node2D) -> bool:
 	var q := PhysicsPointQueryParameters2D.new()
 	q.position = guard.global_position
-	q.collision_mask = 1 << 0
+	q.collision_mask = PhysicsLayers.TOPDOWN_WORLD
 	q.exclude = [guard.get_rid()]
 	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
 	for h in hits:
@@ -3019,7 +3919,9 @@ func _refresh_hybrid_envelope_count_label() -> void:
 	var need: int = MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
 	var line := "Hybrid envelopes: %d / %d" % [total, need]
 	if hybrid_support_hunters_unlocked_mission3():
-		line += "\nSupport may use T (hunters)"
+		line += "\nHybrids may use T (hunters)"
+	elif _peer_is_hybrid_active(local_id):
+		line += "\nActive may use T (manhole hunters)"
 	hybrid_envelope_count_label.text = line
 
 
@@ -3490,17 +4392,21 @@ func request_activate_hunters() -> void:
 		from_peer = multiplayer.get_unique_id()
 	if is_full_game_suppressor_first_pick_hunters_blocked_this_mission(from_peer):
 		return
-	if _is_full_game_round4_hybrid_ability_disabled():
-		return
-	if not can_peer_activate_hunters(from_peer):
-		return
 	if Lobby.is_peer_suppressed_basic_hybrid(from_peer):
+		return
+	var do_topdown_hunters: bool = can_peer_activate_topdown_hunters(from_peer)
+	var do_sidescroll_hunters: bool = can_peer_activate_sidescroll_hunters(from_peer)
+	if not do_topdown_hunters and not do_sidescroll_hunters:
 		return
 	if _player_used_f.get(from_peer, false):
 		return
 	_player_used_f[from_peer] = true
-	# Two closest pedestrians to each player become hunters (no color change)
-	var to_convert: Dictionary = {}  # ped node -> true, so each ped converted at most once
+	if not do_topdown_hunters:
+		if do_sidescroll_hunters:
+			_activate_sidescroll_hunters_on_t()
+		return
+	# Two closest top-down pedestrians per player become hunters (existing peds only).
+	var to_convert: Dictionary = {}
 	for player_child in players_container.get_children():
 		var player_node: Node2D = player_child as Node2D
 		if not player_node or not is_instance_valid(player_node):
@@ -3508,6 +4414,8 @@ func request_activate_hunters() -> void:
 		var ref_pos: Vector2 = player_node.global_position
 		var candidates: Array = []
 		for child in pedestrians_container.get_children():
+			if not _pedestrian_eligible_for_topdown_hunter_conversion(child):
+				continue
 			if child.get("is_hunter"):
 				continue
 			if to_convert.has(child):
@@ -3517,49 +4425,16 @@ func request_activate_hunters() -> void:
 				continue
 			candidates.append({ "node": child, "dist_sq": ref_pos.distance_squared_to(ped_node.global_position) })
 		candidates.sort_custom(func(a, b): return a.dist_sq < b.dist_sq)
-		var take: int = min(2, candidates.size())
-		for i in take:
+		var take: int = mini(HUNTERS_PER_PLAYER_ON_ACTIVATION, candidates.size())
+		for i in range(take):
 			to_convert[candidates[i].node] = true
-	# Also convert 4 pedestrians closest to the finish zone
-	if finish_zone and is_instance_valid(finish_zone):
-		var finish_pos: Vector2 = finish_zone.global_position
-		var finish_candidates: Array = []
-		for child in pedestrians_container.get_children():
-			if child.get("is_hunter"):
-				continue
-			if to_convert.has(child):
-				continue
-			var ped_node: Node2D = child as Node2D
-			if not is_instance_valid(ped_node):
-				continue
-			finish_candidates.append({ "node": child, "dist_sq": finish_pos.distance_squared_to(ped_node.global_position) })
-		finish_candidates.sort_custom(func(a, b): return a.dist_sq < b.dist_sq)
-		var finish_take: int = min(4, finish_candidates.size())
-		for i in finish_take:
-			to_convert[finish_candidates[i].node] = true
-	# Also convert 3 random pedestrians in the middle of the level
-	var level_center := Vector2((LEVEL_PATROL_X_MIN + LEVEL_PATROL_X_MAX) / 2.0, (LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) / 2.0)
-	var middle_radius_sq := 400.0 * 400.0  # pedestrians within this distance of center count as "in the middle"
-	var middle_candidates: Array = []
-	for child in pedestrians_container.get_children():
-		if child.get("is_hunter"):
-			continue
-		if to_convert.has(child):
-			continue
-		var ped_node: Node2D = child as Node2D
-		if not is_instance_valid(ped_node):
-			continue
-		if ped_node.global_position.distance_squared_to(level_center) <= middle_radius_sq:
-			middle_candidates.append(child)
-	middle_candidates.shuffle()
-	var middle_take: int = min(3, middle_candidates.size())
-	for i in middle_take:
-		to_convert[middle_candidates[i]] = true
 	for ped in to_convert:
 		ped.become_hunter()
-		var nearest: Node2D = _get_nearest_non_eliminated_player(ped.global_position)
+		var nearest: Node2D = _get_nearest_non_eliminated_player_for_topdown_hunter(ped.global_position)
 		if nearest:
 			ped.set_chase_target(nearest)
+	if do_sidescroll_hunters:
+		_activate_sidescroll_hunters_on_t()
 
 
 func _obstacle_half_extents(obs: Node2D) -> Vector2:
@@ -3640,7 +4515,7 @@ func _point_inside_any_obstacle_expand(p: Vector2, pad: float) -> bool:
 func _is_point_inside_obstacle_collision(p: Vector2) -> bool:
 	var q := PhysicsPointQueryParameters2D.new()
 	q.position = p
-	q.collision_mask = 1 << 0
+	q.collision_mask = PhysicsLayers.TOPDOWN_WORLD
 	var hits: Array[Dictionary] = get_world_2d().direct_space_state.intersect_point(q, 8)
 	for h in hits:
 		var col: Object = h.get("collider", null)
@@ -3765,11 +4640,30 @@ func _check_finish_ambush_hunters() -> void:
 
 
 func _get_nearest_non_eliminated_player(from_pos: Vector2) -> Node2D:
+	return _get_nearest_non_eliminated_player_for_topdown_hunter(from_pos)
+
+
+func _is_valid_topdown_hunter_chase_target(target: Node) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	var pch: CharacterBody2D = target as CharacterBody2D
+	if pch and pch.get("eliminated") and pch.eliminated:
+		return false
+	if _uses_manhole_sidescroll():
+		var pid: int = int(target.name)
+		if _player_realm_for_peer(pid) == PlayerRealm.MANHOLE_SIDESCROLL:
+			return false
+	return true
+
+
+func _get_nearest_non_eliminated_player_for_topdown_hunter(from_pos: Vector2) -> Node2D:
 	var best: Node2D = null
 	var best_dist := 1e10
 	for child in players_container.get_children():
 		var pid: int = int(child.name)
 		if _player_eliminated.get(pid, true):
+			continue
+		if _uses_manhole_sidescroll() and _player_realm_for_peer(pid) == PlayerRealm.MANHOLE_SIDESCROLL:
 			continue
 		var d: float = (child as Node2D).global_position.distance_squared_to(from_pos)
 		if d < best_dist:
@@ -3804,22 +4698,43 @@ func _check_hunter_contact() -> void:
 		var ped_pos: Vector2 = ped_node.global_position
 		var hunter_aabb := _world_hit_aabb(ped_node, HUNTER_HIT_HALF)
 		var target = child.get("_chase_target")
+		var is_sidescroll_hunter: bool = _is_sidescroll_hunter_node(ped_node)
 		if not target or not is_instance_valid(target) or (target.get("eliminated") and target.eliminated):
-			var next_target: Node2D = _get_nearest_non_eliminated_player(ped_pos)
-			child.set_chase_target(next_target)
+			var next_target: Node2D = (
+				_get_nearest_non_eliminated_player_for_sidescroll_hunter(ped_pos)
+				if is_sidescroll_hunter
+				else _get_nearest_non_eliminated_player_for_topdown_hunter(ped_pos)
+			)
+			if child.has_method("set_chase_target"):
+				child.set_chase_target(next_target)
 		for p in players_container.get_children():
 			var player: Node2D = p as Node2D
 			var pid: int = int(player.name)
 			if _player_eliminated.get(pid, true):
+				continue
+			if not _hunter_pedestrian_matches_player_realm(ped_node, pid):
 				continue
 			var player_aabb := _world_hit_aabb(player, PLAYER_HUNTER_HIT_HALF)
 			if hunter_aabb.intersects(player_aabb, true):
 				_drop_briefcase_if_carrier_eliminated(pid)
 				_player_eliminated[pid] = true
 				player.eliminate.rpc()
-				var next: Node2D = _get_nearest_non_eliminated_player(ped_pos)
-				child.set_chase_target(next)
+				var next: Node2D = (
+					_get_nearest_non_eliminated_player_for_sidescroll_hunter(ped_pos)
+					if is_sidescroll_hunter
+					else _get_nearest_non_eliminated_player_for_topdown_hunter(ped_pos)
+				)
+				if child.has_method("set_chase_target"):
+					child.set_chase_target(next)
 				break
+
+
+func _hunter_pedestrian_matches_player_realm(ped: Node, peer_id: int) -> bool:
+	if _is_sidescroll_hunter_node(ped):
+		if not _uses_manhole_sidescroll():
+			return false
+		return _player_realm_for_peer(peer_id) == PlayerRealm.MANHOLE_SIDESCROLL
+	return _player_realm_for_peer(peer_id) != PlayerRealm.MANHOLE_SIDESCROLL
 
 
 func _check_player_pedestrian_touch_effects() -> void:

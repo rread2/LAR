@@ -24,6 +24,7 @@ config/icon="res://icon.svg"
 
 Lobby="*res://Lobby.gd"
 MusicManager="*res://MusicManager.gd"
+PhysicsLayers="*res://physics_layers.gd"
 
 [display]
 
@@ -103,6 +104,22 @@ cloak_reduce_strike={
 "events": [Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":0,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":75,"key_label":0,"unicode":0,"location":0,"echo":false,"script":null)
 ]
 }
+manhole_portal_use={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":0,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":85,"key_label":0,"unicode":0,"location":0,"echo":false,"script":null)
+]
+}
+
+[layer_names]
+
+2d_physics/layer_1="topdown_world"
+2d_physics/layer_2="player"
+2d_physics/layer_3="topdown_zone"
+2d_physics/layer_4="topdown_npc"
+2d_physics/layer_5="sidescroll_world"
+2d_physics/layer_6="sidescroll_zone"
+2d_physics/layer_7="vision_blocker"
+2d_physics/layer_8="sidescroll_npc"
 
 [rendering]
 

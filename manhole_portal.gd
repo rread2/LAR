@@ -1,5 +1,5 @@
 extends Area2D
-## Manhole portal on the top-down map (missions 1–3). Left = enter sidescroll; right = exit spawn.
+## Manhole portal on the top-down map (missions 1–3). Left ↔ sidescroll start; right ↔ sidescroll end.
 
 enum PortalSide { LEFT, RIGHT }
 
@@ -10,7 +10,7 @@ const PORTAL_RADIUS := 42.0
 
 func _ready() -> void:
 	collision_layer = 0
-	collision_mask = 2
+	collision_mask = PhysicsLayers.PLAYER
 	monitoring = true
 	monitorable = false
 	z_index = 22

@@ -33,7 +33,8 @@ const PLAYER_COLORS := {
 const HIT_FLASH_MODULATE_DEFAULT := Color(2.5, 2.5, 2.5)
 ## Mission 4 sidescroller movement.
 const SIDESCROLL_GRAVITY := 2000.0
-const SIDESCROLL_JUMP_VELOCITY := -560.0
+const SIDESCROLL_JUMP_VELOCITY := -626.1  # +25% jump height (sqrt(1.25) × 560)
+const MANHOLE_SIDESCROLL_JUMP_HEIGHT_MULT := 1.2
 const SIDESCROLL_RUN_SPEED := 340.0
 const SIDESCROLL_LADDER_SPEED := 260.0
 const ROLE_HUMAN_MISSION := "Human - Active"
@@ -251,9 +252,7 @@ func _is_on_sidescroll_ladder() -> bool:
 	var player_rect := Rect2(global_position - player_half, player_half * 2.0)
 	var grab_rect := player_rect.grow(14.0)
 	var climbing_input := (
-		Input.is_action_pressed("move_up")
-		or Input.is_action_pressed("move_down")
-		or Input.is_action_pressed("jump")
+		Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down")
 	)
 	for node in get_tree().get_nodes_in_group("sidescroll_ladder"):
 		if not node is Area2D:
@@ -267,6 +266,49 @@ func _is_on_sidescroll_ladder() -> bool:
 		if climbing_input and _sidescroll_ladder_world_rect(area).intersects(grab_rect):
 			return true
 	return false
+
+
+func _is_manhole_sidescroll_mission() -> bool:
+	return Lobby.uses_manhole_sidescroll() and not Lobby.is_sidescroll_mission_id()
+
+
+func _sidescroll_jump_velocity() -> float:
+	if _is_manhole_sidescroll_mission():
+		return SIDESCROLL_JUMP_VELOCITY * sqrt(MANHOLE_SIDESCROLL_JUMP_HEIGHT_MULT)
+	return SIDESCROLL_JUMP_VELOCITY
+
+
+func _can_use_manhole_portal() -> bool:
+	return _is_manhole_sidescroll_mission()
+
+
+func _try_manhole_portal_input() -> void:
+	if not _can_use_manhole_portal() or not is_multiplayer_authority():
+		return
+	if not Input.is_action_just_pressed("manhole_portal_use"):
+		return
+	var g = _get_game()
+	if g == null or not g.has_method("try_manhole_portal_use"):
+		return
+	if multiplayer.is_server():
+		g.try_manhole_portal_use(int(name))
+	else:
+		g.request_manhole_portal_use.rpc_id(1)
+
+
+func _try_activate_hunters_input() -> void:
+	if not is_multiplayer_authority():
+		return
+	if not Input.is_action_just_pressed("activate_hunters"):
+		return
+	var g_hunt: Node = _get_game()
+	if g_hunt != null and g_hunt.is_full_game_suppressor_first_pick_hunters_blocked_this_mission(int(name)):
+		return
+	if _is_suppressed_basic_hybrid_hybrid_inputs_disabled():
+		return
+	if not _can_trigger_hunter_transformation():
+		return
+	_get_game().request_activate_hunters.rpc_id(1)
 
 
 func _physics_process_sidescroll(delta: float) -> void:
@@ -295,21 +337,18 @@ func _physics_process_sidescroll(delta: float) -> void:
 				velocity.y = 0.0
 			elif velocity.y < 0.0 and absf(velocity.y) < 40.0:
 				velocity.y = 0.0
-		if is_on_floor() and (Input.is_action_just_pressed("jump") or Input.is_action_just_pressed("move_up")):
-			velocity.y = SIDESCROLL_JUMP_VELOCITY
+		if is_on_floor() and Input.is_action_just_pressed("jump"):
+			velocity.y = _sidescroll_jump_velocity()
 	move_and_slide()
-	_pos_sync_frame += 1
-	if _pos_sync_frame % 2 == 0:
-		update_position.rpc(position)
+	_try_manhole_portal_input()
+	_try_activate_hunters_input()
+	_sync_position = position
+	queue_redraw()
+	update_position.rpc(position)
 
 
 func _ready() -> void:
-	if _uses_sidescroll_physics():
-		platform_floor_layers = 1
-		platform_wall_layers = 1
-	else:
-		platform_floor_layers = 0
-		platform_wall_layers = 0
+	apply_play_realm(_uses_sidescroll_physics())
 	if _hit_sound:
 		_hit_sound.stream = _create_glass_shatter_stream()
 	if name.is_valid_int():
@@ -331,6 +370,8 @@ func _physics_process(delta: float) -> void:
 	if _uses_sidescroll_physics():
 		if is_multiplayer_authority():
 			_physics_process_sidescroll(delta)
+		elif multiplayer.is_server():
+			position = _sync_position
 		else:
 			position = position.lerp(_sync_position, 15.0 * delta)
 	elif is_multiplayer_authority():
@@ -381,6 +422,7 @@ func _physics_process(delta: float) -> void:
 		_was_sprinting_last_frame = is_sprinting
 		velocity = input_dir.normalized() * effective_speed
 		move_and_slide()
+		_sync_position = position
 
 		_pos_sync_frame += 1
 		if _pos_sync_frame % 2 == 0:
@@ -393,13 +435,7 @@ func _physics_process(delta: float) -> void:
 				g3.request_drop_briefcase_for_peer(int(name))
 			else:
 				g3.request_transfer_briefcase.rpc_id(1)
-		# Activate 2 closest pedestrians per player as hunters (T key)
-		if Input.is_action_just_pressed("activate_hunters"):
-			var g_hunt: Node = _get_game()
-			if g_hunt != null and g_hunt.is_full_game_suppressor_first_pick_hunters_blocked_this_mission(int(name)):
-				pass
-			elif not _is_suppressed_basic_hybrid_hybrid_inputs_disabled() and _can_trigger_hunter_transformation():
-				_get_game().request_activate_hunters.rpc_id(1)
+		_try_activate_hunters_input()
 		# P: +5 guard hits before elimination (server-authoritative)
 		if Input.is_action_just_pressed("extra_hits"):
 			var g = _get_game()
@@ -430,6 +466,7 @@ func _physics_process(delta: float) -> void:
 				g5.apply_move_speed_boost_for_peer(int(name))
 			else:
 				g5.request_move_speed_boost.rpc_id(1)
+		_try_manhole_portal_input()
 	else:
 		# Server must use the latest synced position for guard sight / raycasts. Lerp looks smooth on
 		# clients watching remote players but lags server truth vs the owning client's real position,
@@ -456,17 +493,19 @@ func update_position(pos: Vector2) -> void:
 
 func apply_play_realm(use_sidescroll: bool) -> void:
 	_play_realm_sidescroll = use_sidescroll
+	collision_layer = PhysicsLayers.PLAYER
 	if use_sidescroll:
-		platform_floor_layers = 1
-		platform_wall_layers = 1
-		collision_mask = 1
+		collision_mask = PhysicsLayers.SIDESCROLL_WORLD
+		platform_floor_layers = PhysicsLayers.SIDESCROLL_WORLD
+		platform_wall_layers = PhysicsLayers.SIDESCROLL_WORLD
 		motion_mode = MOTION_MODE_GROUNDED
 	else:
+		collision_mask = PhysicsLayers.TOPDOWN_WORLD
 		platform_floor_layers = 0
 		platform_wall_layers = 0
-		collision_mask = 1
 		motion_mode = MOTION_MODE_GROUNDED
 	velocity = Vector2.ZERO
+	_sync_position = position
 	queue_redraw()
 
 

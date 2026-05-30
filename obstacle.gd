@@ -7,7 +7,7 @@ const LARGE_BUILDING_PERIMETER := 1000.0
 ## Doors and hallways sit above roof detail but below players, guards, and pedestrians (see z_index on those scenes).
 const INTERIOR_VISUAL_Z := 6
 ## Separate collision layer used only to block guard vision rays through door openings.
-const VISION_BLOCKER_LAYER := 1 << 6  # layer 7 (mask value 64)
+const VISION_BLOCKER_LAYER := PhysicsLayers.VISION_BLOCKER
 const LOCKED_DOOR_RATE_MIN := 0.20
 const LOCKED_DOOR_RATE_MAX := 0.30
 
@@ -24,7 +24,7 @@ var _ortho_rotation: float = 0.0
 
 func _ready() -> void:
 	# Obstacles must remain on world layer so guards/pedestrians and sight rays hit them.
-	collision_layer = 1 << 0
+	collision_layer = PhysicsLayers.TOPDOWN_WORLD
 	collision_mask = 0
 
 

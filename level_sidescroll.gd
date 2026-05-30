@@ -1,5 +1,5 @@
 extends Node2D
-## Mission 4: Lode Runner sidescroller — 3 route highways + scattered platforms and long ladders.
+## Sidescroller (Mission 4 + manhole tunnel): procedural platforms, ladders, spawn, and finish zones.
 
 const WORLD_WIDTH := 2800.0
 const WORLD_HEIGHT := 1600.0
@@ -23,6 +23,7 @@ const MARGIN_BOTTOM_Y := 48.0
 
 const BRICK_COLOR := Color(0.58, 0.44, 0.30, 1.0)
 const LADDER_COLOR := Color(0.78, 0.62, 0.36, 0.9)
+const LADDER_SCRIPT := preload("res://ladder.gd")
 
 @onready var platforms_root: Node2D = $Platforms
 @onready var ladders_root: Node2D = $Ladders
@@ -34,32 +35,56 @@ var _ladder_specs: Array = []
 var _spawn_position := Vector2(160.0, 1320.0)
 var _finish_position := Vector2(2620.0, 140.0)
 var _layout_ready := false
+var _envelope_positions: Array[Vector2] = []
 
 var _cell_w := 140.0
 var _row_h := 72.0
 var _floor_y: Array[float] = []
 var _row_has_platform: Array[bool] = []  # grid row index -> brick tier exists
 var _ground_cy := 0.0
-var _route_lane_centers: Array[float] = []
 var _ladder_base_min_y := 0.0  # highest allowed ladder foot (2/3 up the level)
 var _ladder_base_max_y := 0.0  # lowest allowed ladder foot (ground deck)
 var _stack_top_y := 0.0
 var _stack_bottom_y := 0.0
 const MAX_LADDER_HEIGHT := 690.0
-const LADDER_Y_BAND_MIN := 105.0
-const LADDER_Y_BAND_MAX := 135.0
+const LADDER_Y_BAND_MIN := 88.0
+const LADDER_Y_BAND_MAX := 113.0
 const LADDERS_PER_Y_BAND := 2
-const LADDER_EXTRA_UPPER_COUNT := 62
-const LADDER_EXTRA_LOWER_COUNT := 24
-const LADDER_UPPER_HALF_TARGET := 38
-const ROUTE_PATH_COUNT := 3
+const MANHOLE_LADDERS_PER_Y_BAND := 3
+const LADDER_EXTRA_UPPER_COUNT := 54
+const LADDER_EXTRA_LOWER_COUNT := 20
+const LADDER_UPPER_HALF_TARGET := 32
+const LADDER_MANDATORY_SKIP_CHANCE := 0.1
+const SIDESCROLL_ENVELOPE_COUNT := 6
+const ENVELOPE_BODY_HALF := Vector2(7.0, 5.0)
+const ENVELOPE_CLEARANCE_PAD := 14.0
+const ENVELOPE_MIN_SEPARATION := 52.0
+const PLATFORM_SEPARATION_GAP := 8.0
+const SCATTERED_PLATFORM_COUNT_MIN := 55
+const SCATTERED_PLATFORM_COUNT_MAX := 74
 const LADDER_RAIL_WIDTH := 5.0
 const PLATFORM_LADDER_Y_TOL := 16.0
 const PLATFORM_LADDER_X_PAD := 10.0
 const MIN_PLATFORM_LADDER_HEIGHT := 18.0
+const MIN_LADDER_CONNECTED_PLATFORM_WIDTH := 40.0
+const LADDER_PLATFORM_GAP_PAD := 10.0
+## Finish must not sit above spawn or within this horizontal distance of spawn X.
+const FINISH_MIN_HORIZONTAL_FROM_SPAWN := 560.0
+const FINISH_X_EDGE_PAD := 88.0
+const FINISH_PLATFORM_SEARCH_HALF_WIDTH := 160.0
 
 
 func _ready() -> void:
+	var walls := get_node_or_null("Walls") as StaticBody2D
+	if walls != null:
+		walls.collision_layer = PhysicsLayers.SIDESCROLL_WORLD
+		walls.collision_mask = 0
+	if start_zone:
+		start_zone.collision_layer = PhysicsLayers.SIDESCROLL_ZONE
+		start_zone.collision_mask = PhysicsLayers.PLAYER
+	if finish_zone:
+		finish_zone.collision_layer = PhysicsLayers.SIDESCROLL_ZONE
+		finish_zone.collision_mask = PhysicsLayers.PLAYER
 	if platforms_root:
 		platforms_root.z_index = TERRAIN_Z_INDEX
 		platforms_root.z_as_relative = false
@@ -89,8 +114,31 @@ func get_finish_position() -> Vector2:
 	return _finish_position
 
 
+func get_envelope_positions() -> Array:
+	return _envelope_positions.duplicate()
+
+
 func get_world_size() -> Vector2:
 	return Vector2(WORLD_WIDTH, WORLD_HEIGHT)
+
+
+## Patrol spans for green side guards (non-ground platforms only).
+func collect_side_guard_patrol_slots(min_width: float = 140.0, edge_pad: float = 28.0) -> Array:
+	if not _layout_ready:
+		return []
+	var slots: Array = []
+	for spec in _brick_platform_specs():
+		var xr := _platform_x_range(spec)
+		var left_x := xr.x + edge_pad
+		var right_x := xr.y - edge_pad
+		if right_x - left_x < min_width:
+			continue
+		slots.append({
+			"left_x": left_x,
+			"right_x": right_x,
+			"deck_y": _platform_deck_y(spec),
+		})
+	return slots
 
 
 func is_layout_ready() -> bool:
@@ -102,6 +150,7 @@ func _should_generate_layout() -> bool:
 
 
 func _defer_layout_until_manhole_entry() -> bool:
+	# Manhole missions: game.start_game() calls ensure_layout_ready() on the server (and RPC-syncs clients).
 	return Lobby.uses_manhole_sidescroll() and not Lobby.is_sidescroll_mission_id()
 
 
@@ -122,6 +171,13 @@ func ensure_layout_ready() -> void:
 func sync_sidescroll_layout(data: Dictionary) -> void:
 	_unpack_layout(data)
 	_rebuild_geometry()
+	_notify_game_sidescroll_envelopes()
+
+
+func _notify_game_sidescroll_envelopes() -> void:
+	var game := get_parent()
+	if game != null and game.has_method("apply_sidescroll_envelope_positions"):
+		game.apply_sidescroll_envelope_positions(get_envelope_positions())
 
 
 func _pack_layout() -> Dictionary:
@@ -142,6 +198,7 @@ func _pack_layout() -> Dictionary:
 		"finish_y": _finish_position.y,
 		"platforms": platforms,
 		"ladders": ladders,
+		"envelopes": _pack_envelope_positions(),
 	}
 
 
@@ -166,6 +223,24 @@ func _unpack_layout(data: Dictionary) -> void:
 			"pos": Vector2(float(d.get("px", 0.0)), float(d.get("py", 0.0))),
 			"size": Vector2(float(d.get("sx", 0.0)), float(d.get("sy", 0.0))),
 		})
+	_envelope_positions = _unpack_envelope_positions(data.get("envelopes", []))
+
+
+func _pack_envelope_positions() -> Array:
+	var out: Array = []
+	for p in _envelope_positions:
+		out.append({"x": p.x, "y": p.y})
+	return out
+
+
+func _unpack_envelope_positions(items: Array) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for item in items:
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = item
+		out.append(Vector2(float(d.get("x", 0.0)), float(d.get("y", 0.0))))
+	return out
 
 
 func _generate_layout() -> void:
@@ -173,6 +248,7 @@ func _generate_layout() -> void:
 	rng.randomize()
 	_platform_specs.clear()
 	_ladder_specs.clear()
+	_envelope_positions.clear()
 	_floor_y.clear()
 
 	var usable_w := WORLD_WIDTH - MARGIN_X * 2.0
@@ -197,11 +273,54 @@ func _generate_layout() -> void:
 		_floor_y.append(first_floor_y - float(r) * _row_h)
 		_row_has_platform.append(false)
 
-	_route_lane_centers.clear()
-	_build_three_route_paths(rng)
 	_build_scattered_platforms(rng)
 	_place_spawn_and_goal(rng)
 	_build_random_ladders(rng)
+	_build_envelope_positions(rng)
+
+
+func _envelope_position_blocked(pos: Vector2) -> bool:
+	var env_rect := Rect2(
+		pos - ENVELOPE_BODY_HALF - Vector2(ENVELOPE_CLEARANCE_PAD, ENVELOPE_CLEARANCE_PAD),
+		(ENVELOPE_BODY_HALF + Vector2(ENVELOPE_CLEARANCE_PAD, ENVELOPE_CLEARANCE_PAD)) * 2.0
+	)
+	for spec in _platform_specs:
+		if _platform_rect(spec).intersects(env_rect, true):
+			return true
+	for other in _envelope_positions:
+		if other.distance_squared_to(pos) < ENVELOPE_MIN_SEPARATION * ENVELOPE_MIN_SEPARATION:
+			return true
+	return false
+
+
+func _build_envelope_positions(rng: RandomNumberGenerator) -> void:
+	_envelope_positions.clear()
+	var x_min := MARGIN_X + 36.0
+	var x_max := WORLD_WIDTH - MARGIN_X - 36.0
+	var y_min := MARGIN_TOP_Y + 36.0
+	var y_max := _ground_cy - GROUND_HEIGHT * 0.5 - 28.0
+	if y_max <= y_min:
+		return
+	for _try in range(SIDESCROLL_ENVELOPE_COUNT * 100):
+		if _envelope_positions.size() >= SIDESCROLL_ENVELOPE_COUNT:
+			break
+		var candidate := Vector2(
+			rng.randf_range(x_min, x_max),
+			rng.randf_range(y_min, y_max)
+		)
+		if _envelope_position_blocked(candidate):
+			continue
+		_envelope_positions.append(candidate)
+
+
+func _is_manhole_sidescroll_layout() -> bool:
+	return Lobby.uses_manhole_sidescroll() and not Lobby.is_sidescroll_mission_id()
+
+
+func _ladders_per_y_band_target() -> int:
+	if _is_manhole_sidescroll_layout():
+		return MANHOLE_LADDERS_PER_Y_BAND
+	return LADDERS_PER_Y_BAND
 
 
 func _col_center_x(col: int) -> float:
@@ -229,14 +348,6 @@ func _platform_rect(spec: Dictionary) -> Rect2:
 	var pos: Vector2 = spec["pos"]
 	var sz: Vector2 = spec["size"]
 	return Rect2(pos - sz * 0.5, sz)
-
-
-func _platform_in_route_lane(center_x: float) -> bool:
-	const LANE_HALF_WIDTH := 130.0
-	for lane_x in _route_lane_centers:
-		if absf(center_x - lane_x) < LANE_HALF_WIDTH:
-			return true
-	return false
 
 
 func _platform_bottom_y(spec: Dictionary) -> float:
@@ -286,84 +397,81 @@ func _clamp_upper_center_y_below_lower_spec(
 	return minf(proposed_upper_y, max_upper_y)
 
 
-func _platform_placement_allowed(
-	center_x: float, center_y: float, width: float, check_route_lane: bool = true
-) -> bool:
-	if check_route_lane and _platform_in_route_lane(center_x):
-		return false
+func _platforms_overlap(spec_a: Dictionary, spec_b: Dictionary) -> bool:
+	var gap := PLATFORM_SEPARATION_GAP
+	return (
+		_platform_rect(spec_a).grow(gap).intersects(_platform_rect(spec_b).grow(gap), true)
+	)
+
+
+func _platform_placement_allowed(center_x: float, center_y: float, width: float) -> bool:
 	var candidate := _make_platform_spec(center_x, center_y, width)
-	var half := Vector2(width * 0.5, PLATFORM_HEIGHT * 0.5)
-	var pad := Vector2(28.0, 22.0)
-	var rect := Rect2(Vector2(center_x, center_y) - half - pad, (half + pad) * 2.0)
 	for spec in _platform_specs:
-		if not _platforms_have_min_vertical_gap(candidate, spec):
-			return false
 		if _is_ground_platform(spec):
 			continue
-		if rect.intersects(_platform_rect(spec), true):
+		if not _platforms_have_min_vertical_gap(candidate, spec):
+			return false
+		if _platforms_overlap(candidate, spec):
 			return false
 	return true
 
 
-func _try_append_platform_at(
-	center_x: float, center_y: float, width: float, check_route_lane: bool = true
-) -> bool:
-	if not _platform_placement_allowed(center_x, center_y, width, check_route_lane):
+func _try_append_platform_at(center_x: float, center_y: float, width: float) -> bool:
+	if not _platform_placement_allowed(center_x, center_y, width):
 		return false
 	_append_platform_at(center_x, center_y, width)
 	return true
 
 
-func _route_lane_x(lane: int, rng: RandomNumberGenerator) -> float:
-	var usable_left := MARGIN_X + 100.0
-	var usable_right := WORLD_WIDTH - MARGIN_X - 100.0
-	var frac := 0.2
-	if lane == 1:
-		frac = 0.5
-	elif lane == 2:
-		frac = 0.8
-	return clampf(
-		lerpf(usable_left, usable_right, frac) + rng.randf_range(-36.0, 36.0),
-		usable_left,
-		usable_right
-	)
-
-
-func _build_three_route_paths(rng: RandomNumberGenerator) -> void:
-	var path_steps: Array[int] = []
-	var r := 0
-	while r < GRID_ROWS:
-		path_steps.append(r)
-		r += 2
-	if path_steps.is_empty():
-		path_steps.append(0)
-	var last_step: int = path_steps[path_steps.size() - 1]
-	if last_step != GRID_ROWS - 1:
-		path_steps.append(GRID_ROWS - 1)
-
-	for lane in range(ROUTE_PATH_COUNT):
-		var lane_x := _route_lane_x(lane, rng)
-		_route_lane_centers.append(lane_x)
-		var lane_width := rng.randf_range(220.0, 340.0)
-
-		var first_row: int = path_steps[0]
-		var first_y: float = _floor_y[first_row] + rng.randf_range(-14.0, 14.0)
-		first_y = _clamp_upper_center_y_below_lower_spec(_ground_platform_spec(), first_y)
-		if not _try_append_platform_at(lane_x, first_y, lane_width, false):
+func _find_highest_platform_near_x(center_x: float, half_width: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_deck := 1e9
+	for spec in _brick_platform_specs():
+		var pos: Vector2 = spec["pos"]
+		if absf(pos.x - center_x) > half_width:
 			continue
-		var first_spec: Dictionary = _platform_specs[_platform_specs.size() - 1]
-		_try_place_ladder_between_specs(_ground_platform_spec(), first_spec, lane_x, rng)
+		var deck := _platform_deck_y(spec)
+		if deck < best_deck:
+			best_deck = deck
+			best = spec
+	return best
 
-		var prev_spec: Dictionary = first_spec
-		for step_i in range(1, path_steps.size()):
-			var row: int = path_steps[step_i]
-			var step_y: float = _floor_y[row] + rng.randf_range(-14.0, 14.0)
-			step_y = _clamp_upper_center_y_below_lower_spec(prev_spec, step_y)
-			if not _try_append_platform_at(lane_x, step_y, lane_width, false):
-				continue
-			var upper_spec: Dictionary = _platform_specs[_platform_specs.size() - 1]
-			_try_place_ladder_between_specs(prev_spec, upper_spec, lane_x, rng)
-			prev_spec = upper_spec
+
+func _pick_finish_x(rng: RandomNumberGenerator, spawn_x: float) -> float:
+	var left := MARGIN_X + FINISH_X_EDGE_PAD
+	var right := WORLD_WIDTH - MARGIN_X - FINISH_X_EDGE_PAD
+	var excl_l := spawn_x - FINISH_MIN_HORIZONTAL_FROM_SPAWN
+	var excl_r := spawn_x + FINISH_MIN_HORIZONTAL_FROM_SPAWN
+	var segments: Array[Vector2] = []
+	if left < excl_l:
+		segments.append(Vector2(left, excl_l))
+	if excl_r < right:
+		segments.append(Vector2(excl_r, right))
+	if segments.is_empty():
+		if spawn_x < WORLD_WIDTH * 0.5:
+			return rng.randf_range(excl_r, right)
+		return rng.randf_range(left, excl_l)
+	var seg: Vector2 = segments[rng.randi_range(0, segments.size() - 1)]
+	return rng.randf_range(seg.x, seg.y)
+
+
+func _finish_zone_y_for_platform(platform_spec: Dictionary) -> float:
+	if platform_spec.is_empty():
+		return _stack_top_y + PLATFORM_HEIGHT * 0.5 - 52.0
+	return _platform_deck_y(platform_spec) - 52.0
+
+
+func _try_append_clamped_platform(
+	center_x: float, center_y: float, width: float, lower_spec: Dictionary
+) -> Dictionary:
+	center_y = _clamp_upper_center_y_below_lower_spec(lower_spec, center_y)
+	for attempt in range(8):
+		var x: float = center_x + float((attempt % 3) - 1) * 28.0 * floor(float(attempt) / 3.0)
+		var y: float = center_y - float(attempt) * 5.0
+		y = _clamp_upper_center_y_below_lower_spec(lower_spec, y)
+		if _try_append_platform_at(x, y, width):
+			return _platform_specs[_platform_specs.size() - 1]
+	return {}
 
 
 func _append_platform_at(center_x: float, center_y: float, width: float) -> void:
@@ -378,12 +486,12 @@ func _build_scattered_platforms(rng: RandomNumberGenerator) -> void:
 	var stack_bottom: float = _ground_cy - 80.0
 	if not _floor_y.is_empty():
 		stack_bottom = _floor_y[0]
-	var target_count := rng.randi_range(58, 78)
+	var target_count := rng.randi_range(SCATTERED_PLATFORM_COUNT_MIN, SCATTERED_PLATFORM_COUNT_MAX)
 	var placed := 0
-	for _try in range(target_count * 16):
+	for _try in range(target_count * 14):
 		if placed >= target_count:
 			break
-		var width := rng.randf_range(130.0, 440.0)
+		var width := rng.randf_range(120.0, 260.0)
 		var row := rng.randi_range(0, GRID_ROWS - 1)
 		var y := _floor_y[row] + rng.randf_range(-28.0, 28.0)
 		y = clampf(y, MARGIN_TOP_Y + 36.0, stack_bottom - 32.0)
@@ -391,14 +499,6 @@ func _build_scattered_platforms(rng: RandomNumberGenerator) -> void:
 		if not _try_append_platform_at(x, y, width):
 			continue
 		placed += 1
-	# Guarantee a few low platforms near spawn.
-	for row in range(mini(4, GRID_ROWS)):
-		if bool(_row_has_platform[row]):
-			continue
-		var y := _floor_y[row] + rng.randf_range(-16.0, 16.0)
-		var width := rng.randf_range(180.0, 360.0)
-		var x := rng.randf_range(MARGIN_X + 120.0, MARGIN_X + 620.0)
-		_try_append_platform_at(x, y, width)
 
 
 func _brick_platform_specs() -> Array:
@@ -460,6 +560,26 @@ func _pick_ladder_x_in_overlap(
 	return rng.randf_range(bounds.x, bounds.y)
 
 
+func _platform_ladder_split_widths(spec: Dictionary, ladder_x: float) -> Vector2:
+	var xr := _platform_x_range(spec)
+	var half_gap := LADDER_WIDTH * 0.5 + LADDER_PLATFORM_GAP_PAD
+	var gap_left := maxf(xr.x, ladder_x - half_gap)
+	var gap_right := minf(xr.y, ladder_x + half_gap)
+	return Vector2(gap_left - xr.x, xr.y - gap_right)
+
+
+func _platform_meets_min_ladder_segment_width(spec: Dictionary, ladder_x: float) -> bool:
+	if not _ladder_x_on_platform(ladder_x, spec):
+		return true
+	var widths: Vector2 = _platform_ladder_split_widths(spec, ladder_x)
+	const MIN_REMAINDER := 4.0
+	if widths.x > MIN_REMAINDER and widths.x < MIN_LADDER_CONNECTED_PLATFORM_WIDTH:
+		return false
+	if widths.y > MIN_REMAINDER and widths.y < MIN_LADDER_CONNECTED_PLATFORM_WIDTH:
+		return false
+	return true
+
+
 func _validate_ladder_platform_pair(
 	lower_spec: Dictionary,
 	upper_spec: Dictionary,
@@ -476,6 +596,10 @@ func _validate_ladder_platform_pair(
 	if absf(_platform_deck_y(lower_spec) - bottom_y) > PLATFORM_LADDER_Y_TOL:
 		return false
 	if absf(_platform_deck_y(upper_spec) - top_y) > PLATFORM_LADDER_Y_TOL:
+		return false
+	if not _platform_meets_min_ladder_segment_width(lower_spec, x):
+		return false
+	if not _platform_meets_min_ladder_segment_width(upper_spec, x):
 		return false
 	return _platform_deck_y(lower_spec) > _platform_deck_y(upper_spec)
 
@@ -689,9 +813,6 @@ func _preferred_x_for_y_band(
 		return NAN
 	if slot_index > 0:
 		return _pick_ladder_x_in_overlap(lower_spec, upper_spec, rng)
-	if not _route_lane_centers.is_empty():
-		var lane_x: float = _route_lane_centers[(band_index + slot_index) % _route_lane_centers.size()]
-		return clampf(lane_x, bounds.x, bounds.y)
 	var pos: Vector2 = upper_spec["pos"]
 	return _pick_ladder_x_in_overlap(lower_spec, upper_spec, rng, pos.x)
 
@@ -724,23 +845,76 @@ func _place_y_band_ladder(
 	return false
 
 
+func _force_place_ladder_in_y_band(
+	rng: RandomNumberGenerator,
+	band_top_y: float,
+	band_bottom_y: float,
+	band_index: int
+) -> bool:
+	var pairs := _collect_ladder_pairs_for_y_band(band_top_y, band_bottom_y)
+	if pairs.is_empty():
+		return false
+	pairs.shuffle()
+	for pair in pairs:
+		var lower_spec: Dictionary = pair["lower"]
+		var upper_spec: Dictionary = pair["upper"]
+		var bounds := _ladder_overlap_x_bounds(lower_spec, upper_spec)
+		if bounds.y <= bounds.x:
+			continue
+		for _try in range(10):
+			var x := rng.randf_range(bounds.x, bounds.y)
+			if _try_place_ladder_between_specs(lower_spec, upper_spec, x, rng):
+				return true
+	return _place_y_band_ladder(rng, band_top_y, band_bottom_y, band_index, rng.randi_range(0, 3))
+
+
 func _ensure_vertical_ladder_y_coverage(rng: RandomNumberGenerator) -> void:
-	for _pass in range(3):
+	var target := _ladders_per_y_band_target()
+	var pass_count := 5 if _is_manhole_sidescroll_layout() else 3
+	for _pass in range(pass_count):
 		var y_cursor := _stack_bottom_y
 		var band_index := 0
 		while y_cursor > _stack_top_y + 8.0:
 			var interval := rng.randf_range(LADDER_Y_BAND_MIN, LADDER_Y_BAND_MAX)
 			var band_bottom := y_cursor
 			var band_top := maxf(band_bottom - interval, _stack_top_y)
-			for slot in range(LADDERS_PER_Y_BAND):
-				if _y_band_ladder_count(band_top, band_bottom) >= LADDERS_PER_Y_BAND:
+			for slot in range(target):
+				if _y_band_ladder_count(band_top, band_bottom) >= target:
 					break
-				if not _place_y_band_ladder(rng, band_top, band_bottom, band_index, slot):
+				if _place_y_band_ladder(rng, band_top, band_bottom, band_index, slot):
 					continue
+				if _is_manhole_sidescroll_layout():
+					_force_place_ladder_in_y_band(rng, band_top, band_bottom, band_index)
 			band_index += 1
 			y_cursor = band_top
 			if band_top <= _stack_top_y + 1.0:
 				break
+
+
+func _ensure_manhole_y_band_ladder_minimum(rng: RandomNumberGenerator) -> void:
+	if not _is_manhole_sidescroll_layout():
+		return
+	var target := MANHOLE_LADDERS_PER_Y_BAND
+	var band_h := (LADDER_Y_BAND_MIN + LADDER_Y_BAND_MAX) * 0.5
+	var y_cursor := _stack_bottom_y
+	var band_index := 0
+	while y_cursor > _stack_top_y + 8.0:
+		var band_top := maxf(y_cursor - band_h, _stack_top_y)
+		var fail_streak := 0
+		while _y_band_ladder_count(band_top, y_cursor) < target and fail_streak < 32:
+			var before := _y_band_ladder_count(band_top, y_cursor)
+			var slot := before
+			if not _place_y_band_ladder(rng, band_top, y_cursor, band_index, slot):
+				_force_place_ladder_in_y_band(rng, band_top, y_cursor, band_index)
+			var after := _y_band_ladder_count(band_top, y_cursor)
+			if after > before:
+				fail_streak = 0
+			else:
+				fail_streak += 1
+		band_index += 1
+		y_cursor = band_top
+		if band_top <= _stack_top_y + 1.0:
+			break
 
 
 func _ensure_upper_half_ladders(rng: RandomNumberGenerator) -> void:
@@ -801,7 +975,7 @@ func _ladder_conflicts_with_placed(x: float, top_y: float, bottom_y: float) -> b
 
 
 func _ensure_spawn_ladders(rng: RandomNumberGenerator) -> void:
-	var spawn_x: float = _route_lane_centers[0] if not _route_lane_centers.is_empty() else _col_center_x(1)
+	var spawn_x: float = _col_center_x(1)
 	var ground := _ground_platform_spec()
 	if ground.is_empty():
 		return
@@ -848,6 +1022,7 @@ func _build_random_ladders(rng: RandomNumberGenerator) -> void:
 				placed_lower += 1
 	_ensure_upper_half_ladders(rng)
 	_ensure_vertical_ladder_y_coverage(rng)
+	_ensure_manhole_y_band_ladder_minimum(rng)
 	_prune_invalid_ladder_specs()
 
 
@@ -895,6 +1070,9 @@ func _ensure_ladder_for_every_platform(rng: RandomNumberGenerator) -> void:
 	for spec in specs:
 		if _platform_ladder_connected(spec):
 			continue
+		var skip_chance := 0.0 if _is_manhole_sidescroll_layout() else LADDER_MANDATORY_SKIP_CHANCE
+		if rng.randf() < skip_chance:
+			continue
 		_try_place_mandatory_ladder_for_platform(spec, rng)
 
 
@@ -924,18 +1102,21 @@ func _add_ladder_span(
 
 func _place_spawn_and_goal(rng: RandomNumberGenerator) -> void:
 	var spawn_x: float = _col_center_x(1)
-	if not _route_lane_centers.is_empty():
-		spawn_x = _route_lane_centers[0]
 	_spawn_position = Vector2(spawn_x, _ground_cy - GROUND_HEIGHT * 0.5 - 18.0)
+
+	var finish_x := _pick_finish_x(rng, spawn_x)
 	var top_row := GRID_ROWS - 1
-	var goal_w := rng.randf_range(260.0, 400.0)
-	var finish_lane := mini(ROUTE_PATH_COUNT - 1, maxi(0, _route_lane_centers.size() - 1))
-	for lane in range(mini(ROUTE_PATH_COUNT, _route_lane_centers.size())):
-		var lane_x := _route_lane_centers[lane]
-		var goal_y := _floor_y[top_row] + rng.randf_range(-20.0, 10.0)
-		_try_append_platform_at(lane_x, goal_y, goal_w, false)
-		if lane == finish_lane:
-			_finish_position = Vector2(lane_x, goal_y - 52.0)
+	var goal_w := rng.randf_range(240.0, 380.0)
+	var goal_y := _floor_y[top_row] + rng.randf_range(-16.0, 8.0)
+	var ground := _ground_platform_spec()
+	var column_top := _find_highest_platform_near_x(finish_x, FINISH_PLATFORM_SEARCH_HALF_WIDTH)
+	var lower_spec := column_top if not column_top.is_empty() else ground
+	var goal_spec := _try_append_clamped_platform(finish_x, goal_y, goal_w, lower_spec)
+	if not goal_spec.is_empty():
+		_try_place_ladder_between_specs(lower_spec, goal_spec, finish_x, rng)
+		_finish_position = Vector2(finish_x, _finish_zone_y_for_platform(goal_spec))
+	else:
+		_finish_position = Vector2(finish_x, _finish_zone_y_for_platform(column_top))
 
 
 func _rebuild_geometry() -> void:
@@ -964,7 +1145,7 @@ func _build_platforms() -> void:
 		else:
 			var gaps := _ladder_gap_intervals_on_platform(plat_rect, ladder_rects)
 			segments = _split_platform_with_gaps(plat_rect, gaps)
-			if segments.is_empty():
+			if segments.is_empty() and gaps.is_empty():
 				segments = [plat_rect]
 		for seg in segments:
 			_add_platform_body(seg)
@@ -991,7 +1172,7 @@ func _ladder_gap_intervals_on_platform(plat: Rect2, ladder_rects: Array) -> Arra
 	var plat_right := plat.position.x + plat.size.x
 	var plat_top := plat.position.y
 	var plat_bottom := plat.position.y + plat.size.y
-	const GAP_PAD := 10.0
+	const GAP_PAD := LADDER_PLATFORM_GAP_PAD
 	for lad in ladder_rects:
 		if not lad is Rect2:
 			continue
@@ -1033,15 +1214,16 @@ func _split_platform_with_gaps(plat: Rect2, gaps: Array) -> Array:
 	var plat_left := plat.position.x
 	var plat_right := plat.position.x + plat.size.x
 	var cursor := plat_left
+	var min_seg := MIN_LADDER_CONNECTED_PLATFORM_WIDTH
 	for gap in gaps:
 		var gap_left: float = gap.x
 		var gap_right: float = gap.y
-		if gap_left > cursor + 4.0:
+		if gap_left > cursor + min_seg - 0.5:
 			segments.append(
 				Rect2(Vector2(cursor, plat.position.y), Vector2(gap_left - cursor, plat.size.y))
 			)
 		cursor = maxf(cursor, gap_right)
-	if plat_right > cursor + 4.0:
+	if plat_right > cursor + min_seg - 0.5:
 		segments.append(
 			Rect2(Vector2(cursor, plat.position.y), Vector2(plat_right - cursor, plat.size.y))
 		)
@@ -1053,7 +1235,7 @@ func _add_platform_body(world_rect: Rect2) -> void:
 	var size := world_rect.size
 	var body := StaticBody2D.new()
 	body.position = center
-	body.collision_layer = 1
+	body.collision_layer = PhysicsLayers.SIDESCROLL_WORLD
 	body.collision_mask = 0
 	body.z_index = TERRAIN_Z_INDEX
 	body.z_as_relative = false
@@ -1074,20 +1256,19 @@ func _build_ladders() -> void:
 		return
 	for child in ladders_root.get_children():
 		child.queue_free()
-	var ladder_script: Script = load("res://ladder.gd") as Script
 	for spec in _ladder_specs:
 		var pos: Vector2 = spec["pos"]
 		var size: Vector2 = spec["size"]
 		var area := Area2D.new()
 		area.position = pos
-		area.collision_layer = 0
-		area.collision_mask = 2
+		area.collision_layer = PhysicsLayers.SIDESCROLL_ZONE
+		area.collision_mask = PhysicsLayers.PLAYER
 		area.monitoring = true
 		area.monitorable = false
 		area.z_index = LADDER_Z_INDEX
 		area.z_as_relative = false
-		if ladder_script:
-			area.set_script(ladder_script)
+		if LADDER_SCRIPT:
+			area.set_script(LADDER_SCRIPT)
 		area.add_to_group("sidescroll_ladder")
 		var shape := CollisionShape2D.new()
 		var rect := RectangleShape2D.new()
