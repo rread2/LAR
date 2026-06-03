@@ -35,6 +35,7 @@ const HIT_FLASH_MODULATE_DEFAULT := Color(2.5, 2.5, 2.5)
 const SIDESCROLL_GRAVITY := 2000.0
 const SIDESCROLL_JUMP_VELOCITY := -626.1  # +25% jump height (sqrt(1.25) × 560)
 const MANHOLE_SIDESCROLL_JUMP_HEIGHT_MULT := 1.2
+const SIDESCROLL_SPEED_MULT := 0.85
 const SIDESCROLL_RUN_SPEED := 340.0
 const SIDESCROLL_LADDER_SPEED := 260.0
 const ROLE_HUMAN_MISSION := "Human - Active"
@@ -327,6 +328,14 @@ func _is_manhole_sidescroll_mission() -> bool:
 	return Lobby.uses_manhole_sidescroll() and not Lobby.is_sidescroll_mission_id()
 
 
+func _sidescroll_run_speed() -> float:
+	return SIDESCROLL_RUN_SPEED * SIDESCROLL_SPEED_MULT
+
+
+func _sidescroll_ladder_speed() -> float:
+	return SIDESCROLL_LADDER_SPEED * SIDESCROLL_SPEED_MULT
+
+
 func _sidescroll_jump_velocity() -> float:
 	if _is_manhole_sidescroll_mission():
 		return SIDESCROLL_JUMP_VELOCITY * sqrt(MANHOLE_SIDESCROLL_JUMP_HEIGHT_MULT)
@@ -370,13 +379,15 @@ func _physics_process_sidescroll(delta: float) -> void:
 	var on_ladder := _is_on_sidescroll_ladder()
 	var move_vec: Vector2 = _movement_input_vector()
 	var move_x: float = move_vec.x
+	var ladder_speed := _sidescroll_ladder_speed()
+	var run_speed := _sidescroll_run_speed()
 	if on_ladder:
 		motion_mode = MOTION_MODE_FLOATING
-		velocity.x = move_x * SIDESCROLL_LADDER_SPEED
-		velocity.y = move_vec.y * SIDESCROLL_LADDER_SPEED
+		velocity.x = move_x * ladder_speed
+		velocity.y = move_vec.y * ladder_speed
 	else:
 		motion_mode = MOTION_MODE_GROUNDED
-		velocity.x = move_x * SIDESCROLL_RUN_SPEED
+		velocity.x = move_x * run_speed
 		if not is_on_floor():
 			velocity.y += SIDESCROLL_GRAVITY * delta
 		else:

@@ -363,16 +363,19 @@ func consume_mobile_action_just_pressed(action: String) -> bool:
 	return _virtual_mobile_actions.consume_just_pressed(action)
 
 
-func _local_player_has_cloak() -> bool:
+func peer_has_cloak(peer_id: int) -> bool:
 	if Lobby.single_mission_mode:
 		return false
-	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
-		return false
-	var peer_id: int = multiplayer.get_unique_id()
 	return (
-		peer_id == Lobby.full_game_cloak_first_pick_peer_id
+		int(peer_id) == Lobby.full_game_cloak_first_pick_peer_id
 		and Lobby.full_game_cloak_reduce_strike_unused
 	)
+
+
+func _local_player_has_cloak() -> bool:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return false
+	return peer_has_cloak(multiplayer.get_unique_id())
 
 
 func _local_player_is_hybrid() -> bool:
@@ -414,17 +417,25 @@ func _build_mobile_action_specs() -> Array:
 	if _local_player_views_sidescroll():
 		specs.append({"action": "jump", "label": "Jump", "hold": false})
 	else:
-		specs.append({"action": "sprint", "label": "Sprint", "hold": true})
+		specs.append({"action": "sprint", "label": "SPRINT", "hold": true})
 	if _uses_manhole_sidescroll():
-		specs.append({"action": "manhole_portal_use", "label": "Traverse", "hold": false})
+		specs.append({"action": "manhole_portal_use", "label": "TRAVERSE", "hold": false})
 	if _local_player_has_cloak():
-		specs.append({"action": "cloak_reduce_strike", "label": "Cloak", "hold": false})
+		specs.append({"action": "cloak_reduce_strike", "label": "CLOAK", "hold": false})
 	if get_multiplayer() != null and multiplayer.multiplayer_peer != null:
 		var peer_id: int = multiplayer.get_unique_id()
 		if _local_player_is_hybrid() and can_peer_activate_hunters(peer_id):
-			specs.append({"action": "activate_hunters", "label": "T", "hold": false})
+			specs.append({
+				"action": "activate_hunters",
+				"label": GameControlsHint.HYBRID_HUNTERS_CONTROL_LABEL,
+				"hold": false,
+			})
 		if _local_player_is_active_hybrid():
-			specs.append({"action": "trigger_guard_swivel", "label": "O", "hold": false})
+			specs.append({
+				"action": "trigger_guard_swivel",
+				"label": GameControlsHint.HYBRID_SWIVEL_CONTROL_LABEL,
+				"hold": false,
+			})
 	return specs
 
 

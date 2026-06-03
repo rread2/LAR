@@ -4280,7 +4280,8 @@ func selected_mission_uses_briefcase() -> bool:
 func set_selected_mission(mission_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	var clamped: int = clampi(mission_id, 1, 4)
+	var max_id := 3 if single_mission_mode else 4
+	var clamped: int = clampi(mission_id, 1, max_id)
 	if selected_mission == clamped:
 		return
 	selected_mission = clamped

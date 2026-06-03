@@ -11,6 +11,7 @@ var _held: Dictionary = {}
 var _just_pressed: Dictionary = {}
 var _buttons: Array = []
 var _button_meta: Array = []
+var _button_normal_styles: Array = []
 ## touch_index -> { "action": String, "hold": bool }
 var _active_touches: Dictionary = {}
 
@@ -31,6 +32,7 @@ func configure(specs: Array) -> void:
 	_active_touches.clear()
 	_buttons.clear()
 	_button_meta.clear()
+	_button_normal_styles.clear()
 	for child in _column.get_children():
 		child.queue_free()
 	for spec in specs:
@@ -91,6 +93,7 @@ func _add_button(spec: Dictionary) -> void:
 	_column.add_child(btn)
 	_buttons.append(btn)
 	_button_meta.append({"action": action, "hold": hold})
+	_button_normal_styles.append(sb)
 
 
 func _pointer_global_position(event: InputEvent) -> Vector2:
@@ -122,6 +125,28 @@ func _rebuild_held_from_touches() -> void:
 			var action: String = str(hit.get("action", ""))
 			if not action.is_empty():
 				_held[action] = true
+	_sync_button_press_visuals()
+
+
+func _sync_button_press_visuals() -> void:
+	var pressed_actions: Dictionary = {}
+	for _idx in _active_touches:
+		var hit: Dictionary = _active_touches[_idx]
+		var action: String = str(hit.get("action", ""))
+		if not action.is_empty():
+			pressed_actions[action] = true
+	for i in _buttons.size():
+		var btn: Button = _buttons[i] as Button
+		if not is_instance_valid(btn):
+			continue
+		var action_name: String = str((_button_meta[i] as Dictionary).get("action", ""))
+		var highlighted: bool = pressed_actions.has(action_name)
+		var normal_sb: StyleBox = _button_normal_styles[i] as StyleBox
+		var pressed_sb: StyleBox = btn.get_theme_stylebox("pressed")
+		if highlighted and pressed_sb != null:
+			btn.add_theme_stylebox_override("normal", pressed_sb)
+		elif normal_sb != null:
+			btn.add_theme_stylebox_override("normal", normal_sb)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -141,6 +166,7 @@ func _gui_input(event: InputEvent) -> void:
 				_rebuild_held_from_touches()
 			else:
 				_just_pressed[action] = true
+				_sync_button_press_visuals()
 			accept_event()
 		elif _active_touches.has(e.index):
 			_active_touches.erase(e.index)
@@ -161,6 +187,7 @@ func _gui_input(event: InputEvent) -> void:
 				_rebuild_held_from_touches()
 			else:
 				_just_pressed[action] = true
+				_sync_button_press_visuals()
 			accept_event()
 		elif _active_touches.has(-1):
 			_active_touches.erase(-1)

@@ -50,6 +50,7 @@ const FULL_GAME_STATUS_OPTIONS: PackedStringArray = [
 	"Human",
 	"Hybrid"
 ]
+const SINGLE_MISSION_MAX_ID := 3
 
 
 func _ready() -> void:
@@ -641,7 +642,10 @@ func _apply_host_game_mode_ui() -> void:
 	mission_option.visible = single_mode
 	_update_role_ui_visibility()
 	if single_mode:
-		mission_option.selected = Lobby.selected_mission - 1
+		var mission_id := clampi(Lobby.selected_mission, 1, SINGLE_MISSION_MAX_ID)
+		if Lobby.selected_mission != mission_id:
+			Lobby.set_selected_mission(mission_id)
+		mission_option.selected = mission_id - 1
 		_update_briefcase_ui_visibility()
 	else:
 		# Full Game: mission picker hidden; start from Mission 1.
@@ -686,7 +690,8 @@ func _on_game_mode_updated(_single_mission_enabled: bool) -> void:
 
 func _on_mission_selection_updated(selected_mission_id: int) -> void:
 	if is_instance_valid(mission_option):
-		mission_option.selected = clampi(selected_mission_id, 1, 4) - 1
+		var max_id := SINGLE_MISSION_MAX_ID if Lobby.single_mission_mode else 4
+		mission_option.selected = clampi(selected_mission_id, 1, max_id) - 1
 
 
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
@@ -741,7 +746,7 @@ func _on_mission_selected(_index: int) -> void:
 		return
 	if not _is_single_mission_mode():
 		return
-	Lobby.set_selected_mission(mission_option.selected + 1)
+	Lobby.set_selected_mission(clampi(mission_option.selected + 1, 1, SINGLE_MISSION_MAX_ID))
 	_update_briefcase_ui_visibility()
 	_refresh_briefcase_carrier_option()
 	if briefcase_carrier_option.item_count > 0:

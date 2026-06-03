@@ -3,6 +3,9 @@ extends RefCounted
 
 ## Builds in-level control help from the InputMap and current mission / role.
 
+const HYBRID_HUNTERS_CONTROL_LABEL := "FAIL"
+const HYBRID_SWIVEL_CONTROL_LABEL := "LIGHT SABO"
+
 
 static func _labels_has(labels: PackedStringArray, value: String) -> bool:
 	for label in labels:
@@ -45,27 +48,24 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 	if game.has_method("_uses_manhole_sidescroll"):
 		manhole_mission = bool(game.call("_uses_manhole_sidescroll"))
 	briefcase_mission = Lobby.selected_mission_uses_briefcase()
-	var move_keys: PackedStringArray = PackedStringArray()
-	for action in ["move_up", "move_down", "move_left", "move_right"]:
-		var part := action_key_label(action)
-		if not part.is_empty() and not _labels_has(move_keys, part):
-			move_keys.append(part)
-	if not move_keys.is_empty():
-		out.append("%s - Move" % "/".join(move_keys))
 
 	if sidescroll:
 		out.append("%s - Jump" % action_key_label("jump"))
 		out.append("%s - Climb ladders" % action_key_label("move_up"))
 	else:
-		out.append("%s - Sprint" % action_key_label("sprint"))
+		out.append("%s - SPRINT" % action_key_label("sprint"))
 
 	if manhole_mission:
-		out.append("%s - Manhole portal" % action_key_label("manhole_portal_use"))
+		out.append("%s - TRAVERSE" % action_key_label("manhole_portal_use"))
 
 	if briefcase_mission and not sidescroll:
 		out.append("%s - Drop briefcase" % action_key_label("transfer_briefcase"))
 
-	out.append("%s - Cloak: remove strike" % action_key_label("cloak_reduce_strike"))
+	var has_cloak := false
+	if game.has_method("peer_has_cloak"):
+		has_cloak = bool(game.call("peer_has_cloak", peer_id))
+	if has_cloak:
+		out.append("%s - CLOAK: remove strike" % action_key_label("cloak_reduce_strike"))
 
 	var player: Node = game.get_node_or_null("Players/%d" % peer_id)
 	var is_hybrid := false
@@ -79,7 +79,9 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 
 	if is_hybrid and game.has_method("can_peer_activate_hunters"):
 		if bool(game.call("can_peer_activate_hunters", peer_id)):
-			out.append("%s - Activate hunters" % action_key_label("activate_hunters"))
+			out.append(
+				"%s - %s" % [action_key_label("activate_hunters"), HYBRID_HUNTERS_CONTROL_LABEL]
+			)
 
 	if is_hybrid:
 		var hybrid_active := true
@@ -96,6 +98,8 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 				var role_name: String = str((info2 as Dictionary).get("role", "")).to_lower()
 				hybrid_active = role_name.find("hybrid") != -1 and role_name.find("support") == -1
 		if hybrid_active:
-			out.append("%s - Swivel nearby guard" % action_key_label("trigger_guard_swivel"))
+			out.append(
+				"%s - %s" % [action_key_label("trigger_guard_swivel"), HYBRID_SWIVEL_CONTROL_LABEL]
+			)
 
 	return out
