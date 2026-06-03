@@ -57,6 +57,7 @@ shape = SubResource("RectangleShape2D_start")
 
 [node name="Clown" parent="." instance=ExtResource("2_clown")]
 position = Vector2(268, 125)
+rotation = 3.141592653589793
 
 [node name="FinishZone" type="Area2D" parent="."]
 position = Vector2(7336.004, 600)

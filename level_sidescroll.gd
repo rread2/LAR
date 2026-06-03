@@ -19,7 +19,8 @@ const GRID_ROWS := 14
 const MID_COL := 6  # GRID_COLS / 2
 const MARGIN_X := 48.0
 const MARGIN_TOP_Y := 96.0
-const MARGIN_BOTTOM_Y := 48.0
+## Floor deck sits flush on the world bottom (no void below).
+const MARGIN_BOTTOM_Y := 0.0
 
 const BRICK_COLOR := Color(0.58, 0.44, 0.30, 1.0)
 const LADDER_COLOR := Color(0.78, 0.62, 0.36, 0.9)
@@ -104,6 +105,10 @@ func _ready() -> void:
 		_rebuild_geometry()
 		if multiplayer.multiplayer_peer != null and multiplayer.is_server():
 			sync_sidescroll_layout.rpc(_pack_layout())
+		else:
+			var game_parent := get_parent()
+			if game_parent != null and game_parent.has_method("_on_sidescroll_layout_ready"):
+				game_parent._on_sidescroll_layout_ready()
 
 
 func get_spawn_position() -> Vector2:
@@ -165,11 +170,20 @@ func ensure_layout_ready() -> void:
 	_rebuild_geometry()
 	if multiplayer.multiplayer_peer != null and multiplayer.is_server():
 		sync_sidescroll_layout.rpc(_pack_layout())
+	else:
+		var game_parent := get_parent()
+		if game_parent != null and game_parent.has_method("_on_sidescroll_layout_ready"):
+			game_parent._on_sidescroll_layout_ready()
 
 
 @rpc("authority", "reliable")
 func sync_sidescroll_layout(data: Dictionary) -> void:
 	_unpack_layout(data)
+	# Defer rebuild so physics is not stepping while old ladder/platform shapes are freed.
+	call_deferred("_finish_sync_sidescroll_layout")
+
+
+func _finish_sync_sidescroll_layout() -> void:
 	_rebuild_geometry()
 	_notify_game_sidescroll_envelopes()
 
@@ -178,6 +192,8 @@ func _notify_game_sidescroll_envelopes() -> void:
 	var game := get_parent()
 	if game != null and game.has_method("apply_sidescroll_envelope_positions"):
 		game.apply_sidescroll_envelope_positions(get_envelope_positions())
+	if game != null and game.has_method("_on_sidescroll_layout_ready"):
+		game._on_sidescroll_layout_ready()
 
 
 func _pack_layout() -> Dictionary:
@@ -325,6 +341,12 @@ func _ladders_per_y_band_target() -> int:
 
 func _col_center_x(col: int) -> float:
 	return MARGIN_X + (float(col) + 0.5) * _cell_w
+
+
+func _spawn_column_x() -> float:
+	if _is_manhole_sidescroll_layout():
+		return WORLD_WIDTH * 0.5
+	return _col_center_x(1)
 
 
 func _register_platform_row_y(floor_y: float) -> void:
@@ -975,7 +997,7 @@ func _ladder_conflicts_with_placed(x: float, top_y: float, bottom_y: float) -> b
 
 
 func _ensure_spawn_ladders(rng: RandomNumberGenerator) -> void:
-	var spawn_x: float = _col_center_x(1)
+	var spawn_x: float = _spawn_column_x()
 	var ground := _ground_platform_spec()
 	if ground.is_empty():
 		return
@@ -1101,7 +1123,7 @@ func _add_ladder_span(
 
 
 func _place_spawn_and_goal(rng: RandomNumberGenerator) -> void:
-	var spawn_x: float = _col_center_x(1)
+	var spawn_x: float = _spawn_column_x()
 	_spawn_position = Vector2(spawn_x, _ground_cy - GROUND_HEIGHT * 0.5 - 18.0)
 
 	var finish_x := _pick_finish_x(rng, spawn_x)

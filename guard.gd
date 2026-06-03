@@ -326,7 +326,7 @@ func _set_initial_target() -> void:
 
 func _physics_process(delta: float) -> void:
 	var _mp = get_multiplayer()
-	if _mp == null or not _mp.is_server():
+	if _mp == null or _mp.multiplayer_peer == null or not _mp.is_server():
 		return
 	if _tower_guard:
 		_process_tower_rotation(delta)

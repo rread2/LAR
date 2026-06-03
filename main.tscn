@@ -66,6 +66,21 @@ visible = false
 layout_mode = 2
 visible = false
 
+[node name="ControlSchemeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Controls:"
+visible = false
+
+[node name="ControlSchemeOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+item_count = 2
+selected = 0
+popup/item_0/text = "Keyboard"
+popup/item_0/id = 0
+popup/item_1/text = "Mobile"
+popup/item_1/id = 1
+
 [node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = "Mission:"
@@ -137,10 +152,16 @@ text = "Host Game"
 layout_mode = 2
 text = "Start Game"
 
-[node name="IPEdit" type="LineEdit" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="JoinCodeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-placeholder_text = "127.0.0.1"
-text = "127.0.0.1"
+text = "Share join code: ------"
+horizontal_alignment = 1
+visible = false
+
+[node name="JoinCodeEdit" type="LineEdit" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+placeholder_text = "ABC123"
+max_length = 6
 
 [node name="JoinButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -165,3 +186,22 @@ layout_mode = 2
 layout_mode = 2
 text = ""
 horizontal_alignment = 1
+
+[node name="ConnectionLogLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Connection log:"
+visible = false
+
+[node name="ConnectionLogScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(400, 140)
+layout_mode = 2
+visible = false
+
+[node name="ConnectionLogText" type="TextEdit" parent="CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+custom_minimum_size = Vector2(400, 140)
+editable = false
+wrap_mode = 1
+selecting_enabled = true

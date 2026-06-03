@@ -5,11 +5,15 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var host_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/HostButton
 @onready var start_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartButton
 @onready var join_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/JoinButton
-@onready var ip_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/IPEdit
+@onready var join_code_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/JoinCodeLabel
+@onready var join_code_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/JoinCodeEdit
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerList
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
+@onready var connection_log_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogLabel
+@onready var connection_log_scroll: ScrollContainer = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll
+@onready var connection_log_text: TextEdit = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll/ConnectionLogText
 @onready var name_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NameLabel
 @onready var name_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/NameEdit
 @onready var game_mode_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/GameModeLabel
@@ -18,6 +22,8 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var difficulty_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/DifficultyOption
 @onready var skill_level_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelLabel
 @onready var skill_level_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelOption
+@onready var control_scheme_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ControlSchemeLabel
+@onready var control_scheme_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/ControlSchemeOption
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/MissionOption
 @onready var briefcase_carrier_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierLabel
@@ -32,6 +38,8 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 var _last_lobby_sig: int = -1
 var _lobby_live_timer: Timer
 var _suppress_name_edit_events: bool = false
+var _connection_log_lines: PackedStringArray = PackedStringArray()
+const MAX_CONNECTION_LOG_LINES := 200
 const ROLE_OPTIONS: PackedStringArray = [
 	"Human - Active",
 	"Human - Support",
@@ -59,6 +67,7 @@ func _ready() -> void:
 	game_mode_option.item_selected.connect(_on_game_mode_selected)
 	difficulty_option.item_selected.connect(_on_difficulty_selected)
 	skill_level_option.item_selected.connect(_on_skill_level_selected)
+	control_scheme_option.item_selected.connect(_on_control_scheme_selected)
 	mission_option.item_selected.connect(_on_mission_selected)
 	briefcase_carrier_option.item_selected.connect(_on_briefcase_carrier_selected)
 	role_option.item_selected.connect(_on_role_selected)
@@ -72,9 +81,13 @@ func _ready() -> void:
 	Lobby.lobby_difficulty_updated.connect(_on_lobby_difficulty_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
+	Lobby.webrtc_host_ready.connect(_on_webrtc_host_ready)
+	Lobby.webrtc_connection_failed.connect(_on_webrtc_connection_failed)
+	Lobby.webrtc_debug_log.connect(_on_webrtc_debug_log)
 	_setup_role_option()
 	_setup_difficulty_option()
 	_setup_skill_level_option()
+	_setup_control_scheme_option()
 	_refresh_color_options()
 	_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
 	if Lobby.show_round_lobby_on_next_main_load:
@@ -82,6 +95,80 @@ func _ready() -> void:
 		_restore_or_set_initial_lobby_state()
 	else:
 		_set_lobby_state(LobbyState.NORMAL)
+	_update_webrtc_availability()
+	MusicManager.on_local_control_scheme_changed()
+	MusicManager.sync_unlock_prompt()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	MusicManager.try_unlock_from_mobile_input(event)
+
+
+func _update_webrtc_availability() -> void:
+	var available := WebRtcConfig.is_webrtc_available()
+	var key_ok := WebRtcConfig.is_api_key_configured()
+	host_button.disabled = not available or not key_ok
+	join_button.disabled = not available or not key_ok
+	if not available:
+		status_label.text = (
+			"WebRTC unavailable. Install webrtc-native (Windows editor) or use the Web export."
+		)
+	elif not key_ok:
+		status_label.text = "Set your API key in network/webrtc_config.gd (replace YOUR_API_KEY)."
+
+
+func _on_webrtc_host_ready(join_code: String) -> void:
+	if is_instance_valid(join_code_label):
+		join_code_label.text = "Share join code: %s" % join_code
+		join_code_label.visible = true
+	status_label.text = "Hosting. Share code %s — click Start when ready." % join_code
+
+
+func _on_webrtc_connection_failed(reason: String) -> void:
+	status_label.text = "Connection failed: %s" % reason
+	_append_connection_log("FAILED: %s" % reason)
+	_set_connection_log_visible(true)
+	_set_lobby_state(LobbyState.NORMAL)
+	_update_webrtc_availability()
+
+
+func _set_connection_log_visible(visible: bool) -> void:
+	if is_instance_valid(connection_log_label):
+		connection_log_label.visible = visible
+	if is_instance_valid(connection_log_scroll):
+		connection_log_scroll.visible = visible
+
+
+func _clear_connection_log() -> void:
+	_connection_log_lines = PackedStringArray()
+	if is_instance_valid(connection_log_text):
+		connection_log_text.text = ""
+
+
+func _append_connection_log(line: String) -> void:
+	_connection_log_lines.append(line)
+	if _connection_log_lines.size() > MAX_CONNECTION_LOG_LINES:
+		_connection_log_lines = _connection_log_lines.slice(_connection_log_lines.size() - MAX_CONNECTION_LOG_LINES)
+	if not is_instance_valid(connection_log_text):
+		return
+	connection_log_text.text = "\n".join(_connection_log_lines)
+	call_deferred("_scroll_connection_log_to_bottom")
+
+
+func _scroll_connection_log_to_bottom() -> void:
+	if not is_instance_valid(connection_log_text):
+		return
+	var line_count := connection_log_text.get_line_count()
+	if line_count > 0:
+		connection_log_text.set_caret_line(line_count - 1)
+	if is_instance_valid(connection_log_scroll):
+		var vscroll := connection_log_scroll.get_v_scroll_bar()
+		if vscroll:
+			vscroll.value = vscroll.max_value
+
+
+func _on_webrtc_debug_log(line: String) -> void:
+	_append_connection_log(line)
 
 
 func _set_lobby_state(state: LobbyState) -> void:
@@ -90,10 +177,13 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.stop()
+			_set_connection_log_visible(_connection_log_lines.size() > 0)
 			host_button.visible = true
 			start_button.visible = false
 			join_button.visible = true
-			ip_edit.visible = true
+			join_code_edit.visible = true
+			if is_instance_valid(join_code_label):
+				join_code_label.visible = false
 			players_label.visible = false
 			player_list.visible = false
 			name_label.visible = false
@@ -104,6 +194,8 @@ func _set_lobby_state(state: LobbyState) -> void:
 			difficulty_option.visible = false
 			skill_level_label.visible = false
 			skill_level_option.visible = false
+			control_scheme_label.visible = false
+			control_scheme_option.visible = false
 			mission_label.visible = false
 			mission_option.visible = false
 			briefcase_carrier_label.visible = false
@@ -121,7 +213,9 @@ func _set_lobby_state(state: LobbyState) -> void:
 			start_button.visible = true
 			_update_start_button_text()
 			join_button.visible = false
-			ip_edit.visible = false
+			join_code_edit.visible = false
+			if is_instance_valid(join_code_label):
+				join_code_label.visible = true
 			players_label.visible = true
 			player_list.visible = true
 			name_label.visible = true
@@ -132,9 +226,12 @@ func _set_lobby_state(state: LobbyState) -> void:
 			difficulty_option.visible = true
 			skill_level_label.visible = true
 			skill_level_option.visible = true
+			control_scheme_label.visible = true
+			control_scheme_option.visible = true
 			_apply_host_game_mode_ui()
 			_sync_difficulty_from_lobby()
 			_sync_skill_level_from_player_info()
+			_sync_control_scheme_from_player_info()
 			_update_role_ui_visibility()
 			_update_full_game_status_ui_visibility()
 			_refresh_lobby_lists_and_colors()
@@ -142,10 +239,13 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.start()
+			_set_connection_log_visible(_connection_log_lines.size() > 0)
 			host_button.visible = false
 			start_button.visible = false
 			join_button.visible = false
-			ip_edit.visible = false
+			join_code_edit.visible = false
+			if is_instance_valid(join_code_label):
+				join_code_label.visible = false
 			players_label.visible = true
 			player_list.visible = true
 			name_label.visible = true
@@ -156,11 +256,14 @@ func _set_lobby_state(state: LobbyState) -> void:
 			difficulty_option.visible = false
 			skill_level_label.visible = true
 			skill_level_option.visible = true
+			control_scheme_label.visible = true
+			control_scheme_option.visible = true
 			mission_label.visible = false
 			mission_option.visible = false
 			briefcase_carrier_label.visible = false
 			briefcase_carrier_option.visible = false
 			_sync_skill_level_from_player_info()
+			_sync_control_scheme_from_player_info()
 			_update_role_ui_visibility()
 			_update_full_game_status_ui_visibility()
 			_refresh_lobby_lists_and_colors()
@@ -249,13 +352,64 @@ func _sync_local_player_info_from_lobby_dict() -> void:
 	if multiplayer.is_server() and pid == 1:
 		if is_instance_valid(name_edit) and not name_edit.has_focus():
 			_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
+		_sync_control_scheme_from_player_info()
 		return
+	var preserved_control_scheme: String = Lobby.normalize_control_scheme(
+		str(Lobby.player_info.get("control_scheme", Lobby.CONTROL_SCHEME_DEFAULT))
+	)
 	Lobby.player_info = Lobby.players[pid].duplicate(true)
+	# Control scheme is chosen locally; do not let a stale roster snapshot revert it.
+	Lobby.player_info["control_scheme"] = preserved_control_scheme
+	if Lobby.players[pid] is Dictionary:
+		(Lobby.players[pid] as Dictionary)["control_scheme"] = preserved_control_scheme
 	_sync_role_from_player_info()
 	_sync_full_game_status_from_player_info()
 	_sync_skill_level_from_player_info()
+	_sync_control_scheme_from_player_info()
 	if is_instance_valid(name_edit) and not name_edit.has_focus():
 		_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
+
+
+func _setup_control_scheme_option() -> void:
+	control_scheme_option.clear()
+	for i in Lobby.CONTROL_SCHEME_OPTIONS.size():
+		var scheme: String = Lobby.CONTROL_SCHEME_OPTIONS[i]
+		control_scheme_option.add_item(Lobby.control_scheme_display_name(scheme), i)
+	_sync_control_scheme_from_player_info()
+
+
+func _sync_control_scheme_from_player_info() -> void:
+	if not is_instance_valid(control_scheme_option):
+		return
+	control_scheme_option.set_block_signals(true)
+	var current: String = Lobby.normalize_control_scheme(str(Lobby.player_info.get("control_scheme", "")))
+	var idx: int = Lobby.CONTROL_SCHEME_OPTIONS.find(current)
+	if idx < 0:
+		idx = 0
+	control_scheme_option.selected = idx
+	Lobby.player_info["control_scheme"] = Lobby.CONTROL_SCHEME_OPTIONS[idx]
+	control_scheme_option.set_block_signals(false)
+
+
+func _on_control_scheme_selected(index: int) -> void:
+	if index < 0 or index >= Lobby.CONTROL_SCHEME_OPTIONS.size():
+		return
+	Lobby.player_info["control_scheme"] = Lobby.CONTROL_SCHEME_OPTIONS[index]
+	Lobby.sync_local_control_scheme_to_players()
+	MusicManager.on_local_control_scheme_changed()
+	if Lobby.CONTROL_SCHEME_OPTIONS[index] == Lobby.CONTROL_SCHEME_MOBILE:
+		MusicManager.unlock_from_user_gesture()
+	elif OS.has_feature("web"):
+		# Keyboard on web: allow music without a separate gesture gate.
+		if not MusicManager.is_audio_unlocked():
+			MusicManager.unlock_from_user_gesture()
+	if multiplayer.multiplayer_peer != null:
+		Lobby.sync_local_player_info_to_session()
+
+
+func _maybe_unlock_mobile_audio() -> void:
+	if Lobby.get_local_control_scheme() == Lobby.CONTROL_SCHEME_MOBILE:
+		MusicManager.unlock_from_user_gesture()
 
 
 func _setup_role_option() -> void:
@@ -612,15 +766,21 @@ func _on_role_selected(index: int) -> void:
 
 
 func _on_host_pressed() -> void:
-	var err = Lobby.create_game()
+	_maybe_unlock_mobile_audio()
+	host_button.disabled = true
+	var err: Error = await Lobby.create_game()
+	host_button.disabled = not WebRtcConfig.is_webrtc_available()
 	if err != OK:
-		status_label.text = "Failed to create game: %s" % error_string(err)
+		var detail := Lobby.get_last_webrtc_error()
+		if detail.is_empty():
+			detail = error_string(err)
+		status_label.text = "Failed to create game: %s" % detail
 		return
-	status_label.text = "Hosting. Click Start when ready."
 	_set_lobby_state(LobbyState.HOSTING)
 
 
 func _on_start_pressed() -> void:
+	_maybe_unlock_mobile_audio()
 	if Lobby.single_mission_mode:
 		Lobby.load_game.rpc("res://game.tscn")
 	else:
@@ -632,20 +792,39 @@ func _on_start_pressed() -> void:
 
 
 func _on_join_pressed() -> void:
-	var address = ip_edit.text.strip_edges()
-	if address.is_empty():
-		address = Lobby.DEFAULT_SERVER_IP
-	var err = Lobby.join_game(address)
-	if err != OK:
-		status_label.text = "Failed to join: %s" % error_string(err)
+	_maybe_unlock_mobile_audio()
+	var join_code := WebRtcConfig.normalize_join_code(join_code_edit.text)
+	if join_code.is_empty():
+		status_label.text = "Enter a 6-character join code."
 		return
+	join_button.disabled = true
+	_clear_connection_log()
+	_set_connection_log_visible(true)
+	_append_connection_log("Join requested for code %s" % join_code)
 	status_label.text = "Joining..."
+	var err: Error = await Lobby.join_game(join_code)
+	join_button.disabled = not WebRtcConfig.is_webrtc_available()
+	if err != OK:
+		var detail := Lobby.get_last_webrtc_error()
+		if detail.is_empty():
+			detail = error_string(err)
+		status_label.text = "Failed to join: %s" % detail
+		_append_connection_log("Join failed: %s" % detail)
+		return
+	_on_client_join_ui_ready()
 
 
 func _on_connected_to_server() -> void:
+	_append_connection_log("Godot multiplayer connected_to_server fired.")
+	Lobby.finalize_client_join_after_webrtc()
+	_on_client_join_ui_ready()
+
+
+func _on_client_join_ui_ready() -> void:
+	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
+		return
 	status_label.text = "Waiting for host to start."
-	Lobby.request_mission_results_snapshot.rpc_id(1)
-	Lobby.request_lobby_difficulty_snapshot.rpc_id(1)
+	_set_connection_log_visible(_connection_log_lines.size() > 0)
 	_set_lobby_state(LobbyState.CLIENT)
 
 

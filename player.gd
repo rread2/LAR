@@ -158,6 +158,11 @@ func _get_game() -> Node:
 	return get_tree().current_scene
 
 
+func _multiplayer_active() -> bool:
+	var mp := get_multiplayer()
+	return mp != null and mp.multiplayer_peer != null
+
+
 func _can_trigger_hunter_transformation() -> bool:
 	var game := _get_game()
 	if game != null and game.has_method("can_peer_activate_hunters"):
@@ -167,6 +172,55 @@ func _can_trigger_hunter_transformation() -> bool:
 
 func _can_trigger_guard_swivel() -> bool:
 	return origin_state == PlayerOriginState.HYBRID and duty_state == PlayerDutyState.MISSION
+
+
+func _uses_mobile_controls() -> bool:
+	return Lobby.get_control_scheme_for_peer(int(name)) == Lobby.CONTROL_SCHEME_MOBILE
+
+
+func _action_pressed(action: String) -> bool:
+	if _uses_mobile_controls() and is_multiplayer_authority():
+		var game := _get_game()
+		if game != null and game.has_method("get_mobile_action_pressed"):
+			return game.get_mobile_action_pressed(action)
+		return false
+	if action == "sprint":
+		return Input.is_action_pressed(action) or Input.is_key_pressed(KEY_SHIFT)
+	return Input.is_action_pressed(action)
+
+
+func _action_just_pressed(action: String) -> bool:
+	if _uses_mobile_controls() and is_multiplayer_authority():
+		var game := _get_game()
+		if game != null and game.has_method("consume_mobile_action_just_pressed"):
+			return game.consume_mobile_action_just_pressed(action)
+		return false
+	return Input.is_action_just_pressed(action)
+
+
+func _movement_input_vector() -> Vector2:
+	if _uses_mobile_controls() and is_multiplayer_authority():
+		var game := _get_game()
+		if game != null and game.has_method("get_local_movement_input_vector"):
+			return game.get_local_movement_input_vector()
+	var input_dir := Vector2.ZERO
+	if Input.is_action_pressed("move_right"):
+		input_dir.x += 1.0
+	if Input.is_action_pressed("move_left"):
+		input_dir.x -= 1.0
+	if Input.is_action_pressed("move_down"):
+		input_dir.y += 1.0
+	if Input.is_action_pressed("move_up"):
+		input_dir.y -= 1.0
+	if input_dir == Vector2.ZERO:
+		return Vector2.ZERO
+	return input_dir.normalized()
+
+
+func _sidescroll_climbing_input() -> bool:
+	if _uses_mobile_controls() and is_multiplayer_authority():
+		return absf(_movement_input_vector().y) > 0.55
+	return Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down")
 
 
 func _is_suppressed_basic_hybrid_hybrid_inputs_disabled() -> bool:
@@ -190,7 +244,7 @@ func _apply_endurance_l_boost() -> void:
 func _guard_hit_screen_and_sound(play_glass_shatter: bool) -> void:
 	if not play_glass_shatter:
 		return
-	if is_multiplayer_authority():
+	if _multiplayer_active() and is_multiplayer_authority():
 		var game := _get_game()
 		if game and game.has_method("flash_hit_screen"):
 			game.flash_hit_screen()
@@ -232,6 +286,9 @@ func _is_sidescroll_mission() -> bool:
 
 func _uses_sidescroll_physics() -> bool:
 	if Lobby.is_sidescroll_mission_id():
+		var game := _get_game()
+		if game != null and game.has_method("_is_sidescroll_layout_ready"):
+			return game._is_sidescroll_layout_ready()
 		return true
 	return _play_realm_sidescroll
 
@@ -251,9 +308,7 @@ func _is_on_sidescroll_ladder() -> bool:
 	var player_half := Vector2(16.0, 16.0)
 	var player_rect := Rect2(global_position - player_half, player_half * 2.0)
 	var grab_rect := player_rect.grow(14.0)
-	var climbing_input := (
-		Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down")
-	)
+	var climbing_input := _sidescroll_climbing_input()
 	for node in get_tree().get_nodes_in_group("sidescroll_ladder"):
 		if not node is Area2D:
 			continue
@@ -283,9 +338,9 @@ func _can_use_manhole_portal() -> bool:
 
 
 func _try_manhole_portal_input() -> void:
-	if not _can_use_manhole_portal() or not is_multiplayer_authority():
+	if not _multiplayer_active() or not _can_use_manhole_portal() or not is_multiplayer_authority():
 		return
-	if not Input.is_action_just_pressed("manhole_portal_use"):
+	if not _action_just_pressed("manhole_portal_use"):
 		return
 	var g = _get_game()
 	if g == null or not g.has_method("try_manhole_portal_use"):
@@ -297,9 +352,9 @@ func _try_manhole_portal_input() -> void:
 
 
 func _try_activate_hunters_input() -> void:
-	if not is_multiplayer_authority():
+	if not _multiplayer_active() or not is_multiplayer_authority():
 		return
-	if not Input.is_action_just_pressed("activate_hunters"):
+	if not _action_just_pressed("activate_hunters"):
 		return
 	var g_hunt: Node = _get_game()
 	if g_hunt != null and g_hunt.is_full_game_suppressor_first_pick_hunters_blocked_this_mission(int(name)):
@@ -313,20 +368,12 @@ func _try_activate_hunters_input() -> void:
 
 func _physics_process_sidescroll(delta: float) -> void:
 	var on_ladder := _is_on_sidescroll_ladder()
-	var move_x := 0.0
-	if Input.is_action_pressed("move_left"):
-		move_x -= 1.0
-	if Input.is_action_pressed("move_right"):
-		move_x += 1.0
+	var move_vec: Vector2 = _movement_input_vector()
+	var move_x: float = move_vec.x
 	if on_ladder:
 		motion_mode = MOTION_MODE_FLOATING
 		velocity.x = move_x * SIDESCROLL_LADDER_SPEED
-		var move_y := 0.0
-		if Input.is_action_pressed("move_up"):
-			move_y -= 1.0
-		if Input.is_action_pressed("move_down"):
-			move_y += 1.0
-		velocity.y = move_y * SIDESCROLL_LADDER_SPEED
+		velocity.y = move_vec.y * SIDESCROLL_LADDER_SPEED
 	else:
 		motion_mode = MOTION_MODE_GROUNDED
 		velocity.x = move_x * SIDESCROLL_RUN_SPEED
@@ -337,7 +384,7 @@ func _physics_process_sidescroll(delta: float) -> void:
 				velocity.y = 0.0
 			elif velocity.y < 0.0 and absf(velocity.y) < 40.0:
 				velocity.y = 0.0
-		if is_on_floor() and Input.is_action_just_pressed("jump"):
+		if is_on_floor() and _action_just_pressed("jump"):
 			velocity.y = _sidescroll_jump_velocity()
 	move_and_slide()
 	_try_manhole_portal_input()
@@ -358,12 +405,14 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if get_multiplayer() == null:
+	if not _multiplayer_active():
 		return
 	if eliminated:
 		velocity = Vector2.ZERO
 		return
 	var game = _get_game()
+	if game == null:
+		return
 	if game.get("_game_won") and game._game_won or game.get("_game_failed") and game._game_failed:
 		velocity = Vector2.ZERO
 		return
@@ -375,15 +424,7 @@ func _physics_process(delta: float) -> void:
 		else:
 			position = position.lerp(_sync_position, 15.0 * delta)
 	elif is_multiplayer_authority():
-		var input_dir := Vector2.ZERO
-		if Input.is_action_pressed("move_right"):
-			input_dir.x += 1.0
-		if Input.is_action_pressed("move_left"):
-			input_dir.x -= 1.0
-		if Input.is_action_pressed("move_down"):
-			input_dir.y += 1.0
-		if Input.is_action_pressed("move_up"):
-			input_dir.y -= 1.0
+		var input_dir: Vector2 = _movement_input_vector()
 
 		var effective_speed := MOVE_SPEED
 		effective_speed *= _move_speed_multiplier
@@ -391,8 +432,8 @@ func _physics_process(delta: float) -> void:
 		var level_node := get_tree().current_scene.get_node_or_null("Level")
 		if level_node and level_node.has_method("is_position_in_difficult_terrain") and level_node.is_position_in_difficult_terrain(global_position):
 			effective_speed *= DIFFICULT_TERRAIN_SPEED_MULT
-		var is_moving := input_dir != Vector2.ZERO
-		var sprint_held := Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
+		var is_moving: bool = input_dir.length_squared() > 0.0001
+		var sprint_held := _action_pressed("sprint")
 		if sprint_held:
 			sprint_recharge_delay_remaining = _endurance_recharge_delay_sec
 		elif sprint_recharge_delay_remaining > 0.0:
@@ -420,7 +461,7 @@ func _physics_process(delta: float) -> void:
 		sprint_exhausted = sprint_endurance <= 0.0
 		sprint_endurance_ratio = sprint_endurance / _endurance_max
 		_was_sprinting_last_frame = is_sprinting
-		velocity = input_dir.normalized() * effective_speed
+		velocity = input_dir * effective_speed
 		move_and_slide()
 		_sync_position = position
 
@@ -443,13 +484,13 @@ func _physics_process(delta: float) -> void:
 				g.apply_extra_hits_for_peer(int(name))
 			else:
 				g.request_extra_hits.rpc_id(1)
-		if Input.is_action_just_pressed("cloak_reduce_strike"):
+		if _action_just_pressed("cloak_reduce_strike"):
 			var gk = _get_game()
 			if multiplayer.is_server():
 				gk.apply_cloak_reduce_strike_for_peer(int(name))
 			else:
 				gk.request_cloak_reduce_strike.rpc_id(1)
-		if Input.is_action_just_pressed("trigger_guard_swivel"):
+		if _action_just_pressed("trigger_guard_swivel"):
 			var g2 = _get_game()
 			if (
 				g2
@@ -600,7 +641,7 @@ func set_strikes_and_immunity(s: int, until_msec: int) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func eliminate() -> void:
-	if is_multiplayer_authority():
+	if _multiplayer_active() and is_multiplayer_authority():
 		var game := _get_game()
 		if game and game.has_method("flash_eliminate_screen"):
 			game.flash_eliminate_screen()

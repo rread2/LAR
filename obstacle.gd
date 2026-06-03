@@ -4,7 +4,7 @@ extends StaticBody2D
 ## Large buildings (perimeter > 1000) are hollow with south/north door gaps and a visible interior layer.
 
 const LARGE_BUILDING_PERIMETER := 1000.0
-## Doors and hallways sit above roof detail but below players, guards, and pedestrians (see z_index on those scenes).
+## Doors and hallways sit above roof detail but below players, guards, and orbs (see z_index on those scenes).
 const INTERIOR_VISUAL_Z := 6
 ## Separate collision layer used only to block guard vision rays through door openings.
 const VISION_BLOCKER_LAYER := PhysicsLayers.VISION_BLOCKER
@@ -23,7 +23,7 @@ var _ortho_rotation: float = 0.0
 
 
 func _ready() -> void:
-	# Obstacles must remain on world layer so guards/pedestrians and sight rays hit them.
+	# Obstacles must remain on world layer so guards/orbs and sight rays hit them.
 	collision_layer = PhysicsLayers.TOPDOWN_WORLD
 	collision_mask = 0
 

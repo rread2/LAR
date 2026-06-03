@@ -4,7 +4,7 @@
 [ext_resource type="PackedScene" uid="uid://level1scene" path="res://level.tscn" id="2_level"]
 [ext_resource type="PackedScene" uid="uid://levelsidescroll1" path="res://level_sidescroll.tscn" id="7_sidescroll"]
 [ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
-[ext_resource type="PackedScene" uid="uid://pedestrian1scene" path="res://pedestrian.tscn" id="4_pedestrian"]
+[ext_resource type="PackedScene" uid="uid://orb1scene" path="res://orb.tscn" id="4_orb"]
 [ext_resource type="Shader" path="res://fog_of_war.gdshader" id="5_fog_shader"]
 [ext_resource type="PackedScene" path="res://envelope.tscn" id="6_envelope"]
 
@@ -21,7 +21,7 @@ visible = false
 
 [node name="Guards" type="Node2D" parent="."]
 
-[node name="Pedestrians" type="Node2D" parent="."]
+[node name="Orbs" type="Node2D" parent="."]
 
 [node name="Envelopes" type="Node2D" parent="."]
 
@@ -38,6 +38,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+mouse_filter = 2
 color = Color(0, 0, 0, 0.92)
 material = SubResource("ShaderMaterial_fog")
 
@@ -116,6 +117,36 @@ horizontal_alignment = 2
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
+[node name="BottomRight" type="VBoxContainer" parent="GameUI"]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -300.0
+offset_top = -280.0
+offset_right = -20.0
+offset_bottom = -20.0
+grow_horizontal = 0
+grow_vertical = 0
+theme_override_constants/separation = 4
+
+[node name="ControlsTitleLabel" type="Label" parent="GameUI/BottomRight"]
+layout_mode = 2
+text = "Controls"
+horizontal_alignment = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 16
+
+[node name="ControlsListLabel" type="Label" parent="GameUI/BottomRight"]
+layout_mode = 2
+horizontal_alignment = 2
+autowrap_mode = 3
+theme_override_colors/font_color = Color(0.92, 0.94, 0.98, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 13
+
 [node name="CenterStatus" type="Label" parent="GameUI"]
 anchors_preset = 8
 anchor_left = 0.5
@@ -170,6 +201,56 @@ color = Color(1, 1, 1, 1)
 modulate = Color(1, 1, 1, 0)
 
 [node name="VictorySound" type="AudioStreamPlayer" parent="."]
+
+[node name="LoadingLayer" type="CanvasLayer" parent="."]
+layer = 115
+
+[node name="Backdrop" type="ColorRect" parent="LoadingLayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.04, 0.05, 0.09, 1)
+
+[node name="Center" type="VBoxContainer" parent="LoadingLayer"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -280.0
+offset_top = -72.0
+offset_right = 280.0
+offset_bottom = 72.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 14
+
+[node name="TitleLabel" type="Label" parent="LoadingLayer/Center"]
+layout_mode = 2
+text = "Loading mission"
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 36
+
+[node name="MissionLabel" type="Label" parent="LoadingLayer/Center"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(0.82, 0.88, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 22
+
+[node name="StatusLabel" type="Label" parent="LoadingLayer/Center"]
+layout_mode = 2
+text = "Preparing world"
+horizontal_alignment = 1
+theme_override_colors/font_color = Color(0.7, 0.75, 0.85, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 18
 
 [node name="EndSummaryLayer" type="CanvasLayer" parent="."]
 layer = 120
@@ -255,5 +336,5 @@ spawn_path = NodePath("../Players")
 [node name="GuardSpawner" type="MultiplayerSpawner" parent="."]
 spawn_path = NodePath("../Guards")
 
-[node name="PedestrianSpawner" type="MultiplayerSpawner" parent="."]
-spawn_path = NodePath("../Pedestrians")
+[node name="OrbSpawner" type="MultiplayerSpawner" parent="."]
+spawn_path = NodePath("../Orbs")

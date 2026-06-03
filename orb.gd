@@ -1,8 +1,8 @@
 extends CharacterBody2D
 
-## Pedestrians wander; can be converted to hunters by T key. Seeing a player has no effect.
+## Orbs wander; can be converted to hunters by T key. Seeing a player has no effect.
 ## Top-down appearance: soft glowing orbs (not human figures).
-## All pedestrians fly over world geometry (collision_mask 0), same as flying guards.
+## All orbs fly over world geometry (collision_mask 0), same as flying guards.
 
 const WANDER_SPEED := 45.0  # -10%
 const ORB_CENTER := Vector2(0.0, -7.0)
@@ -19,7 +19,7 @@ const HUNTER_ORB_HIGHLIGHT := Color(1.0, 1.0, 1.0, 0.55)
 const LEVEL_HEIGHT := 1440.0
 const LEVEL_WIDTH := 7466.004
 const MAP_EDGE_MARGIN := 40.0
-const PEDESTRIAN_FLY_Z_INDEX := 30
+const ORB_FLY_Z_INDEX := 30
 const HUNTER_SPEED := 141.3157725  # +5% over prior 134.58645
 const SIDESCROLL_WORLD_WIDTH := 2800.0
 const SIDESCROLL_WORLD_HEIGHT := 1600.0
@@ -38,10 +38,10 @@ func _draw() -> void:
 	if is_hunter:
 		_draw_hunter()
 	else:
-		_draw_pedestrian()
+		_draw_orb()
 
 
-func _draw_pedestrian() -> void:
+func _draw_orb() -> void:
 	# Layered circles read as a soft glow (draw largest → smallest).
 	var center := ORB_CENTER
 	for i in 6:
@@ -55,7 +55,7 @@ func _draw_pedestrian() -> void:
 
 
 func _draw_hunter() -> void:
-	# Hunters: same orb silhouette as pedestrians, but purple.
+	# Hunters: same orb silhouette, but purple.
 	var center := ORB_CENTER
 	for i in 6:
 		var t := float(i) / 5.0
@@ -79,7 +79,8 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	# Only server runs movement; clients receive position/rotation via game sync RPC
-	if not multiplayer.is_server():
+	var mp := get_multiplayer()
+	if mp == null or mp.multiplayer_peer == null or not mp.is_server():
 		return
 	if is_hunter:
 		_process_hunter(delta)
@@ -153,55 +154,17 @@ func apply_sidescroll_realm(enabled: bool) -> void:
 		_pick_new_target()
 
 
-func _is_sidescroll_hunter() -> bool:
-	return _sidescroll_realm and is_hunter and is_in_group(SIDESCROLL_HUNTER_GROUP)
-
-
-func _retarget_sidescroll_hunter_if_needed() -> void:
-	if not _is_sidescroll_hunter():
-		return
-	var game := get_tree().current_scene
-	if game == null or not game.has_method("_get_nearest_non_eliminated_player_for_sidescroll_hunter"):
-		return
-	var nearest: Node2D = game._get_nearest_non_eliminated_player_for_sidescroll_hunter(
-		global_position
-	)
-	set_chase_target(nearest)
-
-
-func _retarget_topdown_hunter_if_needed() -> void:
-	if _sidescroll_realm:
-		return
-	var game := get_tree().current_scene
-	if game == null or not game.has_method("_get_nearest_non_eliminated_player_for_topdown_hunter"):
-		return
-	var nearest: Node2D = game._get_nearest_non_eliminated_player_for_topdown_hunter(
-		global_position
-	)
-	set_chase_target(nearest)
-
-
 func _refresh_hunter_chase_target() -> void:
-	if _is_sidescroll_hunter():
-		_retarget_sidescroll_hunter_if_needed()
+	var game := get_tree().current_scene
+	if game == null or not game.has_method("_get_nearest_chase_target_for_hunter"):
 		return
-	var need_new := _chase_target == null or not is_instance_valid(_chase_target)
-	if not need_new:
-		var pch: CharacterBody2D = _chase_target as CharacterBody2D
-		if pch and pch.get("eliminated") and pch.eliminated:
-			need_new = true
-		else:
-			var game := get_tree().current_scene
-			if game and game.has_method("_is_valid_topdown_hunter_chase_target"):
-				need_new = not game._is_valid_topdown_hunter_chase_target(_chase_target)
-	if need_new:
-		_retarget_topdown_hunter_if_needed()
+	set_chase_target(game._get_nearest_chase_target_for_hunter(self))
 
 
 func apply_flight_state() -> void:
 	motion_mode = MOTION_MODE_FLOATING
 	collision_mask = 0
-	z_index = PEDESTRIAN_FLY_Z_INDEX
+	z_index = ORB_FLY_Z_INDEX
 
 
 func apply_hunter_state() -> void:

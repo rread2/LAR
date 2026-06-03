@@ -65,10 +65,13 @@ signal after_mission_mysterious_device_updated
 signal after_mission_cloak_updated
 ## Full-game Recount ability: holder peer id / unused flag synced for vote results UI.
 signal full_game_recount_state_updated
+## Emitted when WebRTC host room is ready with a join code for clients.
+signal webrtc_host_ready(join_code: String)
+## Emitted when WebRTC signaling or ICE connection fails.
+signal webrtc_connection_failed(reason: String)
+## Emitted during WebRTC connect/join for client-side debug logging.
+signal webrtc_debug_log(line: String)
 
-const PORT = 7000
-const DEFAULT_SERVER_IP = "127.0.0.1"
-const MAX_CONNECTIONS = 20
 const PRIMARY_STATE_HUMAN := "Human"
 const PRIMARY_STATE_HYBRID := "Hybrid"
 ## Distinct full-game assignments; gameplay treats these the same as `PRIMARY_STATE_HYBRID` via `is_hybrid_primary_state`.
@@ -108,12 +111,18 @@ const LOBBY_SKILL_LEVEL_DEFAULT := "Average"
 var players: Dictionary = {}
 
 # Local player info, modified before connection
+const CONTROL_SCHEME_KEYBOARD := "keyboard"
+const CONTROL_SCHEME_MOBILE := "mobile"
+const CONTROL_SCHEME_OPTIONS: PackedStringArray = ["keyboard", "mobile"]
+const CONTROL_SCHEME_DEFAULT := CONTROL_SCHEME_KEYBOARD
+
 var player_info: Dictionary = {
 	"name": "Player",
 	"color": "Cyan",
 	"role": "Human - Active",
 	"full_game_status": "Human",
 	"skill_level": LOBBY_SKILL_LEVEL_DEFAULT,
+	"control_scheme": CONTROL_SCHEME_DEFAULT,
 }
 
 var players_loaded: int = 0
@@ -287,6 +296,11 @@ var full_game_cloak_reduce_strike_unused: bool = false
 ## Full game: items already selected in previous after-mission lobbies this session (no repeats).
 var full_game_used_after_mission_items: Array = []
 
+var _webrtc_session: Node
+var _client_join_finalized: bool = false
+## Briefly skip multiplayer.poll() after scene changes to avoid stale spawn/despawn packets.
+var _multiplayer_poll_blocked_until_msec: int = 0
+
 
 func _ready() -> void:
 	# Each OS process gets its own default color so multiple game instances are not all Cyan.
@@ -299,24 +313,53 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(_on_connected_fail)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 
+	_webrtc_session = load("res://network/webrtc_session.gd").new()
+	add_child(_webrtc_session)
+	_webrtc_session.host_ready.connect(_on_webrtc_host_ready)
+	_webrtc_session.connection_failed.connect(_on_webrtc_connection_failed)
+	_webrtc_session.debug_log.connect(_on_webrtc_debug_log)
 
-func join_game(address: String = "") -> Error:
-	if address.is_empty():
-		address = DEFAULT_SERVER_IP
-	var peer = ENetMultiplayerPeer.new()
-	var error = peer.create_client(address, PORT)
-	if error:
-		return error
-	multiplayer.multiplayer_peer = peer
+
+func _on_webrtc_debug_log(line: String) -> void:
+	webrtc_debug_log.emit(line)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(_webrtc_session):
+		_webrtc_session.close_session()
+
+
+func join_game(join_code: String = "") -> Error:
+	if not WebRtcConfig.is_webrtc_available():
+		return ERR_UNAVAILABLE
+	_client_join_finalized = false
+	var err: Error = await _webrtc_session.start_client(
+		join_code, str(player_info.get("name", "Player"))
+	)
+	if err != OK:
+		return err
+	finalize_client_join_after_webrtc()
 	return OK
 
 
+func finalize_client_join_after_webrtc() -> void:
+	if _client_join_finalized:
+		return
+	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
+		return
+	_client_join_finalized = true
+	_on_connected_ok()
+
+
+func get_last_webrtc_error() -> String:
+	if is_instance_valid(_webrtc_session):
+		return _webrtc_session.last_error
+	return ""
+
+
 func create_game() -> Error:
-	var peer = ENetMultiplayerPeer.new()
-	var error = peer.create_server(PORT, MAX_CONNECTIONS)
-	if error:
-		return error
-	multiplayer.multiplayer_peer = peer
+	if not WebRtcConfig.is_webrtc_available():
+		return ERR_UNAVAILABLE
 	selected_mission = 1
 	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
 	single_mission_mode = false
@@ -370,12 +413,19 @@ func create_game() -> Error:
 	_clear_after_mission_mysterious_device_transient()
 	_clear_after_mission_cloak_transient()
 	players[1] = player_info
+	var error: Error = await _webrtc_session.start_host(str(player_info.get("name", "Player")))
+	if error != OK:
+		players.clear()
+		return error
 	player_connected.emit(1, player_info)
 	lobby_players_updated.emit()
 	return OK
 
 
 func remove_multiplayer_peer() -> void:
+	if is_instance_valid(_webrtc_session):
+		_webrtc_session.close_session()
+	_client_join_finalized = false
 	multiplayer.multiplayer_peer = null
 	players.clear()
 	primary_states_by_peer.clear()
@@ -427,8 +477,18 @@ func remove_multiplayer_peer() -> void:
 	_clear_after_mission_cloak_transient()
 
 
+func suppress_multiplayer_poll_for_msec(duration_msec: int = 500) -> void:
+	var until := Time.get_ticks_msec() + duration_msec
+	_multiplayer_poll_blocked_until_msec = maxi(_multiplayer_poll_blocked_until_msec, until)
+
+
+func should_poll_multiplayer() -> bool:
+	return Time.get_ticks_msec() >= _multiplayer_poll_blocked_until_msec
+
+
 @rpc("call_local", "reliable")
 func load_game(game_scene_path: String) -> void:
+	suppress_multiplayer_poll_for_msec()
 	get_tree().change_scene_to_file(game_scene_path)
 
 
@@ -456,19 +516,69 @@ func player_loaded() -> void:
 		print("players_loaded: ", players_loaded)
 		print("players.size(): ", players.size())
 		if players_loaded == players.size():
-			get_tree().current_scene.start_game()
+			var scene := get_tree().current_scene
+			if scene != null and scene.has_method("start_game"):
+				scene.start_game.rpc()
 			players_loaded = 0
 
 
 func _on_player_connected(id: int) -> void:
-	_register_player.rpc_id(id, player_info)
+	if id <= 1:
+		return
+	call_deferred("_send_host_player_info_to_peer", id)
+
+
+func _resolve_rpc_peer_id(explicit_peer_id: int = 0) -> int:
+	if explicit_peer_id > 0:
+		return explicit_peer_id
+	return multiplayer.get_remote_sender_id()
+
+
+func _lobby_net_log(message: String) -> void:
+	webrtc_debug_log.emit("Lobby: %s" % message)
+
+
+func _send_host_player_info_to_peer(peer_id: int) -> void:
+	if multiplayer.multiplayer_peer == null or not multiplayer.is_server():
+		return
+	if peer_id <= 1:
+		return
+	_register_player.rpc_id(peer_id, player_info.duplicate(true), 1)
 
 
 @rpc("any_peer", "reliable")
-func _register_player(new_player_info: Dictionary) -> void:
-	var new_player_id: int = multiplayer.get_remote_sender_id()
+func _register_player(new_player_info: Dictionary, declared_peer_id: int = 0) -> void:
+	var new_player_id: int = _resolve_rpc_peer_id(declared_peer_id)
 	if new_player_id == 0:
+		_lobby_net_log("_register_player ignored (peer id 0)")
 		return
+	_lobby_net_log(
+		"_register_player id=%d server=%s declared=%d" % [
+			new_player_id, multiplayer.is_server(), declared_peer_id
+		]
+	)
+	_apply_registered_player(new_player_id, new_player_info)
+	if not multiplayer.is_server():
+		var my_id: int = multiplayer.get_unique_id()
+		_register_player.rpc_id(1, player_info.duplicate(true), my_id)
+
+
+func register_player_from_signaling(godot_id: int, new_player_info: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	_lobby_net_log("register_player_from_signaling id=%d" % godot_id)
+	_apply_registered_player(godot_id, new_player_info)
+
+
+func apply_lobby_snapshot_from_signaling(entries: Array) -> void:
+	if multiplayer.is_server():
+		return
+	_apply_lobby_snapshot(entries)
+	_lobby_net_log("apply_lobby_snapshot_from_signaling (%d entries)" % entries.size())
+	lobby_players_updated.emit()
+
+
+func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -> void:
 	var info: Dictionary = new_player_info.duplicate(true)
 	if not info.has("role"):
 		info["role"] = "Human - Active"
@@ -478,6 +588,7 @@ func _register_player(new_player_info: Dictionary) -> void:
 		info["skill_level"] = LOBBY_SKILL_LEVEL_DEFAULT
 	else:
 		info["skill_level"] = normalize_lobby_skill_level(str(info.get("skill_level", "")))
+	info["control_scheme"] = normalize_control_scheme(str(info.get("control_scheme", "")))
 	if multiplayer.is_server():
 		info["color"] = _assign_unique_color_for_peer(new_player_id, str(info.get("color", "Cyan")))
 	players[new_player_id] = info
@@ -533,9 +644,7 @@ func _register_player(new_player_info: Dictionary) -> void:
 	if multiplayer.is_server():
 		lobby_players_updated.emit()
 		_broadcast_lobby_to_remote_peers()
-	# Client responds by sending their info to the server so server has full player list
-	if not multiplayer.is_server():
-		_register_player.rpc_id(1, player_info)
+		_lobby_net_log("host roster now %s" % str(players.keys()))
 
 
 func _on_player_disconnected(id: int) -> void:
@@ -616,20 +725,34 @@ func _on_player_disconnected(id: int) -> void:
 
 func _on_connected_ok() -> void:
 	var peer_id: int = multiplayer.get_unique_id()
-	players[peer_id] = player_info
+	players[peer_id] = player_info.duplicate(true)
 	player_connected.emit(peer_id, player_info)
-	# Do not emit lobby_players_updated here — only self is in `players` until the server
-	# snapshot arrives; Main requests a full snapshot deferred to avoid stale color UI.
-	call_deferred("_request_full_lobby_after_connect")
+	lobby_players_updated.emit()
+	call_deferred("_start_client_lobby_sync")
 
 
-func _request_full_lobby_after_connect() -> void:
+func _start_client_lobby_sync() -> void:
+	_client_lobby_sync_after_connect()
+
+
+func _client_lobby_sync_after_connect() -> void:
 	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
 		return
-	request_lobby_snapshot.rpc_id(1)
-	request_game_mode_snapshot.rpc_id(1)
-	request_selected_mission_snapshot.rpc_id(1)
-	request_mission_results_snapshot.rpc_id(1)
+	var my_id: int = multiplayer.get_unique_id()
+	await get_tree().process_frame
+	_lobby_net_log("client lobby sync starting (my_id=%d)" % my_id)
+	if is_instance_valid(_webrtc_session):
+		for attempt in range(3):
+			_lobby_net_log("signaling lobby sync attempt %d/3" % (attempt + 1))
+			await _webrtc_session.sync_lobby_via_signaling(player_info.duplicate(true))
+			await get_tree().create_timer(1.0).timeout
+			if players.size() > 1:
+				break
+	_register_player.rpc_id(1, player_info.duplicate(true), my_id)
+	request_lobby_snapshot.rpc_id(1, my_id)
+	request_game_mode_snapshot.rpc_id(1, my_id)
+	request_selected_mission_snapshot.rpc_id(1, my_id)
+	request_mission_results_snapshot.rpc_id(1, my_id)
 
 
 ## Array snapshot avoids Dictionary key/value quirks over RPC (int keys / nested dicts).
@@ -652,6 +775,7 @@ func _apply_lobby_snapshot(entries: Array) -> void:
 			var inf: Variant = e["info"]
 			if inf is Dictionary:
 				players[pid] = (inf as Dictionary).duplicate(true)
+	sync_local_control_scheme_to_players()
 
 
 @rpc("any_peer", "reliable")
@@ -659,6 +783,7 @@ func relay_lobby_players(entries: Array) -> void:
 	if multiplayer.is_server():
 		return
 	_apply_lobby_snapshot(entries)
+	_lobby_net_log("relay_lobby_players received %d entries" % entries.size())
 	lobby_players_updated.emit()
 
 
@@ -671,13 +796,15 @@ func relay_full_game_suppressor_first_pick(peer_id: int) -> void:
 
 ## Clients call so the host pushes the authoritative lobby (all peers' colors) — keeps UI in sync with live picks.
 @rpc("any_peer", "reliable")
-func request_lobby_snapshot() -> void:
+func request_lobby_snapshot(for_peer_id: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
-	var requester: int = multiplayer.get_remote_sender_id()
+	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
+		_lobby_net_log("request_lobby_snapshot ignored (peer id 0)")
 		return
 	var snap: Array = _lobby_snapshot_for_network()
+	_lobby_net_log("request_lobby_snapshot -> peer %d (%d entries)" % [requester, snap.size()])
 	relay_lobby_players.rpc_id(requester, snap)
 	relay_full_game_suppressor_first_pick.rpc_id(requester, full_game_suppressor_first_pick_peer_id)
 	relay_full_game_blackmail_state.rpc_id(requester, full_game_blackmail_holder_peer_id, full_game_blackmail_unused)
@@ -765,11 +892,21 @@ func sync_local_player_info_to_session() -> void:
 	if multiplayer.is_server():
 		broadcast_lobby_from_host()
 	else:
-		_register_player.rpc_id(1, player_info.duplicate(true))
+		_register_player.rpc_id(1, player_info.duplicate(true), multiplayer.get_unique_id())
 
 
 func _on_connected_fail() -> void:
+	_client_join_finalized = false
 	multiplayer.multiplayer_peer = null
+
+
+func _on_webrtc_host_ready(join_code: String) -> void:
+	webrtc_host_ready.emit(join_code)
+
+
+func _on_webrtc_connection_failed(reason: String) -> void:
+	_on_connected_fail()
+	webrtc_connection_failed.emit(reason)
 
 
 func _on_server_disconnected() -> void:
@@ -1509,10 +1646,10 @@ func relay_mission_results(passed_count: int, failed_count: int) -> void:
 
 
 @rpc("any_peer", "reliable")
-func request_mission_results_snapshot() -> void:
+func request_mission_results_snapshot(for_peer_id: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
-	var requester: int = multiplayer.get_remote_sender_id()
+	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
 		return
 	relay_mission_results.rpc_id(requester, missions_passed_count, missions_failed_count)
@@ -3996,10 +4133,10 @@ func relay_single_mission_mode(enabled: bool) -> void:
 
 
 @rpc("any_peer", "reliable")
-func request_game_mode_snapshot() -> void:
+func request_game_mode_snapshot(for_peer_id: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
-	var requester: int = multiplayer.get_remote_sender_id()
+	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
 		return
 	relay_single_mission_mode.rpc_id(requester, single_mission_mode)
@@ -4012,10 +4149,10 @@ func relay_selected_mission(mission_id: int) -> void:
 
 
 @rpc("any_peer", "reliable")
-func request_selected_mission_snapshot() -> void:
+func request_selected_mission_snapshot(for_peer_id: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
-	var requester: int = multiplayer.get_remote_sender_id()
+	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
 		return
 	relay_selected_mission.rpc_id(requester, selected_mission)
@@ -4033,6 +4170,41 @@ func normalize_lobby_skill_level(skill_name: String) -> String:
 	if s in LOBBY_SKILL_LEVEL_OPTIONS:
 		return s
 	return LOBBY_SKILL_LEVEL_DEFAULT
+
+
+func normalize_control_scheme(scheme_name: String) -> String:
+	var s: String = str(scheme_name).strip_edges().to_lower()
+	if s == CONTROL_SCHEME_MOBILE or s == "joystick":
+		return CONTROL_SCHEME_MOBILE
+	return CONTROL_SCHEME_KEYBOARD
+
+
+func get_control_scheme_for_peer(peer_id: int) -> String:
+	if multiplayer.multiplayer_peer != null and int(peer_id) == multiplayer.get_unique_id():
+		return normalize_control_scheme(str(player_info.get("control_scheme", "")))
+	if players.has(peer_id) and players[peer_id] is Dictionary:
+		return normalize_control_scheme(str((players[peer_id] as Dictionary).get("control_scheme", "")))
+	return CONTROL_SCHEME_DEFAULT
+
+
+func get_local_control_scheme() -> String:
+	return normalize_control_scheme(str(player_info.get("control_scheme", "")))
+
+
+func sync_local_control_scheme_to_players() -> void:
+	var scheme := get_local_control_scheme()
+	player_info["control_scheme"] = scheme
+	if multiplayer.multiplayer_peer == null:
+		return
+	var pid: int = multiplayer.get_unique_id()
+	if players.has(pid) and players[pid] is Dictionary:
+		(players[pid] as Dictionary)["control_scheme"] = scheme
+
+
+func control_scheme_display_name(scheme: String) -> String:
+	if normalize_control_scheme(scheme) == CONTROL_SCHEME_MOBILE:
+		return "Mobile"
+	return "Keyboard"
 
 
 func get_elimination_strike_threshold_for_skill_level(skill_name: String) -> int:
@@ -4067,10 +4239,10 @@ func relay_lobby_difficulty(difficulty_name: String) -> void:
 
 
 @rpc("any_peer", "reliable")
-func request_lobby_difficulty_snapshot() -> void:
+func request_lobby_difficulty_snapshot(for_peer_id: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
-	var requester: int = multiplayer.get_remote_sender_id()
+	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
 		return
 	relay_lobby_difficulty.rpc_id(requester, lobby_difficulty)

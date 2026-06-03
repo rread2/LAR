@@ -15,3 +15,10 @@ desktop.ini
 /LAR2.zip
 /Export/ExportWindows.zip
 /Export/ExportWindows/
+
+# webrtc-native download artifact (install webrtc/ folder per README)
+/webrtc-native.zip
+/webrtc/
+
+# Ad-hoc export zips
+/Export/*.zip

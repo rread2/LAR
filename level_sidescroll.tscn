@@ -9,7 +9,7 @@ size = Vector2(120, 120)
 size = Vector2(160, 120)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_side"]
-size = Vector2(40, 1680)
+size = Vector2(40, 1600)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_h"]
 size = Vector2(2880, 40)
@@ -65,7 +65,7 @@ position = Vector2(1400, -20)
 shape = SubResource("RectangleShape2D_wall_h")
 
 [node name="Bottom" type="CollisionShape2D" parent="Walls"]
-position = Vector2(1400, 1620)
+position = Vector2(1400, 1580)
 shape = SubResource("RectangleShape2D_wall_h")
 
 [node name="Platforms" type="Node2D" parent="."]

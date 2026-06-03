@@ -15,7 +15,7 @@ func _ready() -> void:
 	call_deferred("_refresh")
 
 
-func _refresh() -> void:
+func _refresh(_unused: Variant = null) -> void:
 	while _grid.get_child_count() > 0:
 		_grid.get_child(0).free()
 	if Lobby.single_mission_mode or Lobby.full_game_round_activity_history.is_empty():

@@ -1,28 +1,68 @@
-# Multiplayer Godot Template
+# Multiplayer Godot Template (LAR)
 
-A Godot 4 multiplayer game template with lobby hosting/joining, synced WASD movement, and an RPC "light up" demo.
+A Godot 4.6 multiplayer game with WebRTC peer-to-peer networking over a REST signaling API. Host with a **join code**; clients connect from the browser or Windows without IP addresses or port forwarding.
 
 ## Features
 
-- **Lobby**: Host a game or join via IP (default: 127.0.0.1)
-- **Synced movement**: Players move with WASD; position is synchronized across all clients via RPC (avoids MultiplayerSynchronizer path bug in Godot 4)
-- **Light-up RPC**: Press **Space** to trigger a "light up then fade" effect on your player that is visible to all clients
+- **WebRTC lobby**: Host creates a room and shares a 6-character join code
+- **Cross-platform**: Web/HTML5 export (built-in WebRTC) and Windows native (via [webrtc-native](https://github.com/godotengine/webrtc-native))
+- **Synced gameplay**: Existing `@rpc` multiplayer, lobby, and game flow unchanged
+- **TURN/STUN**: ICE servers are provided by the signaling backend on room create/join
 
-## How to Test
+## Windows WebRTC setup (editor + desktop export)
 
-1. Open the project in Godot 4.2+ (e.g. Godot 4.4)
-2. Run the project
-3. Click **Host Game** to start hosting
-4. Click **Start Game** to enter the game (host alone) OR run a second instance and have a client **Join Game** first, then host clicks **Start Game**
-5. Use **WASD** to move, **Space** to light up
+WebRTC is built into the **Web export**. For **Windows** (editor Play or Desktop export), install the official GDExtension once:
 
-## Project Structure
+1. Download [`godot-extension-webrtc.zip`](https://github.com/godotengine/webrtc-native/releases/download/1.0.9-stable/godot-extension-webrtc.zip) (v1.0.9-stable).
+2. Extract the **`webrtc/`** folder into the project root (you should have `res://webrtc/webrtc.gdextension`).
+3. Open the project in Godot 4.6 — confirm no GDExtension errors in the Output panel.
+4. Re-export **Windows Desktop** after adding the plugin so the native libraries are bundled.
 
-- `Lobby.gd` - Autoload handling hosting, joining, and player registration
-- `main.tscn` / `main.gd` - Lobby UI
-- `game.tscn` / `game.gd` - Game world with `MultiplayerSpawner`
-- `player.tscn` / `player.gd` - Player with RPC-based position sync and `light_up` RPC
+The plugin is large (~110 MB) and is listed in `.gitignore`; each developer installs it locally using the steps above.
 
-## Port
+## Signaling API credentials
 
-Default port: **7000** (configurable in `Lobby.gd`).
+Edit [`network/webrtc_config.gd`](network/webrtc_config.gd):
+
+- `API_KEY` — replace `YOUR_API_KEY` with a key from [sterlinglong.me/developer](https://www.sterlinglong.me/developer)
+- `BASE_URL` — `https://www.sterlinglong.me` (default)
+- `GAME_ID` — `lar` (default)
+
+## How to test
+
+### Web export
+
+1. Set a valid `API_KEY` in `network/webrtc_config.gd`.
+2. Export to Web (`Export/index.html`) or use **Project → Run** if targeting Web.
+3. Serve the export folder with a local static server (required for correct MIME types and CORS), e.g. `npx serve Export`.
+4. Open two browser tabs:
+   - Tab A: **Host Game** → note the join code
+   - Tab B: enter the code → **Join Game**
+5. Host clicks **Start Game**; verify movement and RPC sync.
+
+### Windows native
+
+1. Install the webrtc-native plugin (see above).
+2. Set a valid `API_KEY`.
+3. Run two instances (**Project → Run Multiple Instances**, or one editor + one exported `.exe`).
+4. Host on instance A, join with code on instance B.
+
+### Cross-play
+
+A Windows host and a Web client (or the reverse) can use the same join code — the signaling protocol and WebRTC stack are identical.
+
+## Project structure
+
+- [`network/webrtc_config.gd`](network/webrtc_config.gd) — API key, URLs, ICE helpers
+- [`network/signaling_client.gd`](network/signaling_client.gd) — REST signaling wrapper
+- [`network/webrtc_session.gd`](network/webrtc_session.gd) — WebRTC host/client orchestration
+- [`Lobby.gd`](Lobby.gd) — Autoload: lobby state, player registration, WebRTC session
+- [`main.tscn`](main.tscn) / [`main.gd`](main.gd) — Lobby UI (join code host/join)
+- [`game.tscn`](game.tscn) / [`game.gd`](game.gd) — Game world with `MultiplayerSpawner`
+
+## Troubleshooting
+
+- **"WebRTC unavailable"** — On Windows, install `webrtc/` from webrtc-native. On Web, use the HTML5 export.
+- **Join fails / CORS errors (Web)** — Serve over HTTP(S); the signaling API must allow browser origins.
+- **ICE stuck on checking** — Verify the create/join response includes a `turn:` entry in `ice_servers`. For TURN debugging only, temporarily set `iceTransportPolicy: "relay"` in `WebRTCPeerConnection.initialize()`.
+- **Windows firewall** — Allow the game executable through the firewall if connections never complete.
