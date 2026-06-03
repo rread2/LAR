@@ -145,9 +145,14 @@ var _level_num_elite_guards: int = BASE_NUM_ORANGE_ELITE_GUARDS
 var _level_num_flying_guards: int = BASE_NUM_FLYING_GUARDS
 var _level_num_manhole_flying_guards: int = 10
 # These guards spawn in a band around the finish zone (goal end of the level)
-const GUARDS_SPAWN_NEAR_FINISH := 0
+const GUARDS_SPAWN_NEAR_FINISH := 4
 ## Near-finish band: blend random picks toward goal center (0 = uniform in band, 1 = at goal).
 const GUARD_SPAWN_NEAR_FINISH_GOAL_PULL := 0.11
+## Top-down (missions 1–3): favor finish/end X over the map center; no extra start-side density.
+const TOPDOWN_GUARD_SPAWN_END_FRAC := 0.40
+## Geographic width of the finish spawn band as a fraction of LEVEL_PATROL span.
+const TOPDOWN_GUARD_SPAWN_END_X_BAND := 0.25
+const TOPDOWN_GUARD_PATROL_END_X_CHANCE := 0.40
 const SIDESCROLL_GUARD_SPAWN_CENTER_TO_GOAL_NUDGE := 55.0
 
 # Server-authoritative state per peer_id
@@ -523,14 +528,6 @@ func _topdown_patrol_x_min() -> float:
 	return LEVEL_PATROL_X_MIN
 
 
-func _level_patrol_y_mid() -> float:
-	return (LEVEL_PATROL_Y_MIN + LEVEL_PATROL_Y_MAX) * 0.5
-
-
-func _is_level_top_half_y(y: float) -> bool:
-	return y < _level_patrol_y_mid()
-
-
 func _regular_guard_spawn_x_min() -> float:
 	return GUARD_SPAWN_TOP_LEFT_MARGIN
 
@@ -549,6 +546,40 @@ func _regular_guard_spawn_bounds() -> Rect2:
 	)
 
 
+func _topdown_patrol_span_width() -> float:
+	return LEVEL_PATROL_X_MAX - LEVEL_PATROL_X_MIN
+
+
+func _topdown_right_quarter_x_min() -> float:
+	return LEVEL_PATROL_X_MAX - _topdown_patrol_span_width() * TOPDOWN_GUARD_SPAWN_END_X_BAND
+
+
+func _topdown_guard_x_band_for_index(grid_index: int, grid_total: int) -> StringName:
+	var n := maxi(1, grid_total)
+	var end_n := clampi(int(round(float(n) * TOPDOWN_GUARD_SPAWN_END_FRAC)), 0, n)
+	var mid_n := maxi(0, n - end_n)
+	if grid_index < mid_n:
+		return &"mid"
+	return &"end"
+
+
+func _topdown_guard_spawn_x_in_band(rng: RandomNumberGenerator, band: StringName) -> float:
+	var right_q := _topdown_right_quarter_x_min()
+	if band == &"end":
+		return rng.randf_range(right_q, LEVEL_PATROL_X_MAX)
+	return rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+
+
+func _topdown_weighted_patrol_x(rng: RandomNumberGenerator, x_min: float, x_max: float) -> float:
+	var right_q := _topdown_right_quarter_x_min()
+	var x: float
+	if rng.randf() < TOPDOWN_GUARD_PATROL_END_X_CHANCE:
+		x = rng.randf_range(right_q, LEVEL_PATROL_X_MAX)
+	else:
+		x = rng.randf_range(LEVEL_PATROL_X_MIN, LEVEL_PATROL_X_MAX)
+	return clampf(x, x_min, x_max)
+
+
 func _flying_guard_patrol_x_min() -> float:
 	return FLYING_GUARD_PATROL_X_MIN
 
@@ -560,15 +591,6 @@ func _push_regular_guard_out_of_top_left_corner(pos: Vector2) -> Vector2:
 	if out.y < GUARD_SPAWN_TOP_LEFT_MARGIN:
 		out.y = GUARD_SPAWN_TOP_LEFT_MARGIN
 	return out
-
-
-func _push_regular_guard_out_of_sidescroll_top_half(pos: Vector2) -> Vector2:
-	if not _uses_topdown_manhole_exclusion() or not _is_level_top_half_y(pos.y):
-		return pos
-	var sidescroll_rect := _manhole_sidescroll_world_rect()
-	if sidescroll_rect.has_point(pos):
-		pos.x = sidescroll_rect.position.x + sidescroll_rect.size.x + MANHOLE_SIDESCROLL_WORLD_MARGIN
-	return pos
 
 
 func _push_guard_clear_of_start(pos: Vector2, min_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
@@ -583,15 +605,8 @@ func _finalize_guard_world_position(pos: Vector2, regular_guard: bool = true) ->
 	var out := _push_guard_clear_of_start(pos)
 	if regular_guard:
 		out = _push_regular_guard_out_of_top_left_corner(out)
-		out = _push_regular_guard_out_of_sidescroll_top_half(out)
 		out.x = clampf(out.x, _regular_guard_spawn_x_min(), LEVEL_PATROL_X_MAX)
 		out.y = clampf(out.y, _regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
-	elif _uses_topdown_manhole_exclusion():
-		var sidescroll_rect := _manhole_sidescroll_world_rect()
-		if sidescroll_rect.has_point(out):
-			out.x = sidescroll_rect.position.x + sidescroll_rect.size.x + MANHOLE_SIDESCROLL_WORLD_MARGIN
-		out.x = clampf(out.x, _flying_guard_patrol_x_min(), LEVEL_PATROL_X_MAX)
-		out.y = clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
 	else:
 		out.x = clampf(out.x, _flying_guard_patrol_x_min(), LEVEL_PATROL_X_MAX)
 		out.y = clampf(out.y, LEVEL_PATROL_Y_MIN, LEVEL_PATROL_Y_MAX)
@@ -2445,15 +2460,16 @@ func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, gri
 	var patrol_w := bounds.size.x
 	var patrol_h := bounds.size.y
 	var n := maxi(1, grid_total)
+	var band := _topdown_guard_x_band_for_index(grid_index, n)
 	var aspect := patrol_w / patrol_h
 	var cols := maxi(1, int(round(sqrt(float(n) * aspect))))
-	var rows := int(ceil(float(n) / float(cols)))
-	var col := grid_index % cols
-	var row := grid_index / cols
-	var cell_w := patrol_w / float(cols)
+	var rows := maxi(1, int(ceil(float(n) / float(cols))))
+	var row := (grid_index * 5 + 11) % rows
 	var cell_h := patrol_h / float(rows)
-	var cx := x0 + float(col) * cell_w + rng.randf_range(GUARD_GRID_CELL_FILL_MIN, GUARD_GRID_CELL_FILL_MAX) * cell_w
-	var cy := y0 + float(row) * cell_h + rng.randf_range(GUARD_GRID_CELL_FILL_MIN, GUARD_GRID_CELL_FILL_MAX) * cell_h
+	var cx := _topdown_guard_spawn_x_in_band(rng, band)
+	var cy := y0 + float(row) * cell_h + rng.randf_range(
+		GUARD_GRID_CELL_FILL_MIN, GUARD_GRID_CELL_FILL_MAX
+	) * cell_h
 	var spawn := Vector2(cx, cy)
 	spawn = _finalize_guard_world_position(spawn)
 	if allow_obstacle_overlap:
@@ -2495,13 +2511,13 @@ func _flying_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	var patrol_x_min := _flying_guard_patrol_x_min()
 	for _i in 96:
 		var spawn := Vector2(
-			rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
+			_topdown_weighted_patrol_x(rng, patrol_x_min, LEVEL_PATROL_X_MAX),
 			rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
 		)
 		if spawn.distance_to(START_ZONE_CENTER) >= GUARD_MIN_DISTANCE_FROM_START:
 			return _finalize_guard_world_position(spawn, false)
 	var fallback := Vector2(
-		rng.randf_range(patrol_x_min, LEVEL_PATROL_X_MAX),
+		_topdown_weighted_patrol_x(rng, patrol_x_min, LEVEL_PATROL_X_MAX),
 		rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
 	)
 	return _finalize_guard_world_position(fallback, false)
@@ -2689,7 +2705,7 @@ func _tower_guard_random_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	var x_lo: float = maxf(TOWER_GUARD_SPAWN_X_MIN, _flying_guard_patrol_x_min())
 	var x_hi: float = LEVEL_PATROL_X_MAX
 	var base := Vector2(
-		rng.randf_range(x_lo, x_hi),
+		_topdown_weighted_patrol_x(rng, x_lo, x_hi),
 		rng.randf_range(_regular_guard_spawn_y_min(), LEVEL_PATROL_Y_MAX)
 	)
 	var pos := _resolve_point_outside_obstacles(base, GUARD_SPAWN_OBSTACLE_PAD, rng)
@@ -2703,14 +2719,11 @@ func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator, regular_guard: b
 	var y_max := LEVEL_PATROL_Y_MAX
 	var x_min := _regular_guard_spawn_x_min() if regular_guard else _flying_guard_patrol_x_min()
 	var y_min := _regular_guard_spawn_y_min() if regular_guard else LEVEL_PATROL_Y_MIN
-	var p := Vector2(
-		rng.randf_range(x_min, x_max),
-		rng.randf_range(y_min, y_max)
-	)
 	var patrol_w := x_max - x_min
 	var patrol_h := y_max - y_min
 	var band_w := maxf(60.0, patrol_w * GUARD_PATROL_EDGE_BAND_RATIO)
 	var band_h := maxf(60.0, patrol_h * GUARD_PATROL_EDGE_BAND_RATIO)
+	var p: Vector2
 	if rng.randf() < GUARD_PATROL_EDGE_SAMPLE_CHANCE:
 		var edge_pick := rng.randi_range(0, 3)
 		match edge_pick:
@@ -2719,21 +2732,26 @@ func _edge_weighted_patrol_waypoint(rng: RandomNumberGenerator, regular_guard: b
 					rng.randf_range(x_min, minf(x_max, x_min + band_w)),
 					rng.randf_range(y_min, y_max)
 				)
-			1: # Right edge band
+			1: # Right edge band (full right quarter)
 				p = Vector2(
-					rng.randf_range(maxf(x_min, x_max - band_w), x_max),
+					rng.randf_range(_topdown_right_quarter_x_min(), LEVEL_PATROL_X_MAX),
 					rng.randf_range(y_min, y_max)
 				)
 			2: # Top edge band
 				p = Vector2(
-					rng.randf_range(x_min, x_max),
+					_topdown_weighted_patrol_x(rng, x_min, x_max),
 					rng.randf_range(y_min, minf(y_max, y_min + band_h))
 				)
 			_: # Bottom edge band
 				p = Vector2(
-					rng.randf_range(x_min, x_max),
+					_topdown_weighted_patrol_x(rng, x_min, x_max),
 					rng.randf_range(maxf(y_min, y_max - band_h), y_max)
 				)
+	else:
+		p = Vector2(
+			_topdown_weighted_patrol_x(rng, x_min, x_max),
+			rng.randf_range(y_min, y_max)
+		)
 	# Keep non-flying patrol waypoints away from player spawn lane.
 	x_min = _regular_guard_spawn_x_min() if regular_guard else _flying_guard_patrol_x_min()
 	y_min = _regular_guard_spawn_y_min() if regular_guard else LEVEL_PATROL_Y_MIN
@@ -4814,9 +4832,28 @@ func _obstacle_half_extents(obs: Node2D) -> Vector2:
 	return Vector2.ZERO
 
 
-func _resolve_point_outside_obstacles(base: Vector2, pad: float, rng: RandomNumberGenerator) -> Vector2:
+func _resolve_point_outside_obstacles(
+	base: Vector2, pad: float, rng: RandomNumberGenerator, prefer_rect: Rect2 = Rect2()
+) -> Vector2:
 	if not _point_inside_any_obstacle_expand(base, pad):
 		return base
+	if prefer_rect.size.x > 1.0 and prefer_rect.size.y > 1.0:
+		for _i in 40:
+			var q := Vector2(
+				rng.randf_range(prefer_rect.position.x, prefer_rect.position.x + prefer_rect.size.x),
+				rng.randf_range(prefer_rect.position.y, prefer_rect.position.y + prefer_rect.size.y)
+			)
+			if not _point_inside_any_obstacle_expand(q, pad):
+				return q
+		for ring in range(1, 18):
+			var step := 24.0 * float(ring)
+			for k in 12:
+				var a := TAU * float(k) / 12.0
+				var q := base + Vector2(cos(a), sin(a)) * step
+				q.x = clampf(q.x, prefer_rect.position.x, prefer_rect.position.x + prefer_rect.size.x)
+				q.y = clampf(q.y, prefer_rect.position.y, prefer_rect.position.y + prefer_rect.size.y)
+				if not _point_inside_any_obstacle_expand(q, pad):
+					return q
 	for _i in 28:
 		var q := base + Vector2(rng.randf_range(-200.0, 200.0), rng.randf_range(-200.0, 200.0))
 		q.x = clampf(q.x, PLAYER_SPAWN_MARGIN, LEVEL_PLAY_WIDTH - PLAYER_SPAWN_MARGIN)

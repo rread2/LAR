@@ -45,11 +45,12 @@ const DIFFICULT_TERRAIN_GROUP_COUNT := 6
 const DIFFICULT_TERRAIN_COVERAGE_RATIO := 0.15
 const DIFFICULT_TERRAIN_STRIPE_SPACING := 18.0
 const DIFFICULT_TERRAIN_Z_INDEX := 9
+const DIFFICULT_TERRAIN_FILL_COLOR := Color(0.88, 0.52, 0.34, 0.36)
+const DIFFICULT_TERRAIN_STRIPE_COLOR := Color(0.68, 0.34, 0.20, 0.72)
 const POLY_MIN_SIDES := 5
 const POLY_MAX_SIDES := 11
 ## Cumulative obstacle shape roll: [0, this) try convex polygon; [this, this+BUILDING_LT_FRACTION) try L/T; else rectangle.
 const OBSTACLE_POLYGON_FRACTION := 0.34
-const TERRAIN_POLYGON_FRACTION := 0.42
 ## Width of the second band on the same 0–1 roll (L/T), after the polygon band.
 const BUILDING_LT_FRACTION := 0.28
 ## Minimum bbox short side (px) for L/T (smaller boxes stay rectangles so arms stay readable).
@@ -364,19 +365,17 @@ func _rebuild_difficult_terrain_from_entries(entries: Array) -> void:
 		var size: Vector2 = (e as Dictionary).get("size", Vector2.ZERO)
 		var raw_pts: Variant = (e as Dictionary).get("points", [])
 		var pts := _dict_list_to_vec2_array(raw_pts)
-		if pts.size() >= POLY_MIN_SIDES:
-			_difficult_terrain_entries.append({
-				"position": pos,
-				"size": _convex_polygon_half_extents(pts) * 2.0,
-				"points": pts,
-			})
-		else:
+		if pts.size() < POLY_MIN_SIDES:
 			if size.x < 8.0 or size.y < 8.0:
 				continue
-			_difficult_terrain_entries.append({
-				"position": pos,
-				"size": size,
-			})
+			pts = _synthesize_difficult_terrain_polygon(size, pos)
+		if pts.size() < POLY_MIN_SIDES:
+			continue
+		_difficult_terrain_entries.append({
+			"position": pos,
+			"size": _convex_polygon_half_extents(pts) * 2.0,
+			"points": pts,
+		})
 	_draw_difficult_terrain_visuals()
 
 
@@ -393,23 +392,13 @@ func _draw_difficult_terrain_visuals() -> void:
 		patch.name = "Patch%d" % i
 		patch.position = center
 		terrain_node.add_child(patch)
+		if poly_local.size() < POLY_MIN_SIDES:
+			continue
 		var fill := Polygon2D.new()
-		if poly_local.size() >= POLY_MIN_SIDES:
-			fill.polygon = poly_local
-		else:
-			var half := size * 0.5
-			fill.polygon = PackedVector2Array([
-				Vector2(-half.x, -half.y),
-				Vector2(half.x, -half.y),
-				Vector2(half.x, half.y),
-				Vector2(-half.x, half.y),
-			])
-		fill.color = Color(0.32, 0.34, 0.26, 0.35)
+		fill.polygon = poly_local
+		fill.color = DIFFICULT_TERRAIN_FILL_COLOR
 		patch.add_child(fill)
-		if poly_local.size() >= POLY_MIN_SIDES:
-			_add_diagonal_stripes_convex(patch, poly_local)
-		else:
-			_add_diagonal_stripes(patch, size)
+		_add_diagonal_stripes_convex(patch, poly_local)
 
 
 ## Diagonal stripes parallel to (1,1), spaced by DIFFICULT_TERRAIN_STRIPE_SPACING perpendicular to stripe direction.
@@ -461,21 +450,40 @@ func _add_diagonal_stripes_convex(parent: Node2D, poly_local: PackedVector2Array
 				if p_start.distance_squared_to(p_end) > 4.0:
 					var line := Line2D.new()
 					line.width = 2.0
-					line.default_color = Color(0.16, 0.18, 0.13, 0.75)
+					line.default_color = DIFFICULT_TERRAIN_STRIPE_COLOR
 					line.points = PackedVector2Array([p_start, p_end])
 					parent.add_child(line)
 		s += DIFFICULT_TERRAIN_STRIPE_SPACING
 
 
-func _add_diagonal_stripes(parent: Node2D, size: Vector2) -> void:
+func _synthesize_difficult_terrain_polygon(size: Vector2, seed_pos: Vector2) -> PackedVector2Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector2i(int(seed_pos.x), int(seed_pos.y)))
 	var half := size * 0.5
-	var quad := PackedVector2Array([
-		Vector2(-half.x, -half.y),
-		Vector2(half.x, -half.y),
-		Vector2(half.x, half.y),
-		Vector2(-half.x, half.y),
-	])
-	_add_diagonal_stripes_convex(parent, quad)
+	for _try in 20:
+		var sides := rng.randi_range(POLY_MIN_SIDES, POLY_MAX_SIDES)
+		var poly := _random_convex_polygon_local(rng, half, sides)
+		if poly.size() >= POLY_MIN_SIDES:
+			var c := _polygon_centroid(poly)
+			for j in poly.size():
+				poly[j] -= c
+			return poly
+	return PackedVector2Array()
+
+
+func _make_difficult_terrain_polygon(
+	rng: RandomNumberGenerator, target_half: Vector2
+) -> PackedVector2Array:
+	for _try in 24:
+		var sides := rng.randi_range(POLY_MIN_SIDES, POLY_MAX_SIDES)
+		var poly := _random_convex_polygon_local(rng, target_half, sides)
+		if poly.size() < POLY_MIN_SIDES:
+			continue
+		var c := _polygon_centroid(poly)
+		for j in poly.size():
+			poly[j] -= c
+		return poly
+	return PackedVector2Array()
 
 
 func _generate_difficult_terrain() -> void:
@@ -508,18 +516,12 @@ func _generate_difficult_terrain() -> void:
 		h = clampf(h, 120.0, LEVEL_HEIGHT * 0.32)
 		area_target = w * h
 		var half := Vector2(w * 0.5, h * 0.5)
-		var poly_local := PackedVector2Array()
-		var block_size := Vector2(w, h)
-		if rng.randf() < TERRAIN_POLYGON_FRACTION:
-			var sides := rng.randi_range(POLY_MIN_SIDES, POLY_MAX_SIDES)
-			poly_local = _random_convex_polygon_local(rng, half, sides)
-			if poly_local.size() >= POLY_MIN_SIDES:
-				var c_poly := _polygon_centroid(poly_local)
-				for j in poly_local.size():
-					poly_local[j] -= c_poly
-				half = _convex_polygon_half_extents(poly_local)
-				block_size = half * 2.0
-				area_target = block_size.x * block_size.y
+		var poly_local := _make_difficult_terrain_polygon(rng, half)
+		if poly_local.size() < POLY_MIN_SIDES:
+			continue
+		half = _convex_polygon_half_extents(poly_local)
+		var block_size := half * 2.0
+		area_target = block_size.x * block_size.y
 		var placed := false
 		var cell_pick := cell_indices[i % cell_indices.size()]
 		var cell_col := cell_pick % cols
@@ -544,17 +546,11 @@ func _generate_difficult_terrain() -> void:
 					overlaps = true
 					break
 			if not overlaps:
-				if poly_local.size() >= POLY_MIN_SIDES:
-					_difficult_terrain_entries.append({
-						"position": candidate_pos,
-						"size": block_size,
-						"points": poly_local,
-					})
-				else:
-					_difficult_terrain_entries.append({
-						"position": candidate_pos,
-						"size": Vector2(w, h),
-					})
+				_difficult_terrain_entries.append({
+					"position": candidate_pos,
+					"size": block_size,
+					"points": poly_local,
+				})
 				placed = true
 				break
 		if not placed:
@@ -568,17 +564,11 @@ func _generate_difficult_terrain() -> void:
 						overlaps2 = true
 						break
 				if not overlaps2:
-					if poly_local.size() >= POLY_MIN_SIDES:
-						_difficult_terrain_entries.append({
-							"position": candidate2,
-							"size": block_size,
-							"points": poly_local,
-						})
-					else:
-						_difficult_terrain_entries.append({
-							"position": candidate2,
-							"size": Vector2(w, h),
-						})
+					_difficult_terrain_entries.append({
+						"position": candidate2,
+						"size": block_size,
+						"points": poly_local,
+					})
 					placed = true
 					break
 		if not placed:
@@ -592,13 +582,7 @@ func is_position_in_difficult_terrain(pos: Vector2) -> bool:
 	for e in _difficult_terrain_entries:
 		var c: Vector2 = e["position"]
 		var poly: PackedVector2Array = e.get("points", PackedVector2Array()) as PackedVector2Array
-		if poly.size() >= POLY_MIN_SIDES:
-			if Geometry2D.is_point_in_polygon(pos - c, poly):
-				return true
-			continue
-		var s: Vector2 = e["size"]
-		var h := s * 0.5
-		if absf(pos.x - c.x) <= h.x and absf(pos.y - c.y) <= h.y:
+		if poly.size() >= POLY_MIN_SIDES and Geometry2D.is_point_in_polygon(pos - c, poly):
 			return true
 	return false
 
