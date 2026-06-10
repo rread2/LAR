@@ -1,8 +1,11 @@
 extends Control
 
-## Mobile mission: compact pad in the upper-left (outside center fog-of-war oval on top-down).
+## Mobile mission: bottom-left touch pad (keeps right-side action buttons clear).
 
 const DEADZONE := 0.1
+const PAD_SIZE := 260.0
+const LEFT_MARGIN := 4.0
+const BOTTOM_MARGIN := 16.0
 
 @export var joystick_radius: float = 80.0
 @export var knob_radius: float = 30.0
@@ -28,23 +31,18 @@ func _ready() -> void:
 	queue_redraw()
 
 
-## Upper-left touch pad. `below_top_hud` drops the pad under GameUI TopLeft on top-down missions.
-func apply_screen_layout(upper_left: bool, below_top_hud: bool = false) -> void:
-	if not upper_left:
-		return
-	var side := 12.0
-	var top := 148.0 if below_top_hud else 12.0
-	var pad := 260.0
+## Bottom-left touch pad. `below_top_hud` is kept for API compatibility and ignored.
+func apply_screen_layout(_upper_left: bool, _below_top_hud: bool = false) -> void:
 	anchor_left = 0.0
-	anchor_top = 0.0
+	anchor_top = 1.0
 	anchor_right = 0.0
-	anchor_bottom = 0.0
-	offset_left = side
-	offset_top = top
-	offset_right = side + pad
-	offset_bottom = top + pad
+	anchor_bottom = 1.0
+	offset_left = LEFT_MARGIN
+	offset_top = -PAD_SIZE - BOTTOM_MARGIN
+	offset_right = LEFT_MARGIN + PAD_SIZE
+	offset_bottom = -BOTTOM_MARGIN
 	grow_horizontal = Control.GROW_DIRECTION_END
-	grow_vertical = Control.GROW_DIRECTION_END
+	grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 
 func _gui_input(event: InputEvent) -> void:

@@ -1,7 +1,9 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://captain_chooses_lobby.gd" id="1_captain_chooses"]
 [ext_resource type="PackedScene" path="res://full_game_round_activity_chart.tscn" id="2_round_chart"]
+[ext_resource type="Script" path="res://lobby_player_pick_row.gd" id="3_pick_row"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="4_scroll_center"]
 
 [node name="CaptainChoosesLobby" type="Control"]
 layout_mode = 3
@@ -24,6 +26,7 @@ grow_vertical = 2
 layout_mode = 2
 custom_minimum_size = Vector2(840, 700)
 scroll_horizontal_enabled = false
+script = ExtResource("4_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
 layout_mode = 2
@@ -66,8 +69,11 @@ text = "Next Captain (must be someone who has not been Captain yet this cycle):"
 horizontal_alignment = 1
 autowrap_mode = 2
 
-[node name="NextCaptainOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="NextCaptainPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("3_pick_row")
 
 [node name="HelpLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2

@@ -24,6 +24,7 @@ const BOUNDARY_OBSTACLE_PERIMETER_MIN := 1000.0
 # Fewer obstacles, spread out, so multiple paths to finish are possible
 const OBSTACLE_COUNT := 306
 const BOUNDARY_OBSTACLES_PER_EDGE := 3
+const BOUNDARY_OBSTACLE_PLACEMENT_ATTEMPTS := 18
 const PLACEMENT_ATTEMPTS := 5
 const SPECIAL_OBSTACLE_WIDTH_MIN := 100.0
 const SPECIAL_OBSTACLE_WIDTH_MAX := 450.0
@@ -43,10 +44,8 @@ const SPECIAL_OBSTACLE_SPAWN_X_BOTTOM := [
 const MIN_GAP_BETWEEN_OBSTACLES := 60.0
 const DIFFICULT_TERRAIN_GROUP_COUNT := 6
 const DIFFICULT_TERRAIN_COVERAGE_RATIO := 0.15
-const DIFFICULT_TERRAIN_STRIPE_SPACING := 18.0
 const DIFFICULT_TERRAIN_Z_INDEX := 9
-const DIFFICULT_TERRAIN_FILL_COLOR := Color(0.88, 0.52, 0.34, 0.36)
-const DIFFICULT_TERRAIN_STRIPE_COLOR := Color(0.68, 0.34, 0.20, 0.72)
+const DIFFICULT_TERRAIN_FILL_COLOR := Color(0.90, 0.82, 0.72, 0.45)
 const POLY_MIN_SIDES := 5
 const POLY_MAX_SIDES := 11
 ## Cumulative obstacle shape roll: [0, this) try convex polygon; [this, this+BUILDING_LT_FRACTION) try L/T; else rectangle.
@@ -57,8 +56,11 @@ const BUILDING_LT_FRACTION := 0.28
 const MIN_LT_BUILDING_BOX := 44.0
 ## Cap axis-aligned bounding height (Y extent) for spawned / rebuilt obstacles.
 const MAX_OBSTACLE_HEIGHT := 1300.0
+const OBSTACLE_REBUILD_BUDGET_USEC := 5000
 
 var _difficult_terrain_entries: Array = []
+var _obstacles_ready := false
+var _obstacle_rebuild_in_progress := false
 
 
 func _clamp_obstacle_height(size: Vector2) -> Vector2:
@@ -249,32 +251,32 @@ func _random_convex_polygon_local(rng: RandomNumberGenerator, target_half: Vecto
 	return PackedVector2Array()
 
 
-func _segment_intersection_dict(a1: Vector2, a2: Vector2, b1: Vector2, b2: Vector2) -> Dictionary:
-	var r := a2 - a1
-	var s := b2 - b1
-	var denom := r.cross(s)
-	var eps := 1e-5
-	if absf(denom) < eps:
-		return {"ok": false}
-	var qp := b1 - a1
-	var t := qp.cross(s) / denom
-	var u := qp.cross(r) / denom
-	if t >= -eps and t <= 1.0 + eps and u >= -eps and u <= 1.0 + eps:
-		return {"ok": true, "point": a1 + r * clampf(t, 0.0, 1.0)}
-	return {"ok": false}
-
-
 func _ready() -> void:
 	# Multiplayer clients must use the host's layout only; local RNG would diverge and desync
 	# guard cones (raycasts), collisions, and strike feedback vs what the server simulates.
 	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
 		return
-	_spawn_obstacles()
+	_run_obstacle_build_pipeline()
+
+
+func is_obstacles_ready() -> bool:
+	return _obstacles_ready
+
+
+func ensure_obstacles_ready() -> void:
+	while _obstacle_rebuild_in_progress or not _obstacles_ready:
+		await get_tree().process_frame
+
+
+func _run_obstacle_build_pipeline() -> void:
+	var entries := _generate_obstacle_entries()
 	_generate_difficult_terrain()
 	_setup_navigation_region()
 	if multiplayer.multiplayer_peer != null and multiplayer.is_server():
-		sync_obstacle_layout.rpc(_serialize_obstacles_for_network())
+		sync_obstacle_layout.rpc(entries)
 		sync_difficult_terrain_layout.rpc(_serialize_difficult_terrain_for_network())
+	await _rebuild_obstacles_from_entries_spread(entries)
+	_obstacles_ready = true
 
 
 func _serialize_obstacles_for_network() -> Array:
@@ -321,8 +323,14 @@ func _serialize_obstacles_for_network() -> Array:
 func sync_obstacle_layout(entries: Array) -> void:
 	if multiplayer.is_server():
 		return
-	_rebuild_obstacles_from_entries(entries)
+	_run_client_obstacle_rebuild(entries)
+
+
+func _run_client_obstacle_rebuild(entries: Array) -> void:
+	_obstacles_ready = false
+	await _rebuild_obstacles_from_entries_spread(entries)
 	_setup_navigation_region()
+	_obstacles_ready = true
 
 
 func _serialize_difficult_terrain_for_network() -> Array:
@@ -398,62 +406,6 @@ func _draw_difficult_terrain_visuals() -> void:
 		fill.polygon = poly_local
 		fill.color = DIFFICULT_TERRAIN_FILL_COLOR
 		patch.add_child(fill)
-		_add_diagonal_stripes_convex(patch, poly_local)
-
-
-## Diagonal stripes parallel to (1,1), spaced by DIFFICULT_TERRAIN_STRIPE_SPACING perpendicular to stripe direction.
-## Works for any simple polygon (rect passed as 4 corners); clips each stripe to the full chord inside the patch.
-func _add_diagonal_stripes_convex(parent: Node2D, poly_local: PackedVector2Array) -> void:
-	if poly_local.size() < 3:
-		return
-	var mn := Vector2(INF, INF)
-	var mx := Vector2(-INF, -INF)
-	for p in poly_local:
-		mn.x = minf(mn.x, p.x)
-		mn.y = minf(mn.y, p.y)
-		mx.x = maxf(mx.x, p.x)
-		mx.y = maxf(mx.y, p.y)
-	var span := mx - mn
-	if span.x < 2.0 or span.y < 2.0:
-		return
-	var u := Vector2(-1.0, 1.0).normalized()
-	var v := Vector2(1.0, 1.0).normalized()
-	var s_min := INF
-	var s_max := -INF
-	for p in poly_local:
-		var sp: float = p.dot(u)
-		s_min = minf(s_min, sp)
-		s_max = maxf(s_max, sp)
-	var L := span.length() * 2.0 + DIFFICULT_TERRAIN_STRIPE_SPACING * 4.0
-	var s := s_min
-	while s <= s_max + 0.25:
-		var p0: Vector2 = u * s
-		var p_line_a: Vector2 = p0 - v * L
-		var p_line_b: Vector2 = p0 + v * L
-		var hits: Array[Vector2] = []
-		var n := poly_local.size()
-		for j in n:
-			var e0: Vector2 = poly_local[j]
-			var e1: Vector2 = poly_local[(j + 1) % n]
-			var isect: Dictionary = _segment_intersection_dict(p_line_a, p_line_b, e0, e1)
-			if bool(isect.get("ok", false)):
-				hits.append(isect["point"] as Vector2)
-		if hits.size() >= 2:
-			hits.sort_custom(func(a: Vector2, b: Vector2): return a.dot(v) < b.dot(v))
-			var uniq: Array[Vector2] = []
-			for hpt in hits:
-				if uniq.is_empty() or uniq[uniq.size() - 1].distance_squared_to(hpt) > 0.04:
-					uniq.append(hpt)
-			if uniq.size() >= 2:
-				var p_start: Vector2 = uniq[0]
-				var p_end: Vector2 = uniq[uniq.size() - 1]
-				if p_start.distance_squared_to(p_end) > 4.0:
-					var line := Line2D.new()
-					line.width = 2.0
-					line.default_color = DIFFICULT_TERRAIN_STRIPE_COLOR
-					line.points = PackedVector2Array([p_start, p_end])
-					parent.add_child(line)
-		s += DIFFICULT_TERRAIN_STRIPE_SPACING
 
 
 func _synthesize_difficult_terrain_polygon(size: Vector2, seed_pos: Vector2) -> PackedVector2Array:
@@ -587,40 +539,85 @@ func is_position_in_difficult_terrain(pos: Vector2) -> bool:
 	return false
 
 
-func _rebuild_obstacles_from_entries(entries: Array) -> void:
+func _obstacle_entry_from_generated(generated: Dictionary, pos: Vector2) -> Dictionary:
+	var size: Vector2 = _clamp_obstacle_height(generated.get("size", Vector2.ZERO) as Vector2)
+	pos = _clamp_obstacle_center_within_bounds(pos, size)
+	var entry := {"position": pos, "size": size}
+	if bool(generated.get("use_ortho", false)):
+		var ort_rects: Array = generated.get("ortho_rects", []) as Array
+		if ort_rects.size() >= 2:
+			entry["ortho_rects"] = _rect_array_to_dict_list(ort_rects)
+			entry["ortho_outline"] = _vec2_array_to_dict_list(
+				generated.get("ortho_ol", PackedVector2Array()) as PackedVector2Array
+			)
+			entry["ortho_rot"] = float(generated.get("ortho_rot", 0.0))
+			return entry
+	var poly: PackedVector2Array = generated.get("poly_ob", PackedVector2Array()) as PackedVector2Array
+	if bool(generated.get("use_poly", false)) and poly.size() >= POLY_MIN_SIDES:
+		entry["points"] = _vec2_array_to_dict_list(poly)
+	return entry
+
+
+func _clear_obstacle_nodes() -> void:
 	var obstacles_node: Node2D = $Obstacles
 	while obstacles_node.get_child_count() > 0:
 		var c: Node = obstacles_node.get_child(0)
 		obstacles_node.remove_child(c)
 		c.free()
+
+
+func _add_obstacle_from_entry(obstacles_node: Node2D, entry: Dictionary, count: int) -> void:
+	var pos: Vector2 = entry.get("position", Vector2.ZERO)
+	var size: Vector2 = _clamp_obstacle_height(entry.get("size", Vector2.ZERO) as Vector2)
+	var raw_pts: Variant = entry.get("points", [])
+	var pts := _dict_list_to_vec2_array(raw_pts)
+	var raw_ort: Variant = entry.get("ortho_rects", [])
+	var ort_rects := _dict_list_to_rect_array(raw_ort)
+	pos = _clamp_obstacle_center_within_bounds(pos, size)
+	var obs := OBSTACLE_SCENE.instantiate()
+	obs.position = pos
+	obs.name = "Obs%d" % count
+	obstacles_node.add_child(obs)
+	if ort_rects.size() >= 2:
+		var raw_ol: Variant = entry.get("ortho_outline", [])
+		var ol := _dict_list_to_vec2_array(raw_ol)
+		if ol.size() >= 4:
+			var ortho_rot: float = float(entry.get("ortho_rot", 0.0))
+			obs.setup_ortho_union(ol, ort_rects, ortho_rot)
+		else:
+			obs.setup(size)
+	elif pts.size() >= POLY_MIN_SIDES:
+		obs.setup_polygon(pts)
+	else:
+		obs.setup(size)
+
+
+func _rebuild_obstacles_from_entries(entries: Array) -> void:
+	_clear_obstacle_nodes()
+	var obstacles_node: Node2D = $Obstacles
 	var count := 0
 	for e in entries:
 		if typeof(e) != TYPE_DICTIONARY:
 			continue
-		var pos: Vector2 = (e as Dictionary).get("position", Vector2.ZERO)
-		var size: Vector2 = _clamp_obstacle_height((e as Dictionary).get("size", Vector2.ZERO) as Vector2)
-		var raw_pts: Variant = (e as Dictionary).get("points", [])
-		var pts := _dict_list_to_vec2_array(raw_pts)
-		var raw_ort: Variant = (e as Dictionary).get("ortho_rects", [])
-		var ort_rects := _dict_list_to_rect_array(raw_ort)
-		pos = _clamp_obstacle_center_within_bounds(pos, size)
-		var obs := OBSTACLE_SCENE.instantiate()
-		obs.position = pos
-		obs.name = "Obs%d" % count
+		_add_obstacle_from_entry(obstacles_node, e as Dictionary, count)
 		count += 1
-		obstacles_node.add_child(obs)
-		if ort_rects.size() >= 2:
-			var raw_ol: Variant = (e as Dictionary).get("ortho_outline", [])
-			var ol := _dict_list_to_vec2_array(raw_ol)
-			if ol.size() >= 4:
-				var ortho_rot: float = float((e as Dictionary).get("ortho_rot", 0.0))
-				obs.setup_ortho_union(ol, ort_rects, ortho_rot)
-			else:
-				obs.setup(size)
-		elif pts.size() >= POLY_MIN_SIDES:
-			obs.setup_polygon(pts)
-		else:
-			obs.setup(size)
+
+
+func _rebuild_obstacles_from_entries_spread(entries: Array) -> void:
+	_obstacle_rebuild_in_progress = true
+	_clear_obstacle_nodes()
+	var obstacles_node: Node2D = $Obstacles
+	var count := 0
+	var budget_start := Time.get_ticks_usec()
+	for e in entries:
+		if typeof(e) != TYPE_DICTIONARY:
+			continue
+		_add_obstacle_from_entry(obstacles_node, e as Dictionary, count)
+		count += 1
+		if Time.get_ticks_usec() - budget_start > OBSTACLE_REBUILD_BUDGET_USEC:
+			await get_tree().process_frame
+			budget_start = Time.get_ticks_usec()
+	_obstacle_rebuild_in_progress = false
 
 
 func _rects_overlap(pos_a: Vector2, size_a: Vector2, pos_b: Vector2, size_b: Vector2) -> bool:
@@ -652,25 +649,20 @@ func _clamp_obstacle_center_within_bounds(center: Vector2, size: Vector2) -> Vec
 	)
 
 
-func _spawn_obstacles() -> void:
-	var obstacles_node: Node2D = $Obstacles
+func _generate_obstacle_entries() -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-
-	var placed: Array = []  # [{ "position": Vector2, "size": Vector2 }, ...]
-	var count := 0
-
-	count = _spawn_special_obstacles(obstacles_node, rng, placed, count)
-
-	for i in OBSTACLE_COUNT:
+	var placed: Array = []
+	var entries: Array = []
+	entries.append_array(_generate_special_obstacle_entries(rng, placed))
+	for _i in OBSTACLE_COUNT:
 		var placed_this: bool = false
-		for attempt in PLACEMENT_ATTEMPTS:
+		for _attempt in PLACEMENT_ATTEMPTS:
 			var generated := _generate_obstacle_shape(rng)
 			if generated.is_empty():
 				continue
 			var size: Vector2 = generated["size"]
 			var half := size * 0.5
-			# Center must stay inside level so AABB never crosses 0..LEVEL_WIDTH / 0..LEVEL_HEIGHT
 			var cx_min := maxf(SPAWN_X_MIN, half.x)
 			var cx_max := minf(SPAWN_X_MAX, LEVEL_WIDTH - half.x)
 			var cy_min := maxf(SPAWN_Y_MIN, half.y)
@@ -688,47 +680,40 @@ func _spawn_obstacles() -> void:
 					too_close = true
 					break
 			if not too_close:
-				placed.append({ "position": pos, "size": size })
-				_spawn_obstacle_instance(obstacles_node, generated, pos, count)
-				count += 1
+				placed.append({"position": pos, "size": size})
+				entries.append(_obstacle_entry_from_generated(generated, pos))
 				placed_this = true
 				break
-		# If all 5 attempts overlapped, skip this obstacle (no placed_this)
-	_spawn_boundary_obstacles(obstacles_node, rng, placed, count)
+		if not placed_this:
+			continue
+	entries.append_array(_generate_boundary_obstacle_entries(rng, placed))
+	return entries
 
 
-func _spawn_special_obstacles(obstacles_node: Node2D, rng: RandomNumberGenerator, placed: Array, starting_count: int) -> int:
-	var count := starting_count
-	count = _spawn_special_obstacles_for_edge(
-		obstacles_node,
-		rng,
-		placed,
-		count,
-		SPECIAL_OBSTACLE_SPAWN_X_TOP.duplicate(),
-		true
+func _generate_special_obstacle_entries(rng: RandomNumberGenerator, placed: Array) -> Array:
+	var entries: Array = []
+	entries.append_array(
+		_generate_special_obstacle_entries_for_edge(
+			rng, placed, SPECIAL_OBSTACLE_SPAWN_X_TOP.duplicate(), true
+		)
 	)
-	count = _spawn_special_obstacles_for_edge(
-		obstacles_node,
-		rng,
-		placed,
-		count,
-		SPECIAL_OBSTACLE_SPAWN_X_BOTTOM.duplicate(),
-		false
+	entries.append_array(
+		_generate_special_obstacle_entries_for_edge(
+			rng, placed, SPECIAL_OBSTACLE_SPAWN_X_BOTTOM.duplicate(), false
+		)
 	)
-	return count
+	return entries
 
 
-func _spawn_special_obstacles_for_edge(
-	obstacles_node: Node2D,
+func _generate_special_obstacle_entries_for_edge(
 	rng: RandomNumberGenerator,
 	placed: Array,
-	starting_count: int,
 	spawn_x_points: Array,
 	touch_top_boundary: bool
-) -> int:
-	var count := starting_count
+) -> Array:
+	var entries: Array = []
 	if spawn_x_points.is_empty():
-		return count
+		return entries
 	spawn_x_points.shuffle()
 	var desired_count := rng.randi_range(SPECIAL_OBSTACLE_MIN_PER_EDGE, SPECIAL_OBSTACLE_MAX_PER_EDGE)
 	desired_count = mini(desired_count, spawn_x_points.size())
@@ -759,12 +744,53 @@ func _spawn_special_obstacles_for_edge(
 			"ortho_rot": 0.0,
 		}
 		placed.append({"position": pos, "size": size})
-		_spawn_obstacle_instance(obstacles_node, generated, pos, count)
-		count += 1
+		entries.append(_obstacle_entry_from_generated(generated, pos))
 		spawned += 1
 		if spawned >= desired_count:
 			break
-	return count
+	return entries
+
+
+func _generate_boundary_obstacle_entries(rng: RandomNumberGenerator, placed: Array) -> Array:
+	var entries: Array = []
+	var edges := [
+		{"top": true},
+		{"top": false},
+	]
+	for edge in edges:
+		var spawned_on_edge := 0
+		for _i in BOUNDARY_OBSTACLES_PER_EDGE:
+			var placed_this := false
+			for _attempt in BOUNDARY_OBSTACLE_PLACEMENT_ATTEMPTS:
+				var generated := _generate_obstacle_shape(rng, BOUNDARY_OBSTACLE_PERIMETER_MIN)
+				if generated.is_empty():
+					continue
+				var size: Vector2 = generated["size"]
+				var half := size * 0.5
+				var cx_min := maxf(SPAWN_X_MIN, half.x)
+				var cx_max := minf(SPAWN_X_MAX, LEVEL_WIDTH - half.x)
+				if cx_min > cx_max:
+					continue
+				var cy := half.y if bool(edge["top"]) else LEVEL_HEIGHT - half.y
+				var pos := Vector2(rng.randf_range(cx_min, cx_max), cy)
+				pos = _clamp_obstacle_center_within_bounds(pos, size)
+				var too_close := false
+				for entry in placed:
+					if _rects_too_close(pos, size, entry["position"], entry["size"]):
+						too_close = true
+						break
+				if too_close:
+					continue
+				placed.append({"position": pos, "size": size})
+				entries.append(_obstacle_entry_from_generated(generated, pos))
+				spawned_on_edge += 1
+				placed_this = true
+				break
+			if not placed_this:
+				continue
+			if spawned_on_edge >= BOUNDARY_OBSTACLES_PER_EDGE:
+				break
+	return entries
 
 
 func _generate_obstacle_shape(rng: RandomNumberGenerator, perimeter_min: float = PERIMETER_MIN) -> Dictionary:
@@ -837,65 +863,6 @@ func _generate_obstacle_shape(rng: RandomNumberGenerator, perimeter_min: float =
 		"ortho_rects": ortho_rects,
 		"ortho_rot": ortho_rot,
 	}
-
-
-func _spawn_obstacle_instance(obstacles_node: Node2D, generated: Dictionary, pos: Vector2, count: int) -> void:
-	var obs := OBSTACLE_SCENE.instantiate()
-	obs.position = pos
-	obs.name = "Obs%d" % count
-	obstacles_node.add_child(obs)
-	if bool(generated.get("use_poly", false)):
-		obs.setup_polygon(generated.get("poly_ob", PackedVector2Array()) as PackedVector2Array)
-	elif bool(generated.get("use_ortho", false)):
-		obs.setup_ortho_union(
-			generated.get("ortho_ol", PackedVector2Array()) as PackedVector2Array,
-			generated.get("ortho_rects", []) as Array,
-			float(generated.get("ortho_rot", 0.0))
-		)
-	else:
-		obs.setup(generated.get("size", Vector2.ZERO))
-
-
-func _spawn_boundary_obstacles(obstacles_node: Node2D, rng: RandomNumberGenerator, placed: Array, starting_count: int) -> void:
-	var count := starting_count
-	var edges := [
-		{"top": true},
-		{"top": false},
-	]
-	for edge in edges:
-		var spawned_on_edge := 0
-		for _i in BOUNDARY_OBSTACLES_PER_EDGE:
-			var placed_this := false
-			for _attempt in 18:
-				var generated := _generate_obstacle_shape(rng, BOUNDARY_OBSTACLE_PERIMETER_MIN)
-				if generated.is_empty():
-					continue
-				var size: Vector2 = generated["size"]
-				var half := size * 0.5
-				var cx_min := maxf(SPAWN_X_MIN, half.x)
-				var cx_max := minf(SPAWN_X_MAX, LEVEL_WIDTH - half.x)
-				if cx_min > cx_max:
-					continue
-				var cy := half.y if bool(edge["top"]) else LEVEL_HEIGHT - half.y
-				var pos := Vector2(rng.randf_range(cx_min, cx_max), cy)
-				pos = _clamp_obstacle_center_within_bounds(pos, size)
-				var too_close := false
-				for entry in placed:
-					if _rects_too_close(pos, size, entry["position"], entry["size"]):
-						too_close = true
-						break
-				if too_close:
-					continue
-				placed.append({"position": pos, "size": size})
-				_spawn_obstacle_instance(obstacles_node, generated, pos, count)
-				count += 1
-				spawned_on_edge += 1
-				placed_this = true
-				break
-			if not placed_this:
-				continue
-			if spawned_on_edge >= BOUNDARY_OBSTACLES_PER_EDGE:
-				break
 
 
 func _setup_navigation_region() -> void:

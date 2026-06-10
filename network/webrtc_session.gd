@@ -49,6 +49,18 @@ func _log(message: String) -> void:
 	debug_log.emit(line)
 
 
+func _session_active() -> bool:
+	return not _closing and _webrtc_mp != null and _role != Role.NONE
+
+
+func _host_session_active() -> bool:
+	return _session_active() and _role == Role.HOST
+
+
+func _client_session_active() -> bool:
+	return _session_active() and _role == Role.CLIENT
+
+
 func _process(_delta: float) -> void:
 	if _webrtc_mp == null:
 		return
@@ -197,6 +209,12 @@ func start_client(join_code: String, display_name: String = "") -> Error:
 		return err
 	_client_pc.session_description_created.connect(_client_on_session_description)
 	_client_pc.ice_candidate_created.connect(_client_on_ice_candidate)
+	if not _client_session_active():
+		_role = Role.NONE
+		last_error = "WebRTC client session ended before peer setup."
+		_log("ERROR: %s" % last_error)
+		connection_failed.emit(last_error)
+		return ERR_CANT_CONNECT
 	err = _webrtc_mp.add_peer(_client_pc, 1)
 	if err != OK:
 		_role = Role.NONE
@@ -342,9 +360,13 @@ func _host_signal_poll_loop() -> void:
 
 
 func _host_poll_signals_once() -> bool:
+	if not _host_session_active():
+		return false
 	var keep_polling := true
 	while keep_polling and _signal_poll_active:
 		var result: Dictionary = await _signaling.poll_signals(_room_id, "host", _signal_since_id)
+		if not _host_session_active():
+			return false
 		if not result.get("ok", false):
 			if int(result.get("status", 0)) >= 400:
 				last_error = str(result.get("error", "Signal poll failed"))
@@ -371,7 +393,11 @@ func _host_roster_poll_loop() -> void:
 
 
 func _host_poll_roster_once() -> void:
+	if not _host_session_active():
+		return
 	var result: Dictionary = await _signaling.get_room(_room_id)
+	if not _host_session_active():
+		return
 	if not result.get("ok", false):
 		return
 	var room: Dictionary = result.data
@@ -379,6 +405,8 @@ func _host_poll_roster_once() -> void:
 
 
 func _process_roster_peers(peers: Array) -> void:
+	if not _host_session_active():
+		return
 	for p in peers:
 		if typeof(p) != TYPE_DICTIONARY:
 			continue
@@ -392,6 +420,8 @@ func _process_roster_peers(peers: Array) -> void:
 
 
 func _host_notify_peer_connected_if_ready(api_peer_id: String, session: Dictionary, godot_id: int) -> void:
+	if not _host_session_active():
+		return
 	if session.get("multiplayer_notified", false):
 		return
 	if not _webrtc_mp.get_peer(godot_id).get("connected", false):
@@ -406,6 +436,8 @@ func _host_notify_peer_connected_if_ready(api_peer_id: String, session: Dictiona
 
 
 func _host_begin_peer(api_peer_id: String, slot: int) -> void:
+	if not _host_session_active():
+		return
 	var godot_id: int = slot
 	var pc := WebRTCPeerConnection.new()
 	var init_err := pc.initialize(WebRtcConfig.normalize_ice_servers(_ice_servers))
@@ -414,6 +446,9 @@ func _host_begin_peer(api_peer_id: String, slot: int) -> void:
 		return
 	pc.session_description_created.connect(_host_on_session_description.bind(api_peer_id, godot_id))
 	pc.ice_candidate_created.connect(_host_on_ice_candidate.bind(api_peer_id))
+	if not _host_session_active():
+		pc.close()
+		return
 	var add_err := _webrtc_mp.add_peer(pc, godot_id)
 	if add_err != OK:
 		pc.close()
@@ -430,7 +465,7 @@ func _host_begin_peer(api_peer_id: String, slot: int) -> void:
 
 
 func _host_on_session_description(type: String, sdp: String, api_peer_id: String, godot_id: int) -> void:
-	if not _webrtc_mp.has_peer(godot_id):
+	if not _host_session_active() or not _webrtc_mp.has_peer(godot_id):
 		return
 	_webrtc_mp.get_peer(godot_id).connection.set_local_description(type, sdp)
 	if type != "offer":
@@ -460,6 +495,8 @@ func _host_on_ice_candidate(mid: String, index: int, sdp: String, api_peer_id: S
 
 
 func _host_process_signal(sig: Dictionary) -> void:
+	if not _host_session_active():
+		return
 	var sender := str(sig.get("sender_peer_id", ""))
 	var sig_type := str(sig.get("signal_type", ""))
 	var payload: Dictionary = sig.get("payload", {})

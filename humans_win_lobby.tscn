@@ -1,7 +1,9 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://humans_win_lobby.gd" id="1_humans_win_lobby"]
 [ext_resource type="PackedScene" path="res://full_game_round_activity_chart.tscn" id="2_round_chart"]
+[ext_resource type="PackedScene" path="res://full_game_player_order_ring.tscn" id="3_ring"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="4_scroll_center"]
 
 [node name="HumansWinLobby" type="Control"]
 layout_mode = 3
@@ -24,6 +26,7 @@ grow_vertical = 2
 layout_mode = 2
 custom_minimum_size = Vector2(840, 700)
 scroll_horizontal_enabled = false
+script = ExtResource("4_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
 layout_mode = 2
@@ -44,14 +47,13 @@ layout_mode = 2
 text = "Hybrids: None"
 horizontal_alignment = 1
 
-[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(608, 220)
+[node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-scroll_horizontal_enabled = true
-scroll_vertical_enabled = false
+text = "Player order (gold ring = captain):"
+horizontal_alignment = 1
 
-[node name="PlayerList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll"]
-custom_minimum_size = Vector2(928, 220)
+[node name="PlayerOrderRing" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("3_ring")]
+custom_minimum_size = Vector2(380, 380)
 layout_mode = 2
 
 [node name="AcknowledgeButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]

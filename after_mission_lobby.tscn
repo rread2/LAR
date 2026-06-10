@@ -1,7 +1,10 @@
-[gd_scene format=3 uid="uid://cke2x8a7sl7pg"]
+[gd_scene load_steps=6 format=3 uid="uid://cke2x8a7sl7pg"]
 
 [ext_resource type="Script" path="res://after_mission_lobby.gd" id="1_after_mission_lobby"]
 [ext_resource type="PackedScene" path="res://full_game_round_activity_chart.tscn" id="2_round_chart"]
+[ext_resource type="PackedScene" path="res://full_game_player_order_ring.tscn" id="3_ring"]
+[ext_resource type="Script" path="res://lobby_player_pick_row.gd" id="4_pick_row"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="5_scroll_center"]
 
 [node name="AfterMissionLobby" type="Control"]
 layout_mode = 3
@@ -24,6 +27,7 @@ grow_vertical = 2
 layout_mode = 2
 custom_minimum_size = Vector2(840, 700)
 scroll_horizontal_enabled = false
+script = ExtResource("5_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
 layout_mode = 2
@@ -68,17 +72,11 @@ autowrap_mode = 3
 
 [node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-text = "Players:"
+text = "Player order (gold ring = captain):"
 horizontal_alignment = 1
 
-[node name="PlayerListScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(608, 220)
-layout_mode = 2
-scroll_horizontal_enabled = true
-scroll_vertical_enabled = false
-
-[node name="PlayerList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll"]
-custom_minimum_size = Vector2(928, 220)
+[node name="PlayerOrderRing" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("3_ring")]
+custom_minimum_size = Vector2(380, 380)
 layout_mode = 2
 
 [node name="RoundActivityChart" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("2_round_chart")]
@@ -131,9 +129,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="LabTestPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
+[node name="LabTestPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="LabTestConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
 layout_mode = 2
@@ -162,9 +163,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="InterrogationPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
+[node name="InterrogationPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="InterrogationConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
 layout_mode = 2
@@ -193,9 +197,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="ConfidePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
+[node name="ConfidePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="ConfideConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
 layout_mode = 2
@@ -224,9 +231,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="SuppressorPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
+[node name="SuppressorPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="SuppressorConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
 layout_mode = 2
@@ -250,9 +260,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="NoConfidencePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
+[node name="NoConfidencePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="NoConfidenceConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
 layout_mode = 2
@@ -309,9 +322,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="MysteriousDevicePlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
+[node name="MysteriousDevicePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="MysteriousDeviceConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
 layout_mode = 2
@@ -354,9 +370,12 @@ autowrap_mode = 3
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="CloakPlayerOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
+[node name="CloakPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("4_pick_row")
 
 [node name="CloakConfirmButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
 layout_mode = 2

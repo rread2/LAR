@@ -6,7 +6,7 @@ extends Control
 @onready var hybrid_instruction_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridInstructionLabel
 @onready var hybrid_checkbox_container: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridCheckboxContainer
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var submit_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SubmitVoteButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
@@ -15,6 +15,7 @@ var _hybrid_pick_order: Array[int] = []
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_ambient()
 	submit_vote_button.pressed.connect(_on_submit_vote_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
@@ -49,20 +50,9 @@ func _refresh_ui() -> void:
 		_clear_hybrid_checkboxes()
 	else:
 		_rebuild_hybrid_checkboxes(local_id)
-	players_label.text = "Players:"
-	player_list.clear()
-	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
-	for peer_id in peer_ids:
-		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-		var name_str: String = str(info.get("name", "Player")).strip_edges()
-		if name_str.is_empty():
-			name_str = "Player %d" % int(peer_id)
-		var text := "Player %d: %s" % [int(peer_id), name_str]
-		if int(peer_id) == 1:
-			text += " (Host)"
-		if Lobby.is_full_game_last_chance_submitted(int(peer_id)):
-			text += " (Vote Submitted)"
-		player_list.add_item(text)
+	players_label.text = "Player order (gold ring = captain):"
+	if player_order_ring != null:
+		player_order_ring.refresh()
 	submit_vote_button.disabled = local_submitted or _hybrid_pick_order.size() != 2
 	var total: int = Lobby.players.size()
 	var done: int = Lobby.get_full_game_last_chance_submitted_count()
@@ -168,6 +158,8 @@ func _on_submit_vote_pressed() -> void:
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false

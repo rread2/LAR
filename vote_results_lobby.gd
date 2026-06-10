@@ -8,7 +8,7 @@ extends Control
 @onready var hybrid_team_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection
 @onready var hybrid_team_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection/HybridTeamBody
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var vote_outcome_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/VoteOutcomeLabel
 @onready var overturn_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/OverturnVoteButton
 @onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
@@ -17,6 +17,7 @@ extends Control
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	start_mission_button.pressed.connect(_on_start_mission_pressed)
 	overturn_vote_button.pressed.connect(_on_overturn_vote_pressed)
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
@@ -45,11 +46,47 @@ func _ready() -> void:
 	_refresh_ui()
 
 
+func _exit_tree() -> void:
+	_disconnect_lobby_signals()
+
+
+func _disconnect_lobby_signals() -> void:
+	if Lobby.lobby_players_updated.is_connected(_on_lobby_players_updated):
+		Lobby.lobby_players_updated.disconnect(_on_lobby_players_updated)
+	if Lobby.mission_selection_updated.is_connected(_on_mission_selection_updated):
+		Lobby.mission_selection_updated.disconnect(_on_mission_selection_updated)
+	if Lobby.full_game_player_order_updated.is_connected(_on_full_game_player_order_updated):
+		Lobby.full_game_player_order_updated.disconnect(_on_full_game_player_order_updated)
+	if Lobby.captain_assignment_updated.is_connected(_on_captain_assignment_updated):
+		Lobby.captain_assignment_updated.disconnect(_on_captain_assignment_updated)
+	if Lobby.full_game_mission_states_updated.is_connected(_on_full_game_mission_states_updated):
+		Lobby.full_game_mission_states_updated.disconnect(_on_full_game_mission_states_updated)
+	if Lobby.full_game_vote_submissions_updated.is_connected(_on_full_game_vote_submissions_updated):
+		Lobby.full_game_vote_submissions_updated.disconnect(_on_full_game_vote_submissions_updated)
+	if Lobby.full_game_no_confidence_state_updated.is_connected(_on_full_game_no_confidence_state_updated):
+		Lobby.full_game_no_confidence_state_updated.disconnect(_on_full_game_no_confidence_state_updated)
+	if Lobby.full_game_recount_state_updated.is_connected(_on_full_game_recount_state_updated):
+		Lobby.full_game_recount_state_updated.disconnect(_on_full_game_recount_state_updated)
+	if Lobby.hybrid_team_roster_updated.is_connected(_on_hybrid_team_roster_updated):
+		Lobby.hybrid_team_roster_updated.disconnect(_on_hybrid_team_roster_updated)
+	if Lobby.primary_state_updated.is_connected(_on_primary_state_updated):
+		Lobby.primary_state_updated.disconnect(_on_primary_state_updated)
+	if Lobby.mission_results_updated.is_connected(_on_mission_results_updated):
+		Lobby.mission_results_updated.disconnect(_on_mission_results_updated)
+
+
 func _refresh_ui() -> void:
+	if not is_inside_tree():
+		return
 	title_label.text = "Vote Results"
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	players_label.text = "Players:"
+	var show_duty_stars: bool = not Lobby.single_mission_mode
+	players_label.text = (
+		"Player order (gold ring = captain, ★ = Active duty):"
+		if show_duty_stars
+		else "Player order (gold ring = captain):"
+	)
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
 		var captain_info: Dictionary = Lobby.players[Lobby.captain_peer_id] if Lobby.players[Lobby.captain_peer_id] is Dictionary else {}
@@ -61,21 +98,9 @@ func _refresh_ui() -> void:
 	no_confidence_reveal_label.text = reveal_line
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	_refresh_hybrid_team_roster_ui()
-	player_list.clear()
+	if player_order_ring != null:
+		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_CHOICE)
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
-	for peer_id in peer_ids:
-		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-		var name_str: String = str(info.get("name", "Player")).strip_edges()
-		if name_str.is_empty():
-			name_str = "Player %d" % int(peer_id)
-		var text := "Player %d: %s" % [int(peer_id), name_str]
-		if int(peer_id) == 1:
-			text += " (Host)"
-		if Lobby.is_captain_peer(int(peer_id)):
-			text += " (Captain)"
-		text += " (Active State: %s)" % Lobby.get_full_game_mission_state_for_peer(int(peer_id))
-		text += " (Vote: %s)" % Lobby.get_full_game_vote_choice_ui(Lobby.get_full_game_vote_choice(int(peer_id)))
-		player_list.add_item(text)
 	var approve_count: int = 0
 	var reject_count: int = 0
 	for peer_id in peer_ids:
@@ -137,6 +162,8 @@ func _on_full_game_recount_state_updated() -> void:
 
 
 func _on_primary_state_updated(_state_name: String) -> void:
+	if not is_inside_tree():
+		return
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		if Lobby.is_full_game_pre_first_mission() and Lobby.is_hybrid_primary_state(Lobby.get_local_primary_state()):
 			Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
@@ -147,6 +174,8 @@ func _on_hybrid_team_roster_updated() -> void:
 
 
 func _refresh_hybrid_team_roster_ui() -> void:
+	if not is_inside_tree():
+		return
 	var show: bool = Lobby.should_show_hybrid_team_roster_for_local_player()
 	hybrid_team_section.visible = show
 	if show:
@@ -219,6 +248,8 @@ func _return_to_round_lobby_for_all() -> void:
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false

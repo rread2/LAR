@@ -5,6 +5,7 @@ extends CharacterBody2D
 ## All orbs fly over world geometry (collision_mask 0), same as flying guards.
 
 const WANDER_SPEED := 45.0  # -10%
+const PlayerMovement := preload("res://player.gd")
 const ORB_CENTER := Vector2(0.0, -7.0)
 const ORB_GLOW_OUTER := Color(0.28, 0.72, 1.0, 0.09)
 const ORB_GLOW_MID := Color(0.38, 0.84, 1.0, 0.22)
@@ -20,10 +21,10 @@ const LEVEL_HEIGHT := 1440.0
 const LEVEL_WIDTH := 7466.004
 const MAP_EDGE_MARGIN := 40.0
 const ORB_FLY_Z_INDEX := 30
-const HUNTER_SPEED := 141.3157725  # +5% over prior 134.58645
 const SIDESCROLL_WORLD_WIDTH := 2800.0
 const SIDESCROLL_WORLD_HEIGHT := 1600.0
 const SIDESCROLL_HUNTER_GROUP := "sidescroll_hunter"
+const HUNTER_BASE_SPEED_MULT := 0.93
 
 var _target: Vector2 = Vector2.ZERO
 var is_hunter: bool = false
@@ -126,9 +127,19 @@ func _process_hunter(delta: float) -> void:
 	var offset: Vector2 = _chase_target.global_position - global_position
 	if offset.length_squared() < 4.0:
 		offset = Vector2.from_angle(_last_rotation)
-	global_position += offset.normalized() * HUNTER_SPEED * delta
+	global_position += offset.normalized() * _hunter_chase_speed() * delta
 	_last_rotation = offset.angle()
 	rotation = _last_rotation
+
+
+func _hunter_chase_speed() -> float:
+	if _sidescroll_realm:
+		return (
+			PlayerMovement.SIDESCROLL_RUN_SPEED
+			* PlayerMovement.SIDESCROLL_SPEED_MULT
+			* HUNTER_BASE_SPEED_MULT
+		)
+	return PlayerMovement.MOVE_SPEED * HUNTER_BASE_SPEED_MULT
 
 
 func set_chase_target(node: Node2D) -> void:

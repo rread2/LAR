@@ -1,6 +1,12 @@
-[gd_scene load_steps=2 format=3 uid="uid://bmain1scene"]
+[gd_scene load_steps=8 format=3 uid="uid://bmain1scene"]
 
 [ext_resource type="Script" path="res://main.gd" id="1_main"]
+[ext_resource type="Script" path="res://lobby_choice_row.gd" id="2_choice_row"]
+[ext_resource type="Script" path="res://lobby_mission_choice_row.gd" id="3_mission_row"]
+[ext_resource type="Script" path="res://lobby_player_pick_row.gd" id="4_pick_row"]
+[ext_resource type="Script" path="res://lobby_line_edit.gd" id="5_line_edit"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="6_scroll_center"]
+[ext_resource type="Script" path="res://lobby_color_pick_rows.gd" id="7_color_pick"]
 
 [node name="Main" type="Control"]
 layout_mode = 3
@@ -20,187 +26,273 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
-custom_minimum_size = Vector2(420, 680)
+custom_minimum_size = Vector2(840, 680)
 layout_mode = 2
 size_flags_vertical = 3
 scroll_horizontal_enabled = false
 scroll_vertical_enabled = true
+script = ExtResource("6_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_constants/separation = 10
+
+[node name="InitialLayoutTopSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
 
 [node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Multiplayer Lobby"
 horizontal_alignment = 1
 
 [node name="GameModeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Game mode:"
+horizontal_alignment = 1
 visible = false
 
-[node name="GameModeOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="GameModeChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
 visible = false
-item_count = 2
-selected = 0
-popup/item_0/text = "Full Game"
-popup/item_1/text = "Single Mission"
-
-[node name="DifficultyLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-text = "Difficulty:"
-visible = false
-
-[node name="DifficultyOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-visible = false
-
-[node name="SkillLevelLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-text = "Skill level:"
-visible = false
-
-[node name="SkillLevelOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-visible = false
-
-[node name="ControlSchemeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-text = "Controls:"
-visible = false
-
-[node name="ControlSchemeOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-layout_mode = 2
-visible = false
-item_count = 2
-selected = 0
-popup/item_0/text = "Keyboard"
-popup/item_0/id = 0
-popup/item_1/text = "Mobile"
-popup/item_1/id = 1
+script = ExtResource("2_choice_row")
 
 [node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Mission:"
+horizontal_alignment = 1
 visible = false
 
-[node name="MissionOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="MissionChoiceRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 4
+theme_override_constants/separation = 8
 visible = false
-item_count = 3
-selected_index = 0
-popup/item_0/text = "Mission 1 (one player to finish)"
-popup/item_1/text = "Mission 2 (briefcase to finish)"
-popup/item_2/text = "Mission 3 (briefcase + two Active to finish)"
+script = ExtResource("3_mission_row")
 
 [node name="BriefcaseCarrierLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Briefcase carrier:"
+horizontal_alignment = 1
 visible = false
 
-[node name="BriefcaseCarrierOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="BriefcaseCarrierPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 12
 visible = false
+script = ExtResource("4_pick_row")
+
+[node name="DifficultyLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Difficulty:"
+horizontal_alignment = 1
+visible = false
+
+[node name="DifficultyChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
+visible = false
+script = ExtResource("2_choice_row")
+
+[node name="HostNameSectionSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(0, 18)
+layout_mode = 2
 
 [node name="NameLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Name:"
+horizontal_alignment = 1
 visible = false
 
 [node name="NameEdit" type="LineEdit" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 62)
 layout_mode = 2
+size_flags_horizontal = 4
 placeholder_text = "Enter your name"
 visible = false
+script = ExtResource("5_line_edit")
+
+[node name="ControlSchemeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Controls:"
+horizontal_alignment = 1
+visible = false
+
+[node name="ControlSchemeChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
+visible = false
+script = ExtResource("2_choice_row")
+
+[node name="SkillLevelLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Skill level:"
+horizontal_alignment = 1
+visible = false
+
+[node name="SkillLevelChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
+visible = false
+script = ExtResource("2_choice_row")
 
 [node name="RoleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Role:"
+horizontal_alignment = 1
 visible = false
 
-[node name="RoleOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="RoleChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
 visible = false
+script = ExtResource("2_choice_row")
 
 [node name="FullGameStatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Status:"
+horizontal_alignment = 1
 visible = false
 
-[node name="FullGameStatusOption" type="OptionButton" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="FullGameStatusChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
 visible = false
+script = ExtResource("2_choice_row")
 
 [node name="ColorLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Color:"
+horizontal_alignment = 1
+visible = false
 
-[node name="ColorList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(280, 220)
+[node name="ColorPickRows" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-allow_reselect = true
-same_column_width = true
-auto_height = false
+size_flags_horizontal = 4
+theme_override_constants/separation = 10
+visible = false
+script = ExtResource("7_color_pick")
+
+[node name="TopRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ColorPickRows"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 8
+
+[node name="BottomRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ColorPickRows"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="HostButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
+size_flags_horizontal = 4
 text = "Host Game"
 
 [node name="StartButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
+size_flags_horizontal = 4
 text = "Start Game"
 
 [node name="JoinCodeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Share join code: ------"
 horizontal_alignment = 1
 visible = false
 
 [node name="JoinCodeEdit" type="LineEdit" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 62)
 layout_mode = 2
+size_flags_horizontal = 4
 placeholder_text = "ABC123"
 max_length = 6
+script = ExtResource("5_line_edit")
 
 [node name="JoinButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
+size_flags_horizontal = 4
 text = "Join Game"
+
+[node name="InitialLayoutBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
 
 [node name="PlayersLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Players:"
 horizontal_alignment = 1
 
 [node name="MissionRecordLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Missions Passed: 0 | Failed: 0"
 horizontal_alignment = 1
 visible = false
 
 [node name="PlayerList" type="ItemList" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(200, 100)
+custom_minimum_size = Vector2(480, 100)
 layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="PlayerListBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
 
 [node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = ""
 horizontal_alignment = 1
 
 [node name="ConnectionLogLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Connection log:"
+horizontal_alignment = 1
 visible = false
 
 [node name="ConnectionLogScroll" type="ScrollContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(400, 140)
+custom_minimum_size = Vector2(800, 140)
 layout_mode = 2
+size_flags_horizontal = 4
 visible = false
 
 [node name="ConnectionLogText" type="TextEdit" parent="CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll"]
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
-custom_minimum_size = Vector2(400, 140)
+custom_minimum_size = Vector2(800, 140)
 editable = false
 wrap_mode = 1
 selecting_enabled = true

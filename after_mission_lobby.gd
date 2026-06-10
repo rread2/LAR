@@ -8,7 +8,7 @@ extends Control
 @onready var envelope_mission_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/EnvelopeMissionBody
 @onready var envelope_winner_line: Label = $CenterContainer/ScrollContainer/VBoxContainer/EnvelopeWinnerLine
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var after_mission_items_title: Label = $CenterContainer/ScrollContainer/VBoxContainer/AfterMissionItemsTitle
 @onready var after_mission_selected_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AfterMissionSelectedLabel
 @onready var after_mission_instructions_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AfterMissionInstructionsLabel
@@ -17,30 +17,30 @@ extends Control
 @onready var lab_test_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection
 @onready var lab_test_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestInstructions
 @onready var lab_test_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow
-@onready var lab_test_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow/LabTestPlayerOption
+@onready var lab_test_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow/LabTestPlayerPickRow
 @onready var lab_test_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow/LabTestConfirmButton
 @onready var lab_test_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestRevealLabel
 @onready var interrogation_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection
 @onready var interrogation_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationInstructions
 @onready var interrogation_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow
-@onready var interrogation_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow/InterrogationPlayerOption
+@onready var interrogation_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow/InterrogationPlayerPickRow
 @onready var interrogation_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow/InterrogationConfirmButton
 @onready var interrogation_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationRevealLabel
 @onready var confide_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection
 @onready var confide_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfideInstructions
 @onready var confide_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow
-@onready var confide_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow/ConfidePlayerOption
+@onready var confide_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow/ConfidePlayerPickRow
 @onready var confide_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow/ConfideConfirmButton
 @onready var confide_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfideRevealLabel
 @onready var suppressor_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection
 @onready var suppressor_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorInstructions
 @onready var suppressor_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow
-@onready var suppressor_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow/SuppressorPlayerOption
+@onready var suppressor_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow/SuppressorPlayerPickRow
 @onready var suppressor_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow/SuppressorConfirmButton
 @onready var no_confidence_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection
 @onready var no_confidence_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidenceInstructions
 @onready var no_confidence_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow
-@onready var no_confidence_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow/NoConfidencePlayerOption
+@onready var no_confidence_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow/NoConfidencePlayerPickRow
 @onready var no_confidence_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow/NoConfidenceConfirmButton
 @onready var recount_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/RecountSection
 @onready var recount_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/RecountSection/RecountBody
@@ -50,7 +50,7 @@ extends Control
 @onready var mysterious_device_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceInstructions
 @onready var mysterious_device_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceBody
 @onready var mysterious_device_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow
-@onready var mysterious_device_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow/MysteriousDevicePlayerOption
+@onready var mysterious_device_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow/MysteriousDevicePlayerPickRow
 @onready var mysterious_device_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow/MysteriousDeviceConfirmButton
 @onready var mysterious_device_direction_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceDirectionRow
 @onready var mysterious_device_increase_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDeviceDirectionRow/MysteriousDeviceIncreaseButton
@@ -59,31 +59,32 @@ extends Control
 @onready var cloak_instructions: Label = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakInstructions
 @onready var cloak_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakBody
 @onready var cloak_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow
-@onready var cloak_player_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow/CloakPlayerOption
+@onready var cloak_player_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow/CloakPlayerPickRow
 @onready var cloak_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow/CloakConfirmButton
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_ambient()
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	lab_test_confirm_button.pressed.connect(_on_lab_test_confirm_pressed)
-	lab_test_player_option.item_selected.connect(_on_lab_test_player_option_item_selected)
+	lab_test_player_pick_row.player_selected.connect(_on_lab_test_player_pick_row_player_selected)
 	interrogation_confirm_button.pressed.connect(_on_interrogation_confirm_pressed)
-	interrogation_player_option.item_selected.connect(_on_interrogation_player_option_item_selected)
+	interrogation_player_pick_row.player_selected.connect(_on_interrogation_player_pick_row_player_selected)
 	confide_confirm_button.pressed.connect(_on_confide_confirm_pressed)
-	confide_player_option.item_selected.connect(_on_confide_player_option_item_selected)
+	confide_player_pick_row.player_selected.connect(_on_confide_player_pick_row_player_selected)
 	suppressor_confirm_button.pressed.connect(_on_suppressor_confirm_pressed)
-	suppressor_player_option.item_selected.connect(_on_suppressor_player_option_item_selected)
+	suppressor_player_pick_row.player_selected.connect(_on_suppressor_player_pick_row_player_selected)
 	no_confidence_confirm_button.pressed.connect(_on_no_confidence_confirm_pressed)
-	no_confidence_player_option.item_selected.connect(_on_no_confidence_player_option_item_selected)
+	no_confidence_player_pick_row.player_selected.connect(_on_no_confidence_player_pick_row_player_selected)
 	mysterious_device_confirm_button.pressed.connect(_on_mysterious_device_confirm_pressed)
-	mysterious_device_player_option.item_selected.connect(_on_mysterious_device_player_option_item_selected)
+	mysterious_device_player_pick_row.player_selected.connect(_on_mysterious_device_player_pick_row_player_selected)
 	mysterious_device_increase_button.pressed.connect(_on_mysterious_device_increase_pressed)
 	mysterious_device_decrease_button.pressed.connect(_on_mysterious_device_decrease_pressed)
 	cloak_confirm_button.pressed.connect(_on_cloak_confirm_pressed)
-	cloak_player_option.item_selected.connect(_on_cloak_player_option_item_selected)
+	cloak_player_pick_row.player_selected.connect(_on_cloak_player_pick_row_player_selected)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
@@ -140,14 +141,22 @@ func _lab_test_section_should_show() -> bool:
 	return str(Lobby.after_mission_lobby_selected_item).strip_edges() == "Lab Test" and Lobby.after_mission_lobby_envelope_winner_peer_id != 0
 
 
-func _populate_lab_test_player_option(exclude_peer_id: int) -> void:
-	lab_test_player_option.clear()
+func _peer_ids_excluding(exclude_peer_id: int) -> Array:
+	var peer_ids: Array = []
 	for peer_id in Lobby.get_full_game_ordered_peer_ids():
 		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		lab_test_player_option.add_item(label, pid)
+		if pid != exclude_peer_id:
+			peer_ids.append(pid)
+	return peer_ids
+
+
+func _update_pick_confirm_button(pick_row: HBoxContainer, confirm_button: Button) -> void:
+	confirm_button.disabled = pick_row.get_player_count() == 0 or not pick_row.has_valid_selection()
+
+
+func _populate_lab_test_player_pick(exclude_peer_id: int) -> void:
+	lab_test_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(lab_test_player_pick_row, lab_test_confirm_button)
 
 
 func _refresh_lab_test_section() -> void:
@@ -170,8 +179,7 @@ func _refresh_lab_test_section() -> void:
 			if local_id == env_w:
 				lab_test_instructions.text = "You are the Envelope Winner. Choose one player, then Confirm."
 				lab_test_pick_row.visible = true
-				_populate_lab_test_player_option(local_id)
-				lab_test_confirm_button.disabled = lab_test_player_option.item_count == 0
+				_populate_lab_test_player_pick(local_id)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
 				lab_test_instructions.text = "Waiting for %s (Envelope Winner) to choose one player for Lab Test." % wn
@@ -179,8 +187,7 @@ func _refresh_lab_test_section() -> void:
 			if local_id == p1:
 				lab_test_instructions.text = "You were selected. Choose another player, then Confirm."
 				lab_test_pick_row.visible = true
-				_populate_lab_test_player_option(local_id)
-				lab_test_confirm_button.disabled = lab_test_player_option.item_count == 0
+				_populate_lab_test_player_pick(local_id)
 			else:
 				var p1n: String = Lobby.get_lobby_player_display_name(p1)
 				lab_test_instructions.text = "Waiting for %s to choose another player for Lab Test." % p1n
@@ -199,9 +206,9 @@ func _refresh_lab_test_section() -> void:
 func _on_lab_test_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if lab_test_player_option.item_count == 0 or lab_test_player_option.selected < 0:
+	if not lab_test_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(lab_test_player_option.get_item_id(lab_test_player_option.selected))
+	var chosen: int = lab_test_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	var phase: int = Lobby.after_mission_lab_test_phase
 	if phase == 1:
@@ -216,9 +223,9 @@ func _on_lab_test_confirm_pressed() -> void:
 			Lobby.request_after_mission_lab_test_second_pick.rpc_id(1, chosen)
 
 
-func _on_lab_test_player_option_item_selected(_index: int) -> void:
+func _on_lab_test_player_pick_row_player_selected(_peer_id: int) -> void:
 	if lab_test_section.visible and lab_test_pick_row.visible:
-		lab_test_confirm_button.disabled = lab_test_player_option.item_count == 0
+		_update_pick_confirm_button(lab_test_player_pick_row, lab_test_confirm_button)
 
 
 func _interrogation_section_should_show() -> bool:
@@ -226,23 +233,20 @@ func _interrogation_section_should_show() -> bool:
 
 
 func _populate_interrogation_all_except(exclude_peer_id: int) -> void:
-	interrogation_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		interrogation_player_option.add_item(label, pid)
+	interrogation_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 
 
 func _populate_interrogation_two_options() -> void:
-	interrogation_player_option.clear()
+	var peer_ids: Array = []
 	var oa: int = Lobby.after_mission_interrogation_option_a_peer_id
 	var ob: int = Lobby.after_mission_interrogation_option_b_peer_id
 	if oa != 0:
-		interrogation_player_option.add_item(Lobby.get_lobby_player_display_name(oa), oa)
+		peer_ids.append(oa)
 	if ob != 0:
-		interrogation_player_option.add_item(Lobby.get_lobby_player_display_name(ob), ob)
+		peer_ids.append(ob)
+	interrogation_player_pick_row.setup_players(peer_ids)
+	_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 
 
 func _refresh_interrogation_section() -> void:
@@ -266,7 +270,7 @@ func _refresh_interrogation_section() -> void:
 				interrogation_instructions.text = "You are the Envelope Winner. Choose First Pick, then Confirm."
 				interrogation_pick_row.visible = true
 				_populate_interrogation_all_except(local_id)
-				interrogation_confirm_button.disabled = interrogation_player_option.item_count == 0
+				_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
 				interrogation_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick for Interrogation." % wn
@@ -275,7 +279,7 @@ func _refresh_interrogation_section() -> void:
 				interrogation_instructions.text = "You are First Pick. Choose Second Pick from the two players below, then Confirm."
 				interrogation_pick_row.visible = true
 				_populate_interrogation_two_options()
-				interrogation_confirm_button.disabled = interrogation_player_option.item_count == 0
+				_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 			else:
 				var p1n: String = Lobby.get_lobby_player_display_name(p1)
 				interrogation_instructions.text = "Waiting for %s (First Pick) to choose Second Pick for Interrogation." % p1n
@@ -294,9 +298,9 @@ func _refresh_interrogation_section() -> void:
 func _on_interrogation_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if interrogation_player_option.item_count == 0 or interrogation_player_option.selected < 0:
+	if not interrogation_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(interrogation_player_option.get_item_id(interrogation_player_option.selected))
+	var chosen: int = interrogation_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	var phase: int = Lobby.after_mission_interrogation_phase
 	if phase == 1:
@@ -311,9 +315,9 @@ func _on_interrogation_confirm_pressed() -> void:
 			Lobby.request_after_mission_interrogation_second_pick.rpc_id(1, chosen)
 
 
-func _on_interrogation_player_option_item_selected(_index: int) -> void:
+func _on_interrogation_player_pick_row_player_selected(_peer_id: int) -> void:
 	if interrogation_section.visible and interrogation_pick_row.visible:
-		interrogation_confirm_button.disabled = interrogation_player_option.item_count == 0
+		_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 
 
 func _confide_section_should_show() -> bool:
@@ -321,13 +325,8 @@ func _confide_section_should_show() -> bool:
 
 
 func _populate_confide_all_except(exclude_peer_id: int) -> void:
-	confide_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		confide_player_option.add_item(label, pid)
+	confide_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(confide_player_pick_row, confide_confirm_button)
 
 
 func _refresh_confide_section() -> void:
@@ -350,7 +349,7 @@ func _refresh_confide_section() -> void:
 				confide_instructions.text = "You are the Envelope Winner. Choose First Pick, then Confirm."
 				confide_pick_row.visible = true
 				_populate_confide_all_except(local_id)
-				confide_confirm_button.disabled = confide_player_option.item_count == 0
+				_update_pick_confirm_button(confide_player_pick_row, confide_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
 				confide_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick for Confide." % wn
@@ -369,9 +368,9 @@ func _refresh_confide_section() -> void:
 func _on_confide_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if confide_player_option.item_count == 0 or confide_player_option.selected < 0:
+	if not confide_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(confide_player_option.get_item_id(confide_player_option.selected))
+	var chosen: int = confide_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	if Lobby.after_mission_confide_phase != 1:
 		return
@@ -381,9 +380,9 @@ func _on_confide_confirm_pressed() -> void:
 		Lobby.request_after_mission_confide_first_pick.rpc_id(1, chosen)
 
 
-func _on_confide_player_option_item_selected(_index: int) -> void:
+func _on_confide_player_pick_row_player_selected(_peer_id: int) -> void:
 	if confide_section.visible and confide_pick_row.visible:
-		confide_confirm_button.disabled = confide_player_option.item_count == 0
+		_update_pick_confirm_button(confide_player_pick_row, confide_confirm_button)
 
 
 func _suppressor_section_should_show() -> bool:
@@ -391,13 +390,8 @@ func _suppressor_section_should_show() -> bool:
 
 
 func _populate_suppressor_all_except(exclude_peer_id: int) -> void:
-	suppressor_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		suppressor_player_option.add_item(label, pid)
+	suppressor_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(suppressor_player_pick_row, suppressor_confirm_button)
 
 
 func _refresh_suppressor_section() -> void:
@@ -416,7 +410,7 @@ func _refresh_suppressor_section() -> void:
 				suppressor_instructions.text = "You are the Envelope Winner. Choose a player, then Confirm."
 				suppressor_pick_row.visible = true
 				_populate_suppressor_all_except(local_id)
-				suppressor_confirm_button.disabled = suppressor_player_option.item_count == 0
+				_update_pick_confirm_button(suppressor_player_pick_row, suppressor_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
 				suppressor_instructions.text = "Waiting for %s (Envelope Winner) to choose a player." % wn
@@ -434,9 +428,9 @@ func _refresh_suppressor_section() -> void:
 func _on_suppressor_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if suppressor_player_option.item_count == 0 or suppressor_player_option.selected < 0:
+	if not suppressor_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(suppressor_player_option.get_item_id(suppressor_player_option.selected))
+	var chosen: int = suppressor_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	if Lobby.after_mission_suppressor_phase != 1:
 		return
@@ -446,9 +440,9 @@ func _on_suppressor_confirm_pressed() -> void:
 		Lobby.request_after_mission_suppressor_first_pick.rpc_id(1, chosen)
 
 
-func _on_suppressor_player_option_item_selected(_index: int) -> void:
+func _on_suppressor_player_pick_row_player_selected(_peer_id: int) -> void:
 	if suppressor_section.visible and suppressor_pick_row.visible:
-		suppressor_confirm_button.disabled = suppressor_player_option.item_count == 0
+		_update_pick_confirm_button(suppressor_player_pick_row, suppressor_confirm_button)
 
 
 func _no_confidence_section_should_show() -> bool:
@@ -456,13 +450,8 @@ func _no_confidence_section_should_show() -> bool:
 
 
 func _populate_no_confidence_all_except(exclude_peer_id: int) -> void:
-	no_confidence_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		no_confidence_player_option.add_item(label, pid)
+	no_confidence_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(no_confidence_player_pick_row, no_confidence_confirm_button)
 
 
 func _refresh_no_confidence_section() -> void:
@@ -481,7 +470,7 @@ func _refresh_no_confidence_section() -> void:
 				no_confidence_instructions.text = "You are the Envelope Winner. Choose who will be First Pick, then Confirm."
 				no_confidence_pick_row.visible = true
 				_populate_no_confidence_all_except(local_id)
-				no_confidence_confirm_button.disabled = no_confidence_player_option.item_count == 0
+				_update_pick_confirm_button(no_confidence_player_pick_row, no_confidence_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
 				no_confidence_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick." % wn
@@ -499,9 +488,9 @@ func _refresh_no_confidence_section() -> void:
 func _on_no_confidence_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if no_confidence_player_option.item_count == 0 or no_confidence_player_option.selected < 0:
+	if not no_confidence_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(no_confidence_player_option.get_item_id(no_confidence_player_option.selected))
+	var chosen: int = no_confidence_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	if Lobby.after_mission_no_confidence_phase != 1:
 		return
@@ -511,9 +500,9 @@ func _on_no_confidence_confirm_pressed() -> void:
 		Lobby.request_after_mission_no_confidence_first_pick.rpc_id(1, chosen)
 
 
-func _on_no_confidence_player_option_item_selected(_index: int) -> void:
+func _on_no_confidence_player_pick_row_player_selected(_peer_id: int) -> void:
 	if no_confidence_section.visible and no_confidence_pick_row.visible:
-		no_confidence_confirm_button.disabled = no_confidence_player_option.item_count == 0
+		_update_pick_confirm_button(no_confidence_player_pick_row, no_confidence_confirm_button)
 
 
 func _recount_section_should_show() -> bool:
@@ -576,14 +565,9 @@ func _mysterious_device_section_should_show() -> bool:
 	return str(Lobby.after_mission_lobby_selected_item).strip_edges() == "Mysterious Device" and Lobby.after_mission_lobby_envelope_winner_peer_id != 0
 
 
-func _populate_mysterious_device_player_option(exclude_peer_id: int) -> void:
-	mysterious_device_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		mysterious_device_player_option.add_item(label, pid)
+func _populate_mysterious_device_player_pick(exclude_peer_id: int) -> void:
+	mysterious_device_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(mysterious_device_player_pick_row, mysterious_device_confirm_button)
 
 
 func _refresh_mysterious_device_section() -> void:
@@ -614,8 +598,7 @@ func _refresh_mysterious_device_section() -> void:
 			if local_id == env_w:
 				mysterious_device_instructions.text = "Choose another player as First Pick, then Confirm."
 				mysterious_device_pick_row.visible = true
-				_populate_mysterious_device_player_option(local_id)
-				mysterious_device_confirm_button.disabled = mysterious_device_player_option.item_count == 0
+				_populate_mysterious_device_player_pick(local_id)
 			else:
 				var wn2: String = Lobby.get_lobby_player_display_name(env_w)
 				mysterious_device_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick." % wn2
@@ -649,9 +632,9 @@ func _refresh_mysterious_device_section() -> void:
 func _on_mysterious_device_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if mysterious_device_player_option.item_count == 0 or mysterious_device_player_option.selected < 0:
+	if not mysterious_device_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(mysterious_device_player_option.get_item_id(mysterious_device_player_option.selected))
+	var chosen: int = mysterious_device_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	if Lobby.after_mission_mysterious_device_phase != 1:
 		return
@@ -661,9 +644,9 @@ func _on_mysterious_device_confirm_pressed() -> void:
 		Lobby.request_after_mission_mysterious_device_first_pick.rpc_id(1, chosen)
 
 
-func _on_mysterious_device_player_option_item_selected(_index: int) -> void:
+func _on_mysterious_device_player_pick_row_player_selected(_peer_id: int) -> void:
 	if mysterious_device_section.visible and mysterious_device_pick_row.visible:
-		mysterious_device_confirm_button.disabled = mysterious_device_player_option.item_count == 0
+		_update_pick_confirm_button(mysterious_device_player_pick_row, mysterious_device_confirm_button)
 
 
 func _on_mysterious_device_increase_pressed() -> void:
@@ -692,14 +675,9 @@ func _cloak_section_should_show() -> bool:
 	return str(Lobby.after_mission_lobby_selected_item).strip_edges() == "Cloak" and Lobby.after_mission_lobby_envelope_winner_peer_id != 0
 
 
-func _populate_cloak_player_option(exclude_peer_id: int) -> void:
-	cloak_player_option.clear()
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == exclude_peer_id:
-			continue
-		var label: String = Lobby.get_lobby_player_display_name(pid)
-		cloak_player_option.add_item(label, pid)
+func _populate_cloak_player_pick(exclude_peer_id: int) -> void:
+	cloak_player_pick_row.setup_players(_peer_ids_excluding(exclude_peer_id))
+	_update_pick_confirm_button(cloak_player_pick_row, cloak_confirm_button)
 
 
 func _refresh_cloak_section() -> void:
@@ -728,8 +706,7 @@ func _refresh_cloak_section() -> void:
 			if local_id == env_w:
 				cloak_instructions.text = "Choose another player to receive the Cloak, then Confirm."
 				cloak_pick_row.visible = true
-				_populate_cloak_player_option(local_id)
-				cloak_confirm_button.disabled = cloak_player_option.item_count == 0
+				_populate_cloak_player_pick(local_id)
 			else:
 				var wn2: String = Lobby.get_lobby_player_display_name(env_w)
 				cloak_instructions.text = "Waiting for %s (Envelope Winner) to assign the Cloak." % wn2
@@ -746,9 +723,9 @@ func _refresh_cloak_section() -> void:
 func _on_cloak_confirm_pressed() -> void:
 	if not _has_multiplayer_peer():
 		return
-	if cloak_player_option.item_count == 0 or cloak_player_option.selected < 0:
+	if not cloak_player_pick_row.has_valid_selection():
 		return
-	var chosen: int = int(cloak_player_option.get_item_id(cloak_player_option.selected))
+	var chosen: int = cloak_player_pick_row.get_selected_peer_id()
 	var local_id: int = multiplayer.get_unique_id()
 	if Lobby.after_mission_cloak_phase != 1:
 		return
@@ -758,9 +735,9 @@ func _on_cloak_confirm_pressed() -> void:
 		Lobby.request_after_mission_cloak_first_pick.rpc_id(1, chosen)
 
 
-func _on_cloak_player_option_item_selected(_index: int) -> void:
+func _on_cloak_player_pick_row_player_selected(_peer_id: int) -> void:
 	if cloak_section.visible and cloak_pick_row.visible:
-		cloak_confirm_button.disabled = cloak_player_option.item_count == 0
+		_update_pick_confirm_button(cloak_player_pick_row, cloak_confirm_button)
 
 
 func _maybe_request_envelope_snapshot_if_missing() -> void:
@@ -782,20 +759,8 @@ func _refresh_ui() -> void:
 		if captain_name.is_empty():
 			captain_name = "Player %d" % Lobby.captain_peer_id
 	captain_label.text = "Captain: %s" % captain_name
-	player_list.clear()
-	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
-	for peer_id in peer_ids:
-		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-		var name_str: String = str(info.get("name", "Player")).strip_edges()
-		if name_str.is_empty():
-			name_str = "Player %d" % int(peer_id)
-		var text := "Player %d: %s" % [int(peer_id), name_str]
-		if int(peer_id) == 1:
-			text += " (Host)"
-		if Lobby.is_captain_peer(int(peer_id)):
-			text += " (Captain)"
-		text += " (Active State: %s)" % Lobby.get_full_game_mission_state_for_peer(int(peer_id))
-		player_list.add_item(text)
+	if player_order_ring != null:
+		player_order_ring.refresh()
 	_refresh_envelope_mission_section()
 	_refresh_after_mission_items()
 	_refresh_lab_test_section()
@@ -938,6 +903,8 @@ func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false

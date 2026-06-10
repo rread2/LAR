@@ -8,8 +8,9 @@ extends Control
 @onready var hybrid_team_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection
 @onready var hybrid_team_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection/HybridTeamBody
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
-@onready var vote_choice_option: OptionButton = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceOption
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
+@onready var approve_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceRow/ApproveVoteButton
+@onready var reject_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceRow/RejectVoteButton
 @onready var submit_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SubmitVoteButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
@@ -17,8 +18,10 @@ var _local_vote_choice: String = "Approve"
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	submit_vote_button.pressed.connect(_on_submit_vote_pressed)
-	vote_choice_option.item_selected.connect(_on_vote_choice_selected)
+	approve_vote_button.pressed.connect(_on_approve_vote_pressed)
+	reject_vote_button.pressed.connect(_on_reject_vote_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
@@ -49,7 +52,12 @@ func _refresh_ui() -> void:
 	title_label.text = "Voting Lobby 1"
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	players_label.text = "Players:"
+	var show_duty_stars: bool = not Lobby.single_mission_mode
+	players_label.text = (
+		"Player order (gold ring = captain, ★ = Active duty):"
+		if show_duty_stars
+		else "Player order (gold ring = captain):"
+	)
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
 		var captain_info: Dictionary = Lobby.players[Lobby.captain_peer_id] if Lobby.players[Lobby.captain_peer_id] is Dictionary else {}
@@ -61,22 +69,9 @@ func _refresh_ui() -> void:
 	no_confidence_reveal_label.text = reveal_line
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	_refresh_hybrid_team_roster_ui()
-	player_list.clear()
+	if player_order_ring != null:
+		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_VOTED)
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
-	for peer_id in peer_ids:
-		var info: Dictionary = Lobby.players[peer_id] if Lobby.players[peer_id] is Dictionary else {}
-		var name_str: String = str(info.get("name", "Player")).strip_edges()
-		if name_str.is_empty():
-			name_str = "Player %d" % int(peer_id)
-		var text := "Player %d: %s" % [int(peer_id), name_str]
-		if int(peer_id) == 1:
-			text += " (Host)"
-		if Lobby.is_captain_peer(int(peer_id)):
-			text += " (Captain)"
-		text += " (Active State: %s)" % Lobby.get_full_game_mission_state_for_peer(int(peer_id))
-		if Lobby.is_full_game_vote_submitted(int(peer_id)):
-			text += " (Vote Submitted)"
-		player_list.add_item(text)
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_submitted: bool = Lobby.is_full_game_vote_submitted(local_id)
 	var nc_fp: int = int(Lobby.full_game_no_confidence_first_pick_peer_id)
@@ -87,7 +82,9 @@ func _refresh_ui() -> void:
 	)
 	var must_wait: bool = nc_waiting and local_id != nc_fp
 	submit_vote_button.disabled = local_submitted or must_wait
-	vote_choice_option.disabled = local_submitted or must_wait
+	approve_vote_button.disabled = local_submitted or must_wait
+	reject_vote_button.disabled = local_submitted or must_wait
+	_update_vote_choice_buttons()
 	if local_submitted:
 		status_label.text = "Vote submitted. Waiting for other players."
 	elif must_wait:
@@ -156,6 +153,8 @@ func _on_submit_vote_pressed() -> void:
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false
@@ -165,5 +164,18 @@ func _has_multiplayer_peer() -> bool:
 	return mp.multiplayer_peer != null
 
 
-func _on_vote_choice_selected(index: int) -> void:
-	_local_vote_choice = "Reject" if index == 1 else "Approve"
+func _on_approve_vote_pressed() -> void:
+	_local_vote_choice = "Approve"
+	_update_vote_choice_buttons()
+
+
+func _on_reject_vote_pressed() -> void:
+	_local_vote_choice = "Reject"
+	_update_vote_choice_buttons()
+
+
+func _update_vote_choice_buttons() -> void:
+	if approve_vote_button.has_method("set_vote_selected"):
+		approve_vote_button.set_vote_selected(_local_vote_choice == "Approve")
+	if reject_vote_button.has_method("set_vote_selected"):
+		reject_vote_button.set_vote_selected(_local_vote_choice == "Reject")

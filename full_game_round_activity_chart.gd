@@ -1,8 +1,9 @@
 extends MarginContainer
 
-const _ROUND_COL_W := 52.0
-const _NAME_COL_W := 168.0
-const _ROW_H := 26.0
+const FONT_SCALE := 1.33
+const _ROUND_COL_W := 52.0 * FONT_SCALE
+const _NAME_COL_W := 168.0 * FONT_SCALE
+const _ROW_H := 26.0 * FONT_SCALE
 
 @onready var _grid: GridContainer = $VBox/Scroll/Grid
 
@@ -65,5 +66,7 @@ func _add_grid_label(text: String, align: HorizontalAlignment, min_w: float) -> 
 	lbl.horizontal_alignment = align
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lbl.custom_minimum_size = Vector2(min_w, _ROW_H)
+	LobbyUiStyle.stamp_label(lbl)
+	lbl.set_meta(LobbyUiStyle.META_FONT_APPLIED, true)
 	_grid.add_child(lbl)
 	return lbl

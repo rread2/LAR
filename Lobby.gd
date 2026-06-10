@@ -90,6 +90,27 @@ const PLAYER_COLOR_NAMES: PackedStringArray = [
 	"Blue", "Green", "Pink", "Brown", "Lavender",
 	"Orange", "Red", "Yellow",
 ]
+## Subset of PLAYER_COLOR_NAMES shown in the lobby color picker (Black/White/Magenta excluded).
+const PLAYER_CHOOSEABLE_COLOR_NAMES: PackedStringArray = [
+	"Cyan", "Olive", "Blue", "Green", "Pink",
+	"Brown", "Lavender", "Orange", "Red", "Yellow",
+]
+## Must match player.gd PLAYER_COLORS.
+const LOBBY_PLAYER_COLORS: Dictionary = {
+	"Cyan": Color(0.2, 0.85, 0.9),
+	"Magenta": Color(0.9, 0.2, 0.85),
+	"Olive": Color(0.5, 0.5, 0.15),
+	"Black": Color(0.05, 0.05, 0.05),
+	"White": Color(0.95, 0.95, 0.95),
+	"Blue": Color(0.2, 0.45, 0.95),
+	"Green": Color(0.2, 0.75, 0.3),
+	"Pink": Color(1.0, 0.55, 0.75),
+	"Brown": Color(0.5, 0.3, 0.18),
+	"Lavender": Color(0.72, 0.58, 0.95),
+	"Orange": Color(1.0, 0.5, 0.08),
+	"Red": Color(0.92, 0.12, 0.12),
+	"Yellow": Color(0.98, 0.9, 0.15),
+}
 ## After-mission lobby (full game 5–10 players): base pool for the random item.
 const AFTER_MISSION_LOBBY_ITEMS_BASE: PackedStringArray = [
 	"Suppressor", "Blackmail", "No Confidence", "Recount", "Cloak", "Mysterious Device",
@@ -132,6 +153,8 @@ var primary_states_by_peer: Dictionary = {}
 var local_primary_state: String = PRIMARY_STATE_HUMAN
 ## Display lines for other hybrids; only populated for local hybrid players before mission 1.
 var hybrid_team_roster_lines_local: Array = []
+## Fellow hybrid names only (excludes local player); used on role reveal and round 1 lobbies.
+var other_hybrid_roster_lines_local: Array = []
 ## Server-authoritative mission result counters for current session.
 var missions_passed_count: int = 0
 var missions_failed_count: int = 0
@@ -304,8 +327,8 @@ var _multiplayer_poll_blocked_until_msec: int = 0
 
 func _ready() -> void:
 	# Each OS process gets its own default color so multiple game instances are not all Cyan.
-	var pick_idx: int = absi(hash(str(OS.get_process_id()) + "_" + str(Time.get_ticks_usec()))) % PLAYER_COLOR_NAMES.size()
-	player_info["color"] = PLAYER_COLOR_NAMES[pick_idx]
+	var pick_idx: int = absi(hash(str(OS.get_process_id()) + "_" + str(Time.get_ticks_usec()))) % PLAYER_CHOOSEABLE_COLOR_NAMES.size()
+	player_info["color"] = PLAYER_CHOOSEABLE_COLOR_NAMES[pick_idx]
 
 	multiplayer.peer_connected.connect(_on_player_connected)
 	multiplayer.peer_disconnected.connect(_on_player_disconnected)
@@ -369,6 +392,7 @@ func create_game() -> Error:
 	primary_states_by_peer.clear()
 	local_primary_state = PRIMARY_STATE_HUMAN
 	hybrid_team_roster_lines_local.clear()
+	other_hybrid_roster_lines_local.clear()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
@@ -431,6 +455,7 @@ func remove_multiplayer_peer() -> void:
 	primary_states_by_peer.clear()
 	local_primary_state = PRIMARY_STATE_HUMAN
 	hybrid_team_roster_lines_local.clear()
+	other_hybrid_roster_lines_local.clear()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
@@ -490,6 +515,14 @@ func should_poll_multiplayer() -> bool:
 func load_game(game_scene_path: String) -> void:
 	suppress_multiplayer_poll_for_msec()
 	get_tree().change_scene_to_file(game_scene_path)
+	if game_scene_path != "res://game.tscn":
+		call_deferred("_ensure_lobby_fonts_on_current_scene")
+
+
+func _ensure_lobby_fonts_on_current_scene() -> void:
+	var scene := get_tree().current_scene
+	if scene is Control:
+		LobbyUiStyle.apply_fonts(scene as Control)
 
 
 ## Four-player full game: Captain submits next captain from post-mission "Captain Chooses" lobby.
@@ -868,12 +901,12 @@ func _assign_unique_color_for_peer(peer_id: int, requested_color: String) -> Str
 			var c: String = str((inf as Dictionary).get("color", ""))
 			if c != "":
 				used[c] = true
-	if not used.get(requested_color, false):
+	if requested_color in PLAYER_CHOOSEABLE_COLOR_NAMES and not used.get(requested_color, false):
 		return requested_color
-	for cname in PLAYER_COLOR_NAMES:
+	for cname in PLAYER_CHOOSEABLE_COLOR_NAMES:
 		if not used.get(cname, false):
 			return cname
-	return str(PLAYER_COLOR_NAMES[0])
+	return str(PLAYER_CHOOSEABLE_COLOR_NAMES[0])
 
 
 ## Call on the host after changing local `player_info` so clients get the latest colors/names.
@@ -1063,6 +1096,64 @@ func get_hybrid_team_roster_display_text() -> String:
 	return "\n".join(lines)
 
 
+func get_other_hybrids_display_text() -> String:
+	if not is_hybrid_primary_state(get_local_primary_state()):
+		return ""
+	if not is_full_game_pre_first_mission():
+		return ""
+	var lines: Array[String] = []
+	for line_v in other_hybrid_roster_lines_local:
+		var line: String = str(line_v).strip_edges()
+		if not line.is_empty():
+			lines.append(line)
+	if lines.is_empty() and multiplayer.is_server():
+		lines = _compute_other_hybrid_lines_for_peer(multiplayer.get_unique_id())
+	lines.sort()
+	return "\n".join(lines)
+
+
+func should_show_other_hybrids_for_local_player() -> bool:
+	if not is_hybrid_primary_state(get_local_primary_state()):
+		return false
+	if not is_full_game_pre_first_mission():
+		return false
+	return not get_other_hybrids_display_text().strip_edges().is_empty()
+
+
+func refresh_local_other_hybrid_roster() -> void:
+	if not multiplayer.is_server() or multiplayer.multiplayer_peer == null:
+		return
+	var local_pid: int = multiplayer.get_unique_id()
+	_apply_local_other_hybrid_roster(_compute_other_hybrid_lines_for_peer(local_pid))
+
+
+func _compute_other_hybrid_lines_for_peer(peer_id: int) -> Array[String]:
+	var lines: Array[String] = []
+	if not is_hybrid_primary_state(get_primary_state_for_peer(peer_id)):
+		return lines
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == peer_id:
+			continue
+		if not is_hybrid_primary_state(get_primary_state_for_peer(pid)):
+			continue
+		var state_name: String = get_primary_state_for_peer(pid)
+		var label: String = get_lobby_player_display_name(pid)
+		if state_name != PRIMARY_STATE_HYBRID:
+			label = "%s (%s)" % [label, state_name]
+		lines.append(label)
+	return lines
+
+
+func _apply_local_other_hybrid_roster(lines: Array) -> void:
+	other_hybrid_roster_lines_local.clear()
+	for line in lines:
+		var text: String = str(line).strip_edges()
+		if not text.is_empty():
+			other_hybrid_roster_lines_local.append(text)
+	hybrid_team_roster_updated.emit()
+
+
 func _hybrid_team_roster_lines_for_peer(peer_id: int) -> PackedStringArray:
 	if not is_full_game_pre_first_mission():
 		return PackedStringArray()
@@ -1092,6 +1183,20 @@ func _send_hybrid_team_roster_to_peer(peer_id: int) -> void:
 		relay_hybrid_team_roster(lines)
 	else:
 		relay_hybrid_team_roster.rpc_id(peer_id, lines)
+	_send_other_hybrid_roster_to_peer(peer_id)
+
+
+func _send_other_hybrid_roster_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var other_lines: Array[String] = _compute_other_hybrid_lines_for_peer(peer_id)
+	var packed := PackedStringArray()
+	for line in other_lines:
+		packed.append(line)
+	if peer_id == 1:
+		relay_other_hybrid_roster(packed)
+	else:
+		relay_other_hybrid_roster.rpc_id(peer_id, packed)
 
 
 func _broadcast_hybrid_team_rosters_if_needed() -> void:
@@ -1108,8 +1213,10 @@ func _clear_hybrid_team_rosters_for_all_peers() -> void:
 		var pid: int = int(pid_v)
 		if pid == 1:
 			relay_hybrid_team_roster(PackedStringArray())
+			relay_other_hybrid_roster(PackedStringArray())
 		else:
 			relay_hybrid_team_roster.rpc_id(pid, PackedStringArray())
+			relay_other_hybrid_roster.rpc_id(pid, PackedStringArray())
 
 
 func assign_full_game_player_order_if_needed() -> void:
@@ -2055,6 +2162,14 @@ func _player_display_name_for_order(peer_id: int) -> String:
 
 func get_lobby_player_display_name(peer_id: int) -> String:
 	return _player_display_name_for_order(peer_id)
+
+
+func get_lobby_player_color(peer_id: int) -> Color:
+	var info: Variant = players.get(peer_id, null)
+	if info is Dictionary:
+		var color_name: String = str((info as Dictionary).get("color", "Cyan"))
+		return LOBBY_PLAYER_COLORS.get(color_name, Color(0.2, 0.6, 0.9))
+	return Color(0.2, 0.6, 0.9)
 
 
 ## Full game 5–6 players: base list only. 7–10: base plus Lab Test / Interrogation / Confide (all eligible for random pick).
@@ -3787,6 +3902,44 @@ func rpc_finalize_after_mission_envelope_lobby(last_mission_envelope_winner_peer
 	_clear_after_mission_cloak_transient()
 
 
+func can_captain_reorder_full_game_player_order() -> bool:
+	return not single_mission_mode and full_game_rounds_completed == 0
+
+
+func reorder_full_game_player_order(from_index: int, to_index: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not can_captain_reorder_full_game_player_order():
+		return
+	var ordered: Array = get_full_game_ordered_peer_ids()
+	var count: int = ordered.size()
+	if count < 2:
+		return
+	var from_idx: int = int(from_index)
+	var to_idx: int = int(to_index)
+	if from_idx < 0 or from_idx >= count or to_idx < 0 or to_idx >= count:
+		return
+	if from_idx == to_idx:
+		return
+	var moved_peer: int = int(ordered[from_idx])
+	ordered.remove_at(from_idx)
+	ordered.insert(to_idx, moved_peer)
+	full_game_player_order.clear()
+	for pid_v in ordered:
+		full_game_player_order.append(int(pid_v))
+	_broadcast_full_game_player_order()
+
+
+@rpc("any_peer", "reliable")
+func request_reorder_full_game_player_order(from_index: int, to_index: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != captain_peer_id:
+		return
+	reorder_full_game_player_order(int(from_index), int(to_index))
+
+
 func get_full_game_ordered_peer_ids() -> Array:
 	var ordered: Array = []
 	for pid_v in full_game_player_order:
@@ -4103,6 +4256,11 @@ func relay_hybrid_team_roster(lines: PackedStringArray) -> void:
 	for line in lines:
 		hybrid_team_roster_lines_local.append(str(line))
 	hybrid_team_roster_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_other_hybrid_roster(lines: PackedStringArray) -> void:
+	_apply_local_other_hybrid_roster(Array(lines))
 
 
 @rpc("any_peer", "reliable")

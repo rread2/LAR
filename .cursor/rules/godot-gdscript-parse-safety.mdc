@@ -1,0 +1,47 @@
+---
+description: Avoid Godot GDScript parse errors in this project (4.x)
+globs: **/*.gd
+alwaysApply: false
+---
+
+# Godot GDScript parse safety (LAR)
+
+Follow these when editing `.gd` files. Violations often show as **"Failed to load script … Parse error"** with no line number.
+
+## Do not use in const / @export defaults
+
+- **StringName literals** — use plain strings: `"LobbyEdgeTopSpacer"`, not `&"LobbyEdgeTopSpacer"`
+- **Cross-script constants** — never `const X := LobbyUiStyle.FONT_SCALE`; use a local literal (`1.33`) or read at runtime in `_ready()`
+- **Static calls in const expressions** — `LobbyUiStyle.scaled(20.0)` in `const` is invalid; call inside functions only
+
+## Prefer safe patterns
+
+```gdscript
+# Node names and get_node paths
+const SPACER_NAME := "LobbyEdgeTopSpacer"
+node.name = SPACER_NAME
+var spacer := vbox.get_node_or_null(SPACER_NAME) as Control
+
+# Vector2 sizes — assign the whole vector
+control.custom_minimum_size = Vector2(0.0, pad_y)
+# Avoid: control.custom_minimum_size.y = pad_y
+
+# Container children — use numeric layout mode (matches .tscn)
+const CONTAINER_LAYOUT_MODE := 2
+spacer.layout_mode = CONTAINER_LAYOUT_MODE
+# Avoid: Control.LAYOUT_MODE_CONTAINER (not always exposed in GDScript)
+
+# LobbyUiStyle — runtime only
+func _ready() -> void:
+    LobbyUiStyle.apply_fonts(self)
+```
+
+## LobbyUiStyle (`class_name`)
+
+- `lobby_ui_style.gd` must parse cleanly or every script referencing `LobbyUiStyle` fails to load
+- Use `LobbyUiStyle.apply_fonts()` / `scroll_edge_padding()` in functions, not in top-level `const` or `@onready` initializers that call same-class methods
+
+## After editing scripts
+
+- Reload the project or open the script in Godot and confirm **no red error** in Output
+- If a shared script fails (e.g. `lobby_scroll_center.gd`), all scenes using it break until fixed

@@ -20,18 +20,20 @@ extends Node2D
 @onready var status_label: Label = $GameUI/TopLeft/StatusLabel
 @onready var top_left_ui: Control = $GameUI/TopLeft
 @onready var mission_timer_label: Label = $GameUI/TopRight/MissionTimerLabel
-@onready var envelope_counts_label: RichTextLabel = $GameUI/TopRight/EnvelopeCountsLabel
-@onready var hybrid_envelope_count_label: Label = $GameUI/TopRight/HybridEnvelopeCountLabel
+@onready var envelope_counts_label: RichTextLabel = $GameUI/TopLeft/EnvelopeCountsLabel
+@onready var hybrid_envelope_count_label: Label = $GameUI/TopLeft/HybridEnvelopeCountLabel
 @onready var controls_bottom_right: Control = $GameUI/BottomRight
 @onready var controls_list_label: Label = $GameUI/BottomRight/ControlsListLabel
+@onready var joystick_toggle_button: Button = $ControlSchemeLayer/MidRight/JoystickToggleButton
 @onready var center_status: Label = $GameUI/CenterStatus
+@onready var mission_objective_label: Label = $GameUI/MissionObjectiveLabel
 @onready var end_summary_backdrop: ColorRect = $EndSummaryLayer/Backdrop
 @onready var end_summary_panel: PanelContainer = $EndSummaryLayer/Panel
 @onready var end_summary_title_label: Label = $EndSummaryLayer/Panel/VBox/ResultTitleLabel
 @onready var end_summary_winners_label: Label = $EndSummaryLayer/Panel/VBox/EnvelopeWinnersLabel
 @onready var end_summary_envelope_tie_hint: Label = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeTieHint
 @onready var end_summary_envelope_waiting_label: Label = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWaitingLabel
-@onready var end_summary_envelope_winner_option: OptionButton = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWinnerOption
+@onready var end_summary_envelope_winner_pick_row: HBoxContainer = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWinnerPickRow
 @onready var end_summary_envelope_tie_confirm_button: Button = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeTieConfirmButton
 @onready var end_summary_continue_button: Button = $EndSummaryLayer/Panel/VBox/ContinueButton
 @onready var mission_loading_layer: CanvasLayer = $LoadingLayer
@@ -59,8 +61,12 @@ const BRIEFCASE_SCENE := preload("res://briefcase.tscn")
 const ORB_SCENE := preload("res://orb.tscn")
 const ENVELOPE_SCENE := preload("res://envelope.tscn")
 const CONTROLS_HINT := preload("res://game_controls_hint.gd")
+const MISSION_OBJECTIVE_ACTIVE_TEXT := "Reach the Yellow Rectangle to succeed."
+const MISSION_OBJECTIVE_SUPPORT_TEXT := "Collect envelopes!"
 const VIRTUAL_JOYSTICK_SCENE := preload("res://virtual_joystick.tscn")
 const VIRTUAL_MOBILE_ACTIONS_SCENE := preload("res://virtual_mobile_actions.tscn")
+const JOYSTICK_TOGGLE_TOP := 52.0
+const JOYSTICK_TOGGLE_HEIGHT := 44.0
 const PLAYER_SPAWN_MARGIN := 64.0
 const PLAYER_SPAWN_SEPARATION := 48.0
 const PLAYER_SPAWN_HALF_EXTENT := Vector2(16.0, 16.0)
@@ -100,6 +106,7 @@ const GUARD_GRID_CELL_FILL_MAX := 0.94
 const IMMUNITY_MSEC := 4000
 const MISSION4_TIME_LIMIT_SEC := 300.0
 const SIDESCROLL_WORLD_SIZE := Vector2(2800.0, 1600.0)
+const DESIGN_VIEWPORT_SIZE := Vector2(1280.0, 720.0)
 const MISSION4_NUM_FLYING_GUARDS := 16
 const MISSION4_NUM_SIDE_GUARDS := 5
 const MANHOLE_NUM_SIDE_GUARDS := 5
@@ -300,6 +307,11 @@ func _ready() -> void:
 		end_summary_continue_button.pressed.connect(_on_end_summary_continue_pressed)
 	if end_summary_envelope_tie_confirm_button:
 		end_summary_envelope_tie_confirm_button.pressed.connect(_on_end_summary_envelope_tie_confirm_pressed)
+	if end_summary_envelope_winner_pick_row:
+		end_summary_envelope_winner_pick_row.player_selected.connect(_on_end_summary_envelope_winner_pick_row_player_selected)
+	if joystick_toggle_button:
+		joystick_toggle_button.pressed.connect(_on_joystick_toggle_pressed)
+		_apply_joystick_toggle_button_style()
 	Lobby.after_mission_envelope_lobby_updated.connect(_on_lobby_after_mission_envelope_updated_for_end_summary)
 	spawner.add_spawnable_scene("res://player.tscn")
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
@@ -429,16 +441,16 @@ func _build_mobile_action_specs() -> Array:
 		specs.append({"action": "cloak_reduce_strike", "label": "CLOAK", "hold": false})
 	if get_multiplayer() != null and multiplayer.multiplayer_peer != null:
 		var peer_id: int = multiplayer.get_unique_id()
-		if _local_player_is_hybrid() and can_peer_activate_hunters(peer_id):
-			specs.append({
-				"action": "activate_hunters",
-				"label": GameControlsHint.HYBRID_HUNTERS_CONTROL_LABEL,
-				"hold": false,
-			})
 		if _local_player_is_active_hybrid():
 			specs.append({
 				"action": "trigger_guard_swivel",
 				"label": GameControlsHint.HYBRID_SWIVEL_CONTROL_LABEL,
+				"hold": false,
+			})
+		if _local_player_is_hybrid() and can_peer_activate_hunters(peer_id):
+			specs.append({
+				"action": "activate_hunters",
+				"label": GameControlsHint.HYBRID_HUNTERS_CONTROL_LABEL,
 				"hold": false,
 			})
 	return specs
@@ -483,6 +495,89 @@ func _update_local_control_interface() -> void:
 		_set_mission_multitouch_input(false)
 		if _joystick_layer != null and is_instance_valid(_joystick_layer):
 			_joystick_layer.visible = false
+	_refresh_joystick_toggle_button()
+
+
+func _on_joystick_toggle_pressed() -> void:
+	var next_scheme: String = (
+		Lobby.CONTROL_SCHEME_KEYBOARD
+		if Lobby.get_local_control_scheme() == Lobby.CONTROL_SCHEME_MOBILE
+		else Lobby.CONTROL_SCHEME_MOBILE
+	)
+	Lobby.player_info["control_scheme"] = next_scheme
+	Lobby.sync_local_control_scheme_to_players()
+	if multiplayer.multiplayer_peer != null:
+		Lobby.sync_local_player_info_to_session()
+	MusicManager.on_local_control_scheme_changed()
+	if next_scheme == Lobby.CONTROL_SCHEME_MOBILE:
+		MusicManager.unlock_from_user_gesture()
+	_update_local_control_interface()
+	_refresh_controls_hint()
+
+
+func _should_show_joystick_toggle_button() -> bool:
+	if _mission_loading_visible or not _game_started or _game_won or _game_failed:
+		return false
+	if end_summary_panel != null and end_summary_panel.visible:
+		return false
+	return true
+
+
+func _position_joystick_toggle_top_right() -> void:
+	if joystick_toggle_button == null:
+		return
+	var mid_right: Control = joystick_toggle_button.get_parent() as Control
+	if mid_right == null:
+		return
+	mid_right.anchor_left = 1.0
+	mid_right.anchor_top = 0.0
+	mid_right.anchor_right = 1.0
+	mid_right.anchor_bottom = 0.0
+	mid_right.offset_left = -136.0
+	mid_right.offset_right = -16.0
+	mid_right.offset_top = JOYSTICK_TOGGLE_TOP
+	mid_right.offset_bottom = JOYSTICK_TOGGLE_TOP + JOYSTICK_TOGGLE_HEIGHT
+	mid_right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	mid_right.grow_vertical = Control.GROW_DIRECTION_BEGIN
+
+
+func _refresh_joystick_toggle_button() -> void:
+	if joystick_toggle_button == null:
+		return
+	var mid_right: CanvasItem = joystick_toggle_button.get_parent() as CanvasItem
+	var show: bool = _should_show_joystick_toggle_button()
+	if mid_right != null:
+		mid_right.visible = show
+	if not show:
+		return
+	_position_joystick_toggle_top_right()
+	var mobile_mode: bool = Lobby.get_local_control_scheme() == Lobby.CONTROL_SCHEME_MOBILE
+	joystick_toggle_button.text = "Keyboard" if mobile_mode else "Joystick"
+
+
+func _apply_joystick_toggle_button_style() -> void:
+	if joystick_toggle_button == null:
+		return
+	var outline := StyleBoxFlat.new()
+	outline.bg_color = Color(0.08, 0.1, 0.14, 0.75)
+	outline.set_corner_radius_all(6)
+	outline.set_border_width_all(2)
+	outline.border_color = Color(1, 1, 1, 0.55)
+	outline.content_margin_left = 8.0
+	outline.content_margin_right = 8.0
+	outline.content_margin_top = 4.0
+	outline.content_margin_bottom = 4.0
+	var hover := outline.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.24, 0.85)
+	hover.border_color = Color(1, 1, 1, 0.7)
+	joystick_toggle_button.add_theme_stylebox_override("normal", outline)
+	joystick_toggle_button.add_theme_stylebox_override("hover", hover)
+	joystick_toggle_button.add_theme_stylebox_override("pressed", hover)
+	joystick_toggle_button.add_theme_stylebox_override("focus", outline)
+	joystick_toggle_button.add_theme_stylebox_override("disabled", outline)
+	joystick_toggle_button.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	joystick_toggle_button.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 1))
+	joystick_toggle_button.add_theme_font_size_override("font_size", 14)
 
 
 func _ensure_endurance_ui() -> void:
@@ -678,13 +773,13 @@ func _pregenerate_manhole_sidescroll_layout() -> void:
 		return
 	if level_sidescroll == null or not level_sidescroll.has_method("ensure_layout_ready"):
 		return
-	level_sidescroll.ensure_layout_ready()
+	await level_sidescroll.ensure_layout_ready()
 
 
 func _ensure_manhole_tunnel_active() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	_pregenerate_manhole_sidescroll_layout()
+	await _pregenerate_manhole_sidescroll_layout()
 	if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
 		set_sidescroll_finish_zone_position.rpc(level_sidescroll.get_finish_position())
 	_spawn_sidescroll_envelopes()
@@ -1079,10 +1174,39 @@ func _on_sidescroll_layout_ready() -> void:
 
 
 func _sidescroll_camera_half_view() -> Vector2:
-	var view_size := get_viewport().get_visible_rect().size
+	var vp := get_viewport()
+	if vp == null:
+		return DESIGN_VIEWPORT_SIZE * 0.5
+	var view_size := vp.get_visible_rect().size
+	# Web exports can resize the viewport to the full canvas (HiDPI). Convert back to world units.
+	var canvas_scale := vp.get_canvas_transform().get_scale().abs()
+	if canvas_scale.x > 0.0001 and canvas_scale.y > 0.0001:
+		view_size = Vector2(view_size.x / canvas_scale.x, view_size.y / canvas_scale.y)
 	if camera != null and camera.zoom.x > 0.001 and camera.zoom.y > 0.001:
-		view_size = view_size / camera.zoom
-	return view_size * 0.5
+		view_size = Vector2(view_size.x / camera.zoom.x, view_size.y / camera.zoom.y)
+	# Oversized reports collapse manual clamp to world center (1400, 800); cap to design/world size.
+	view_size.x = minf(view_size.x, DESIGN_VIEWPORT_SIZE.x)
+	view_size.x = minf(view_size.x, SIDESCROLL_WORLD_SIZE.x)
+	view_size.y = minf(view_size.y, DESIGN_VIEWPORT_SIZE.y)
+	view_size.y = minf(view_size.y, SIDESCROLL_WORLD_SIZE.y)
+	var half := view_size * 0.5
+	var world_half := SIDESCROLL_WORLD_SIZE * 0.5
+	return Vector2(
+		minf(half.x, maxf(8.0, world_half.x - 8.0)),
+		minf(half.y, maxf(8.0, world_half.y - 8.0))
+	)
+
+
+func _clamp_sidescroll_camera_position(target: Vector2, half: Vector2) -> Vector2:
+	var min_x := half.x
+	var max_x := SIDESCROLL_WORLD_SIZE.x - half.x
+	var min_y := half.y
+	var max_y := SIDESCROLL_WORLD_SIZE.y - half.y
+	if min_x <= max_x:
+		target.x = clampf(target.x, min_x, max_x)
+	if min_y <= max_y:
+		target.y = clampf(target.y, min_y, max_y)
+	return target
 
 
 func _active_finish_zone() -> Area2D:
@@ -1366,14 +1490,16 @@ func start_game() -> void:
 	_setup_mission_level()
 	if not multiplayer.is_server():
 		return
+	if level != null and level.has_method("ensure_obstacles_ready"):
+		await level.ensure_obstacles_ready()
 	if _is_mission_sidescroll() and level_sidescroll != null:
 		if level_sidescroll.has_method("ensure_layout_ready"):
-			level_sidescroll.ensure_layout_ready()
+			await level_sidescroll.ensure_layout_ready()
 		if level_sidescroll.has_method("get_finish_position"):
 			set_finish_zone_position.rpc(level_sidescroll.get_finish_position())
 		_spawn_sidescroll_envelopes()
 	elif _uses_manhole_sidescroll():
-		_pregenerate_manhole_sidescroll_layout()
+		await _pregenerate_manhole_sidescroll_layout()
 		set_finish_zone_position.rpc(_random_finish_zone_position())
 	else:
 		set_finish_zone_position.rpc(_random_finish_zone_position())
@@ -1950,19 +2076,6 @@ func _spawn_manhole_sidescroll_tower_guard_if_rolled() -> void:
 	rng.seed = _sidescroll_guard_path_seed + 837291
 	if rng.randf() >= MANHOLE_SIDESCROLL_TOWER_GUARD_CHANCE:
 		return
-	var guard := GUARD_SCENE.instantiate()
-	guard.name = MANHOLE_TOWER_GUARD_NAME
-	guard.position = _manhole_sidescroll_tower_spawn_position(rng)
-	if guard.has_method("set_tower_guard"):
-		guard.set_tower_guard(true)
-	guard.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
-	guards_container.add_child(guard)
-	guard.set_multiplayer_authority(1)
-	if guard.has_method("apply_collision_realm"):
-		guard.apply_collision_realm(true)
-
-
-func _manhole_sidescroll_tower_spawn_position(rng: RandomNumberGenerator) -> Vector2:
 	var x_min := _sidescroll_patrol_x_min()
 	var x_max := _sidescroll_patrol_x_max()
 	var y_min := _sidescroll_patrol_y_min()
@@ -1974,31 +2087,44 @@ func _manhole_sidescroll_tower_spawn_position(rng: RandomNumberGenerator) -> Vec
 	var center_y_lo := y_min + third_h
 	var center_y_hi := y_min + third_h * 2.0
 	var start_center := _sidescroll_start_center()
+	var spawn_pos := Vector2((center_x_lo + center_x_hi) * 0.5, (center_y_lo + center_y_hi) * 0.5)
+	var picked := false
 	if level_sidescroll != null and level_sidescroll.has_method("collect_side_guard_patrol_slots"):
-		if level_sidescroll.has_method("ensure_layout_ready"):
-			level_sidescroll.ensure_layout_ready()
-		var center_slots: Array = []
-		for slot in _filter_side_guard_slots_for_spawn(
-			level_sidescroll.collect_side_guard_patrol_slots()
-		):
-			var center := _side_guard_slot_center(slot)
-			if center.x < center_x_lo or center.x > center_x_hi:
-				continue
-			if center.y < center_y_lo or center.y > center_y_hi:
-				continue
-			center_slots.append(slot)
-		if not center_slots.is_empty():
-			var pick: Dictionary = center_slots[rng.randi_range(0, center_slots.size() - 1)]
-			var slot_center := _side_guard_slot_center(pick)
-			return Vector2(slot_center.x, float(pick.get("deck_y", slot_center.y)))
-	for _i in 64:
-		var pos := Vector2(
-			rng.randf_range(center_x_lo, center_x_hi),
-			rng.randf_range(center_y_lo, center_y_hi)
-		)
-		if pos.distance_to(start_center) >= GUARD_MIN_DISTANCE_FROM_START * 0.75:
-			return pos
-	return Vector2((center_x_lo + center_x_hi) * 0.5, (center_y_lo + center_y_hi) * 0.5)
+		if level_sidescroll.has_method("is_layout_ready") and level_sidescroll.is_layout_ready():
+			var center_slots: Array = []
+			for slot in _filter_side_guard_slots_for_spawn(
+				level_sidescroll.collect_side_guard_patrol_slots()
+			):
+				var center := _side_guard_slot_center(slot)
+				if center.x < center_x_lo or center.x > center_x_hi:
+					continue
+				if center.y < center_y_lo or center.y > center_y_hi:
+					continue
+				center_slots.append(slot)
+			if not center_slots.is_empty():
+				var pick: Dictionary = center_slots[rng.randi_range(0, center_slots.size() - 1)]
+				var slot_center := _side_guard_slot_center(pick)
+				spawn_pos = Vector2(slot_center.x, float(pick.get("deck_y", slot_center.y)))
+				picked = true
+	if not picked:
+		for _i in 64:
+			var pos := Vector2(
+				rng.randf_range(center_x_lo, center_x_hi),
+				rng.randf_range(center_y_lo, center_y_hi)
+			)
+			if pos.distance_to(start_center) >= GUARD_MIN_DISTANCE_FROM_START * 0.75:
+				spawn_pos = pos
+				break
+	var guard := GUARD_SCENE.instantiate()
+	guard.name = MANHOLE_TOWER_GUARD_NAME
+	guard.position = spawn_pos
+	if guard.has_method("set_tower_guard"):
+		guard.set_tower_guard(true)
+	guard.add_to_group(MANHOLE_SIDESCROLL_GUARD_GROUP)
+	guards_container.add_child(guard)
+	guard.set_multiplayer_authority(1)
+	if guard.has_method("apply_collision_realm"):
+		guard.apply_collision_realm(true)
 
 
 func _ensure_sidescroll_side_guards_spawned() -> void:
@@ -2138,8 +2264,8 @@ func _spawn_sidescroll_side_guards() -> void:
 		return
 	if level_sidescroll == null or not level_sidescroll.has_method("collect_side_guard_patrol_slots"):
 		return
-	if level_sidescroll.has_method("ensure_layout_ready"):
-		level_sidescroll.ensure_layout_ready()
+	if level_sidescroll.has_method("is_layout_ready") and not level_sidescroll.is_layout_ready():
+		return
 	var slots: Array = _filter_side_guard_slots_for_spawn(
 		level_sidescroll.collect_side_guard_patrol_slots()
 	)
@@ -2900,8 +3026,8 @@ func _spawn_sidescroll_envelopes() -> void:
 func _sidescroll_layout_envelope_positions() -> Array:
 	if level_sidescroll == null or not level_sidescroll.has_method("get_envelope_positions"):
 		return []
-	if level_sidescroll.has_method("ensure_layout_ready"):
-		level_sidescroll.ensure_layout_ready()
+	if level_sidescroll.has_method("is_layout_ready") and not level_sidescroll.is_layout_ready():
+		return []
 	return level_sidescroll.get_envelope_positions()
 
 
@@ -3201,9 +3327,7 @@ func _update_camera_follow_local_player() -> void:
 		camera.limit_enabled = false
 		camera.position_smoothing_enabled = false
 		var half := _sidescroll_camera_half_view()
-		var target := local_player.global_position
-		target.x = clampf(target.x, half.x, SIDESCROLL_WORLD_SIZE.x - half.x)
-		target.y = clampf(target.y, half.y, SIDESCROLL_WORLD_SIZE.y - half.y)
+		var target := _clamp_sidescroll_camera_position(local_player.global_position, half)
 		camera.global_position = target
 	else:
 		camera.global_position = local_player.global_position
@@ -3254,6 +3378,7 @@ func _update_ui() -> void:
 		envelope_counts_label.text = _envelope_counts_label_text()
 	_refresh_hybrid_envelope_count_label()
 	_refresh_controls_hint()
+	_refresh_joystick_toggle_button()
 	if _game_won:
 		center_status.text = "Mission complete!"
 		center_status.show()
@@ -3269,6 +3394,7 @@ func _update_ui() -> void:
 	var local_state_name: String = _resolve_local_duty_state_name(local_id, local_player)
 	if duty_state_label:
 		duty_state_label.text = "State: %s" % local_state_name
+	_refresh_mission_objective_label(local_id, local_player, local_state_name)
 	if _is_mission_sidescroll():
 		if _endurance_bar:
 			_endurance_bar.visible = false
@@ -3353,6 +3479,27 @@ func _update_ui() -> void:
 		briefcase_label.show()
 	else:
 		briefcase_label.hide()
+
+
+func _refresh_mission_objective_label(
+	local_id: int, local_player: Node, local_state_name: String = ""
+) -> void:
+	if mission_objective_label == null:
+		return
+	var hide := not _game_started or _game_won or _game_failed or _mission_loading_visible
+	if end_summary_panel != null and end_summary_panel.visible:
+		hide = true
+	if hide:
+		mission_objective_label.hide()
+		return
+	var duty_name := local_state_name
+	if duty_name.is_empty():
+		duty_name = _resolve_local_duty_state_name(local_id, local_player)
+	if duty_name == "Support":
+		mission_objective_label.text = MISSION_OBJECTIVE_SUPPORT_TEXT
+	else:
+		mission_objective_label.text = MISSION_OBJECTIVE_ACTIVE_TEXT
+	mission_objective_label.show()
 
 
 func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String:
@@ -4168,26 +4315,25 @@ func _refresh_end_summary_envelope_tie_ui() -> void:
 	var local_captain: bool = Lobby.is_captain_peer(local_id)
 	end_summary_envelope_tie_hint.visible = show_tie_section and tie_needs
 	end_summary_envelope_waiting_label.visible = show_tie_section and tie_needs and not local_captain
-	end_summary_envelope_winner_option.visible = show_tie_section and tie_needs and local_captain
+	end_summary_envelope_winner_pick_row.visible = show_tie_section and tie_needs and local_captain
 	end_summary_envelope_tie_confirm_button.visible = show_tie_section and tie_needs and local_captain
 	if not show_tie_section or not tie_needs:
 		_last_end_summary_envelope_tie_sig = ""
 		return
-	if local_captain and end_summary_envelope_winner_option.visible:
+	if local_captain and end_summary_envelope_winner_pick_row.visible:
 		var sig: String = _end_summary_envelope_tie_signature()
-		if sig != _last_end_summary_envelope_tie_sig or end_summary_envelope_winner_option.item_count == 0:
+		if sig != _last_end_summary_envelope_tie_sig or end_summary_envelope_winner_pick_row.get_player_count() == 0:
 			_last_end_summary_envelope_tie_sig = sig
-			_populate_end_summary_envelope_tie_option()
+			_populate_end_summary_envelope_tie_pick_row()
+		_refresh_end_summary_envelope_tie_confirm_state()
 
 
-func _populate_end_summary_envelope_tie_option() -> void:
-	if not end_summary_envelope_winner_option:
+func _populate_end_summary_envelope_tie_pick_row() -> void:
+	if not end_summary_envelope_winner_pick_row:
 		return
-	end_summary_envelope_winner_option.clear()
 	var tied: Array = Lobby.after_mission_lobby_envelope_tie_peer_ids.duplicate()
 	if tied.is_empty():
 		return
-	end_summary_envelope_winner_option.add_item("— Choose who wins the tie —", -1)
 	tied.sort_custom(func(a, b):
 		var na: String = Lobby.get_lobby_player_display_name(int(a)).to_lower()
 		var nb: String = Lobby.get_lobby_player_display_name(int(b)).to_lower()
@@ -4195,11 +4341,15 @@ func _populate_end_summary_envelope_tie_option() -> void:
 			return int(a) < int(b)
 		return na < nb
 	)
-	for pid_v in tied:
-		var pid: int = int(pid_v)
-		var label := "%s (Player %d)" % [Lobby.get_lobby_player_display_name(pid), pid]
-		end_summary_envelope_winner_option.add_item(label, pid)
-	end_summary_envelope_winner_option.select(0)
+	end_summary_envelope_winner_pick_row.setup_players(tied, 0, true)
+
+
+func _refresh_end_summary_envelope_tie_confirm_state() -> void:
+	if not end_summary_envelope_tie_confirm_button:
+		return
+	end_summary_envelope_tie_confirm_button.disabled = (
+		not end_summary_envelope_winner_pick_row.has_valid_selection()
+	)
 
 
 func _refresh_end_summary_continue_button_state() -> void:
@@ -4211,16 +4361,19 @@ func _refresh_end_summary_continue_button_state() -> void:
 	end_summary_continue_button.disabled = not Lobby.after_mission_envelope_can_captain_continue()
 
 
+func _on_end_summary_envelope_winner_pick_row_player_selected(_peer_id: int) -> void:
+	_refresh_end_summary_envelope_tie_confirm_state()
+
+
 func _on_end_summary_envelope_tie_confirm_pressed() -> void:
 	var mp = get_multiplayer()
 	if mp == null or mp.multiplayer_peer == null:
 		return
 	if not Lobby.is_captain_peer(mp.get_unique_id()):
 		return
-	var idx: int = end_summary_envelope_winner_option.selected
-	if idx < 0:
+	if not end_summary_envelope_winner_pick_row.has_valid_selection():
 		return
-	var chosen: int = end_summary_envelope_winner_option.get_item_id(idx)
+	var chosen: int = end_summary_envelope_winner_pick_row.get_selected_peer_id()
 	if chosen < 1:
 		return
 	if multiplayer.is_server():
@@ -5177,6 +5330,9 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	var color_name := str(player_info.get("color", "Cyan"))
 	if player.has_method("set_player_color_by_name"):
 		player.set_player_color_by_name.rpc(color_name)
+	var display_name := Lobby.get_lobby_player_display_name(peer_id)
+	if player.has_method("set_display_name"):
+		player.set_display_name.rpc(display_name)
 	if Lobby.single_mission_mode:
 		if player.has_method("apply_lobby_role"):
 			var role_name := str(player_info.get("role", "Human - Active"))

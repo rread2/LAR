@@ -5,12 +5,13 @@ extends Control
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var humans_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HumansLabel
 @onready var hybrids_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridsLabel
-@onready var players_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_all()
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
@@ -33,7 +34,8 @@ func _refresh_ui() -> void:
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	var humans: Array[String] = []
 	var hybrids: Array[String] = []
-	players_list.clear()
+	if player_order_ring != null:
+		player_order_ring.refresh()
 	var peer_ids := Lobby.players.keys()
 	peer_ids.sort()
 	for peer_id in peer_ids:
@@ -43,8 +45,6 @@ func _refresh_ui() -> void:
 		if name_str.is_empty():
 			name_str = "Player %d" % pid
 		var state_name: String = Lobby.get_revealed_primary_state_for_peer(pid)
-		var row: String = "Player %d: %s (%s)" % [pid, name_str, state_name]
-		players_list.add_item(row)
 		if Lobby.is_hybrid_primary_state(state_name):
 			hybrids.append(name_str)
 		else:
@@ -88,6 +88,8 @@ func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false

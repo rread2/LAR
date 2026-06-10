@@ -3,12 +3,13 @@ extends Control
 @onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
 @onready var result_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ResultLabel
 @onready var hybrids_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridsLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListScroll/PlayerList
+@onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_all()
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
@@ -26,7 +27,8 @@ func _ready() -> void:
 func _refresh_ui() -> void:
 	title_label.text = "Final Results"
 	result_label.text = "Humans Win"
-	player_list.clear()
+	if player_order_ring != null:
+		player_order_ring.refresh()
 	var hybrids: Array[String] = []
 	var peer_ids := Lobby.players.keys()
 	peer_ids.sort()
@@ -37,8 +39,6 @@ func _refresh_ui() -> void:
 		if name_str.is_empty():
 			name_str = "Player %d" % pid
 		var state_name: String = Lobby.get_revealed_primary_state_for_peer(pid)
-		var row: String = "Player %d: %s (%s)" % [pid, name_str, state_name]
-		player_list.add_item(row)
 		if Lobby.is_hybrid_primary_state(state_name):
 			hybrids.append(name_str)
 	hybrids.sort()
@@ -74,6 +74,8 @@ func _on_revealed_primary_states_updated() -> void:
 
 
 func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
 	var tree := get_tree()
 	if tree == null:
 		return false

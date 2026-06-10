@@ -25,6 +25,7 @@ config/icon="res://icon.svg"
 Lobby="*res://Lobby.gd"
 MusicManager="*res://MusicManager.gd"
 PhysicsLayers="*res://physics_layers.gd"
+WebTextInput="*res://web_text_input.gd"
 
 [display]
 

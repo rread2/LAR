@@ -1,0 +1,71 @@
+extends LineEdit
+
+## Tap/click focuses the field so the OS or web overlay can open a keyboard.
+
+var _web_overlay_open: bool = false
+
+
+func _ready() -> void:
+	focus_mode = Control.FOCUS_ALL
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	keep_editing_on_text_submit = true
+	if _get_web_text_input() != null and _web_text_input_available():
+		virtual_keyboard_enabled = false
+	else:
+		virtual_keyboard_enabled = true
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not editable:
+		return
+	if _web_text_input_available():
+		if _is_web_activation_event(event):
+			accept_event()
+			_try_open_web_overlay()
+		return
+	if event is InputEventMouseButton:
+		var mouse_button := event as InputEventMouseButton
+		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT:
+			grab_focus()
+			accept_event()
+	elif event is InputEventScreenTouch:
+		var screen_touch := event as InputEventScreenTouch
+		if screen_touch.pressed:
+			grab_focus()
+			accept_event()
+
+
+func _try_open_web_overlay() -> void:
+	if _web_overlay_open:
+		return
+	var web_input := _get_web_text_input()
+	if web_input == null or web_input.is_busy():
+		return
+	_run_web_text_overlay(web_input)
+
+
+func _run_web_text_overlay(web_input: Node) -> void:
+	_web_overlay_open = true
+	await web_input.open_for(self)
+	_web_overlay_open = false
+
+
+func _web_text_input_available() -> bool:
+	var web_input := _get_web_text_input()
+	return web_input != null and web_input.is_available()
+
+
+func _is_web_activation_event(event: InputEvent) -> bool:
+	if event is InputEventScreenTouch:
+		return (event as InputEventScreenTouch).pressed
+	if event is InputEventMouseButton:
+		var mouse_button := event as InputEventMouseButton
+		return mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT
+	return false
+
+
+func _get_web_text_input() -> Node:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	return tree.root.get_node_or_null("WebTextInput")

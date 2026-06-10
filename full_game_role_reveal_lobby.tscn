@@ -1,0 +1,62 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://full_game_role_reveal_lobby.gd" id="1_role_reveal"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="2_scroll_center"]
+
+[node name="FullGameRoleRevealLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_role_reveal")
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
+layout_mode = 2
+custom_minimum_size = Vector2(840, 700)
+scroll_horizontal_enabled = false
+script = ExtResource("2_scroll_center")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Your Role"
+horizontal_alignment = 1
+
+[node name="RoleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "You are a Human"
+horizontal_alignment = 1
+
+[node name="OtherHybridsSection" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="OtherHybridsTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection"]
+layout_mode = 2
+text = "Other hybrids:"
+horizontal_alignment = 1
+
+[node name="OtherHybridsBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection"]
+layout_mode = 2
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="CountdownLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Round lobby in 8..."
+horizontal_alignment = 1

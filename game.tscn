@@ -1,6 +1,7 @@
-[gd_scene load_steps=8 format=3 uid="uid://dgame1scene"]
+[gd_scene load_steps=9 format=3 uid="uid://dgame1scene"]
 
 [ext_resource type="Script" uid="uid://cybwq3oq324lw" path="res://game.gd" id="1_game"]
+[ext_resource type="Script" path="res://lobby_player_pick_row.gd" id="8_pick_row"]
 [ext_resource type="PackedScene" uid="uid://level1scene" path="res://level.tscn" id="2_level"]
 [ext_resource type="PackedScene" uid="uid://levelsidescroll1" path="res://level_sidescroll.tscn" id="7_sidescroll"]
 [ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
@@ -47,8 +48,8 @@ material = SubResource("ShaderMaterial_fog")
 [node name="TopLeft" type="VBoxContainer" parent="GameUI"]
 offset_left = 20.0
 offset_top = 20.0
-offset_right = 320.0
-offset_bottom = 140.0
+offset_right = 400.0
+theme_override_constants/separation = 4
 
 [node name="MissionLabel" type="Label" parent="GameUI/TopLeft"]
 layout_mode = 2
@@ -80,6 +81,22 @@ text = ""
 theme_override_colors/font_color = Color(1, 0.3, 0.3, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
+[node name="EnvelopeCountsLabel" type="RichTextLabel" parent="GameUI/TopLeft"]
+layout_mode = 2
+bbcode_enabled = true
+fit_content = true
+scroll_active = false
+autowrap_mode = 0
+text = "Envelopes"
+theme_override_colors/default_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="HybridEnvelopeCountLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+text = ""
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
 [node name="TopRight" type="VBoxContainer" parent="GameUI"]
 anchors_preset = 3
 anchor_left = 1.0
@@ -89,7 +106,6 @@ anchor_bottom = 0.0
 offset_left = -200.0
 offset_top = 20.0
 offset_right = -20.0
-offset_bottom = 56.0
 grow_horizontal = 0
 
 [node name="MissionTimerLabel" type="Label" parent="GameUI/TopRight"]
@@ -99,23 +115,25 @@ horizontal_alignment = 2
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
-[node name="EnvelopeCountsLabel" type="RichTextLabel" parent="GameUI/TopRight"]
-layout_mode = 2
-bbcode_enabled = true
-fit_content = true
-scroll_active = false
-autowrap_mode = 0
-text = "Envelopes"
-horizontal_alignment = 2
-theme_override_colors/default_color = Color(1, 1, 1, 1)
-theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
-
-[node name="HybridEnvelopeCountLabel" type="Label" parent="GameUI/TopRight"]
-layout_mode = 2
+[node name="MissionObjectiveLabel" type="Label" parent="GameUI"]
+anchors_preset = 5
+anchor_left = 0.5
+anchor_top = 0.0
+anchor_right = 0.5
+anchor_bottom = 0.0
+offset_left = -320.0
+offset_top = 16.0
+offset_right = 320.0
+offset_bottom = 52.0
+grow_horizontal = 2
+grow_vertical = 0
 text = ""
-horizontal_alignment = 2
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+theme_override_font_sizes/font_size = 18
 
 [node name="BottomRight" type="VBoxContainer" parent="GameUI"]
 anchors_preset = 3
@@ -186,6 +204,34 @@ theme_override_colors/font_color = Color(1, 0.92, 0.75, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 theme_override_font_sizes/font_size = 20
 visible = false
+
+[node name="ControlSchemeLayer" type="CanvasLayer" parent="."]
+layer = 96
+
+[node name="MidRight" type="Control" parent="ControlSchemeLayer"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_top = 0.0
+anchor_right = 1.0
+anchor_bottom = 0.0
+offset_left = -136.0
+offset_top = 52.0
+offset_right = -16.0
+offset_bottom = 96.0
+grow_horizontal = 0
+grow_vertical = 1
+
+[node name="JoystickToggleButton" type="Button" parent="ControlSchemeLayer/MidRight"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+focus_mode = 0
+text = "Keyboard"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
 [node name="HitFlashLayer" type="CanvasLayer" parent="."]
 layer = 100
@@ -316,10 +362,13 @@ autowrap_mode = 2
 theme_override_colors/font_color = Color(0.85, 0.85, 1, 1)
 theme_override_font_sizes/font_size = 18
 
-[node name="EndSummaryEnvelopeWinnerOption" type="OptionButton" parent="EndSummaryLayer/Panel/VBox"]
+[node name="EndSummaryEnvelopeWinnerPickRow" type="HBoxContainer" parent="EndSummaryLayer/Panel/VBox"]
 visible = false
 layout_mode = 2
 size_flags_horizontal = 3
+alignment = 1
+theme_override_constants/separation = 12
+script = ExtResource("8_pick_row")
 
 [node name="EndSummaryEnvelopeTieConfirmButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
 visible = false
@@ -327,6 +376,7 @@ layout_mode = 2
 text = "Confirm envelope winner"
 
 [node name="ContinueButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
+custom_minimum_size = Vector2(0, 93)
 layout_mode = 2
 text = "Continue"
 

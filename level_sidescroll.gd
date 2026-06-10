@@ -36,6 +36,7 @@ var _ladder_specs: Array = []
 var _spawn_position := Vector2(160.0, 1320.0)
 var _finish_position := Vector2(2620.0, 140.0)
 var _layout_ready := false
+var _geometry_rebuild_in_progress := false
 var _envelope_positions: Array[Vector2] = []
 
 var _cell_w := 140.0
@@ -63,6 +64,13 @@ const ENVELOPE_MIN_SEPARATION := 52.0
 const PLATFORM_SEPARATION_GAP := 8.0
 const SCATTERED_PLATFORM_COUNT_MIN := 55
 const SCATTERED_PLATFORM_COUNT_MAX := 74
+const SCATTERED_PLATFORM_WIDTH_MIN := 120.0
+const SCATTERED_PLATFORM_TRY_MULT := 12
+const MANHOLE_SCATTERED_PLATFORM_TRY_MULT := 10
+const MANHOLE_SIDE_GUARD_PLATFORM_WIDTH_MULT_MIN := 1.05
+const MANHOLE_SIDE_GUARD_PLATFORM_WIDTH_MULT_MAX := 1.30
+const SIDE_GUARD_PLATFORM_MIN_PATROL_WIDTH := 140.0
+const SIDESCROLL_ENVELOPE_PLACEMENT_TRIES := 72
 const LADDER_RAIL_WIDTH := 5.0
 const PLATFORM_LADDER_Y_TOL := 16.0
 const PLATFORM_LADDER_X_PAD := 10.0
@@ -73,6 +81,7 @@ const LADDER_PLATFORM_GAP_PAD := 10.0
 const FINISH_MIN_HORIZONTAL_FROM_SPAWN := 560.0
 const FINISH_X_EDGE_PAD := 88.0
 const FINISH_PLATFORM_SEARCH_HALF_WIDTH := 160.0
+const GEOMETRY_REBUILD_BUDGET_USEC := 5000
 
 
 func _ready() -> void:
@@ -102,13 +111,19 @@ func _ready() -> void:
 		return
 	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
 		_generate_layout()
-		_rebuild_geometry()
-		if multiplayer.multiplayer_peer != null and multiplayer.is_server():
-			sync_sidescroll_layout.rpc(_pack_layout())
-		else:
-			var game_parent := get_parent()
-			if game_parent != null and game_parent.has_method("_on_sidescroll_layout_ready"):
-				game_parent._on_sidescroll_layout_ready()
+		_run_initial_geometry_rebuild()
+
+
+func _run_initial_geometry_rebuild() -> void:
+	_geometry_rebuild_in_progress = true
+	await _rebuild_geometry_spread()
+	_geometry_rebuild_in_progress = false
+	if multiplayer.multiplayer_peer != null and multiplayer.is_server():
+		sync_sidescroll_layout.rpc(_pack_layout())
+	else:
+		var game_parent := get_parent()
+		if game_parent != null and game_parent.has_method("_on_sidescroll_layout_ready"):
+			game_parent._on_sidescroll_layout_ready()
 
 
 func get_spawn_position() -> Vector2:
@@ -166,8 +181,15 @@ func ensure_layout_ready() -> void:
 		return
 	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
 		return
-	_generate_layout()
-	_rebuild_geometry()
+	while _geometry_rebuild_in_progress:
+		await get_tree().process_frame
+	if _layout_ready:
+		return
+	if _platform_specs.is_empty():
+		_generate_layout()
+	_geometry_rebuild_in_progress = true
+	await _rebuild_geometry_spread()
+	_geometry_rebuild_in_progress = false
 	if multiplayer.multiplayer_peer != null and multiplayer.is_server():
 		sync_sidescroll_layout.rpc(_pack_layout())
 	else:
@@ -179,12 +201,13 @@ func ensure_layout_ready() -> void:
 @rpc("authority", "reliable")
 func sync_sidescroll_layout(data: Dictionary) -> void:
 	_unpack_layout(data)
-	# Defer rebuild so physics is not stepping while old ladder/platform shapes are freed.
-	call_deferred("_finish_sync_sidescroll_layout")
+	call_deferred("_run_sync_client_geometry_rebuild")
 
 
-func _finish_sync_sidescroll_layout() -> void:
-	_rebuild_geometry()
+func _run_sync_client_geometry_rebuild() -> void:
+	_geometry_rebuild_in_progress = true
+	await _rebuild_geometry_spread()
+	_geometry_rebuild_in_progress = false
 	_notify_game_sidescroll_envelopes()
 
 
@@ -290,6 +313,8 @@ func _generate_layout() -> void:
 		_row_has_platform.append(false)
 
 	_build_scattered_platforms(rng)
+	if _is_manhole_sidescroll_layout():
+		_widen_manhole_side_guard_eligible_platforms(rng)
 	_place_spawn_and_goal(rng)
 	_build_random_ladders(rng)
 	_build_envelope_positions(rng)
@@ -317,7 +342,7 @@ func _build_envelope_positions(rng: RandomNumberGenerator) -> void:
 	var y_max := _ground_cy - GROUND_HEIGHT * 0.5 - 28.0
 	if y_max <= y_min:
 		return
-	for _try in range(SIDESCROLL_ENVELOPE_COUNT * 100):
+	for _try in range(SIDESCROLL_ENVELOPE_COUNT * SIDESCROLL_ENVELOPE_PLACEMENT_TRIES):
 		if _envelope_positions.size() >= SIDESCROLL_ENVELOPE_COUNT:
 			break
 		var candidate := Vector2(
@@ -487,7 +512,8 @@ func _try_append_clamped_platform(
 	center_x: float, center_y: float, width: float, lower_spec: Dictionary
 ) -> Dictionary:
 	center_y = _clamp_upper_center_y_below_lower_spec(lower_spec, center_y)
-	for attempt in range(8):
+	var attempt_limit := 6 if _is_manhole_sidescroll_layout() else 8
+	for attempt in range(attempt_limit):
 		var x: float = center_x + float((attempt % 3) - 1) * 28.0 * floor(float(attempt) / 3.0)
 		var y: float = center_y - float(attempt) * 5.0
 		y = _clamp_upper_center_y_below_lower_spec(lower_spec, y)
@@ -504,13 +530,68 @@ func _append_platform_at(center_x: float, center_y: float, width: float) -> void
 	_register_platform_row_y(center_y)
 
 
+func _max_scattered_platform_width_at(pos: Vector2) -> float:
+	var half_max := minf(pos.x - MARGIN_X, WORLD_WIDTH - MARGIN_X - pos.x)
+	return maxf(SCATTERED_PLATFORM_WIDTH_MIN, half_max * 2.0 - 8.0)
+
+
+func _can_widen_platform_spec(spec: Dictionary, new_width: float) -> bool:
+	var pos: Vector2 = spec["pos"]
+	var candidate := _make_platform_spec(pos.x, pos.y, new_width)
+	for other in _platform_specs:
+		if other == spec:
+			continue
+		if _is_ground_platform(other):
+			continue
+		if not _platforms_have_min_vertical_gap(candidate, other):
+			return false
+		if _platforms_overlap(candidate, other):
+			return false
+	return true
+
+
+func _widen_manhole_side_guard_eligible_platforms(rng: RandomNumberGenerator) -> void:
+	const edge_pad := 28.0
+	for spec in _brick_platform_specs():
+		var xr := _platform_x_range(spec)
+		if xr.y - xr.x - edge_pad * 2.0 < SIDE_GUARD_PLATFORM_MIN_PATROL_WIDTH:
+			continue
+		var pos: Vector2 = spec["pos"]
+		var sz: Vector2 = spec["size"]
+		var target_w := minf(
+			sz.x * rng.randf_range(
+				MANHOLE_SIDE_GUARD_PLATFORM_WIDTH_MULT_MIN,
+				MANHOLE_SIDE_GUARD_PLATFORM_WIDTH_MULT_MAX
+			),
+			_max_scattered_platform_width_at(pos)
+		)
+		if target_w <= sz.x + 0.5:
+			continue
+		if _can_widen_platform_spec(spec, target_w):
+			spec["size"] = Vector2(target_w, sz.y)
+			continue
+		for _shrink_try in 6:
+			var eased_w := lerpf(sz.x, target_w, rng.randf_range(0.45, 0.85))
+			eased_w = minf(eased_w, _max_scattered_platform_width_at(pos))
+			if eased_w <= sz.x + 0.5:
+				break
+			if _can_widen_platform_spec(spec, eased_w):
+				spec["size"] = Vector2(eased_w, sz.y)
+				break
+
+
 func _build_scattered_platforms(rng: RandomNumberGenerator) -> void:
 	var stack_bottom: float = _ground_cy - 80.0
 	if not _floor_y.is_empty():
 		stack_bottom = _floor_y[0]
 	var target_count := rng.randi_range(SCATTERED_PLATFORM_COUNT_MIN, SCATTERED_PLATFORM_COUNT_MAX)
+	var try_mult := (
+		MANHOLE_SCATTERED_PLATFORM_TRY_MULT
+		if _is_manhole_sidescroll_layout()
+		else SCATTERED_PLATFORM_TRY_MULT
+	)
 	var placed := 0
-	for _try in range(target_count * 14):
+	for _try in range(target_count * try_mult):
 		if placed >= target_count:
 			break
 		var width := rng.randf_range(120.0, 260.0)
@@ -1144,6 +1225,17 @@ func _place_spawn_and_goal(rng: RandomNumberGenerator) -> void:
 func _rebuild_geometry() -> void:
 	_build_ladders()
 	_build_platforms()
+	_finalize_geometry_rebuild()
+
+
+func _rebuild_geometry_spread() -> void:
+	_layout_ready = false
+	await _build_ladders_spread()
+	await _build_platforms_spread()
+	_finalize_geometry_rebuild()
+
+
+func _finalize_geometry_rebuild() -> void:
 	if start_zone:
 		start_zone.position = _spawn_position
 		start_zone.z_index = LADDER_Z_INDEX + 1
@@ -1153,24 +1245,97 @@ func _rebuild_geometry() -> void:
 	_layout_ready = true
 
 
+func _build_ladders_spread() -> void:
+	if ladders_root == null:
+		return
+	for child in ladders_root.get_children():
+		child.queue_free()
+	var budget_start := Time.get_ticks_usec()
+	for spec in _ladder_specs:
+		_add_ladder_from_spec(spec)
+		if Time.get_ticks_usec() - budget_start > GEOMETRY_REBUILD_BUDGET_USEC:
+			await get_tree().process_frame
+			budget_start = Time.get_ticks_usec()
+
+
+func _add_ladder_from_spec(spec: Dictionary) -> void:
+	var pos: Vector2 = spec["pos"]
+	var size: Vector2 = spec["size"]
+	var area := Area2D.new()
+	area.position = pos
+	area.collision_layer = PhysicsLayers.SIDESCROLL_ZONE
+	area.collision_mask = PhysicsLayers.PLAYER
+	area.monitoring = true
+	area.monitorable = false
+	area.z_index = LADDER_Z_INDEX
+	area.z_as_relative = false
+	if LADDER_SCRIPT:
+		area.set_script(LADDER_SCRIPT)
+	area.add_to_group("sidescroll_ladder")
+	var shape := CollisionShape2D.new()
+	var rect := RectangleShape2D.new()
+	rect.size = size
+	shape.shape = rect
+	area.add_child(shape)
+	var vis := _make_rect_polygon(size, LADDER_COLOR)
+	vis.z_index = LADDER_Z_INDEX
+	vis.z_as_relative = false
+	area.add_child(vis)
+	_add_ladder_side_rails(area, size)
+	_add_ladder_rungs(area, size.y)
+	ladders_root.add_child(area)
+
+
+func _collect_platform_segment_rects() -> Array:
+	var segments: Array = []
+	if platforms_root == null:
+		return segments
+	var ladder_rects := _collect_ladder_world_rects()
+	for spec in _platform_specs:
+		var plat_rect := _rect_from_center_size(spec["pos"], spec["size"])
+		var plat_segments: Array
+		if _is_ground_platform(spec):
+			plat_segments = [plat_rect]
+		else:
+			var gaps := _ladder_gap_intervals_on_platform(plat_rect, ladder_rects)
+			plat_segments = _split_platform_with_gaps(plat_rect, gaps)
+			if plat_segments.is_empty() and gaps.is_empty():
+				plat_segments = [plat_rect]
+		for seg in plat_segments:
+			segments.append(seg)
+	return segments
+
+
+func _build_platforms_spread() -> void:
+	if platforms_root == null:
+		return
+	for child in platforms_root.get_children():
+		child.queue_free()
+	var segments := _collect_platform_segment_rects()
+	var budget_start := Time.get_ticks_usec()
+	for seg in segments:
+		_add_platform_body(seg)
+		if Time.get_ticks_usec() - budget_start > GEOMETRY_REBUILD_BUDGET_USEC:
+			await get_tree().process_frame
+			budget_start = Time.get_ticks_usec()
+
+
+func _build_ladders() -> void:
+	if ladders_root == null:
+		return
+	for child in ladders_root.get_children():
+		child.queue_free()
+	for spec in _ladder_specs:
+		_add_ladder_from_spec(spec)
+
+
 func _build_platforms() -> void:
 	if platforms_root == null:
 		return
 	for child in platforms_root.get_children():
 		child.queue_free()
-	var ladder_rects := _collect_ladder_world_rects()
-	for spec in _platform_specs:
-		var plat_rect := _rect_from_center_size(spec["pos"], spec["size"])
-		var segments: Array
-		if _is_ground_platform(spec):
-			segments = [plat_rect]
-		else:
-			var gaps := _ladder_gap_intervals_on_platform(plat_rect, ladder_rects)
-			segments = _split_platform_with_gaps(plat_rect, gaps)
-			if segments.is_empty() and gaps.is_empty():
-				segments = [plat_rect]
-		for seg in segments:
-			_add_platform_body(seg)
+	for seg in _collect_platform_segment_rects():
+		_add_platform_body(seg)
 
 
 func _rect_from_center_size(center: Vector2, size: Vector2) -> Rect2:
@@ -1271,39 +1436,6 @@ func _add_platform_body(world_rect: Rect2) -> void:
 	vis.z_as_relative = false
 	body.add_child(vis)
 	platforms_root.add_child(body)
-
-
-func _build_ladders() -> void:
-	if ladders_root == null:
-		return
-	for child in ladders_root.get_children():
-		child.queue_free()
-	for spec in _ladder_specs:
-		var pos: Vector2 = spec["pos"]
-		var size: Vector2 = spec["size"]
-		var area := Area2D.new()
-		area.position = pos
-		area.collision_layer = PhysicsLayers.SIDESCROLL_ZONE
-		area.collision_mask = PhysicsLayers.PLAYER
-		area.monitoring = true
-		area.monitorable = false
-		area.z_index = LADDER_Z_INDEX
-		area.z_as_relative = false
-		if LADDER_SCRIPT:
-			area.set_script(LADDER_SCRIPT)
-		area.add_to_group("sidescroll_ladder")
-		var shape := CollisionShape2D.new()
-		var rect := RectangleShape2D.new()
-		rect.size = size
-		shape.shape = rect
-		area.add_child(shape)
-		var vis := _make_rect_polygon(size, LADDER_COLOR)
-		vis.z_index = LADDER_Z_INDEX
-		vis.z_as_relative = false
-		area.add_child(vis)
-		_add_ladder_side_rails(area, size)
-		_add_ladder_rungs(area, size.y)
-		ladders_root.add_child(area)
 
 
 func _add_ladder_side_rails(parent: Node2D, size: Vector2) -> void:

@@ -1,0 +1,98 @@
+extends Control
+
+const REVEAL_DURATION_SEC := 8.0
+
+@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var role_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/RoleLabel
+@onready var other_hybrids_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection
+@onready var other_hybrids_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection/OtherHybridsBody
+@onready var countdown_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CountdownLabel
+
+
+func _ready() -> void:
+	LobbyUiStyle.apply_fonts(self)
+	MusicManager.stop_ambient()
+	Lobby.primary_state_updated.connect(_on_primary_state_updated)
+	Lobby.hybrid_team_roster_updated.connect(_on_hybrid_team_roster_updated)
+	_request_reveal_data()
+	call_deferred("_refresh_ui")
+	_run_countdown_display()
+	if multiplayer.is_server() or not _has_multiplayer_peer():
+		_schedule_transition()
+
+
+func _request_reveal_data() -> void:
+	if not _has_multiplayer_peer():
+		return
+	if multiplayer.is_server():
+		Lobby.refresh_local_other_hybrid_roster()
+	else:
+		Lobby.request_primary_state_snapshot.rpc_id(1)
+		Lobby.request_hybrid_team_roster_snapshot.rpc_id(1)
+
+
+func _exit_tree() -> void:
+	if Lobby.primary_state_updated.is_connected(_on_primary_state_updated):
+		Lobby.primary_state_updated.disconnect(_on_primary_state_updated)
+	if Lobby.hybrid_team_roster_updated.is_connected(_on_hybrid_team_roster_updated):
+		Lobby.hybrid_team_roster_updated.disconnect(_on_hybrid_team_roster_updated)
+
+
+func _run_countdown_display() -> void:
+	var remaining_sec: float = REVEAL_DURATION_SEC
+	while remaining_sec > 0.0:
+		if not is_inside_tree():
+			return
+		countdown_label.text = "Round lobby in %d..." % int(ceilf(remaining_sec))
+		var step: float = minf(1.0, remaining_sec)
+		await get_tree().create_timer(step).timeout
+		remaining_sec -= step
+	if is_inside_tree():
+		countdown_label.text = "Entering round lobby..."
+
+
+func _schedule_transition() -> void:
+	await get_tree().create_timer(REVEAL_DURATION_SEC).timeout
+	if not is_inside_tree():
+		return
+	Lobby.load_game.rpc("res://full_game_lobby.tscn")
+
+
+func _refresh_ui() -> void:
+	title_label.text = "Your Role"
+	role_label.text = _local_role_display_text()
+	_refresh_other_hybrids_ui()
+
+
+func _refresh_other_hybrids_ui() -> void:
+	var show: bool = Lobby.should_show_other_hybrids_for_local_player()
+	other_hybrids_section.visible = show
+	if show:
+		other_hybrids_body.text = Lobby.get_other_hybrids_display_text()
+
+
+func _local_role_display_text() -> String:
+	var state_name: String = Lobby.get_local_primary_state()
+	if Lobby.is_hybrid_primary_state(state_name):
+		return "You are a Hybrid"
+	return "You are a Human"
+
+
+func _on_primary_state_updated(_state_name: String) -> void:
+	call_deferred("_refresh_ui")
+
+
+func _on_hybrid_team_roster_updated() -> void:
+	call_deferred("_refresh_other_hybrids_ui")
+
+
+func _has_multiplayer_peer() -> bool:
+	if not is_inside_tree():
+		return false
+	var tree := get_tree()
+	if tree == null:
+		return false
+	var mp := tree.get_multiplayer()
+	if mp == null:
+		return false
+	return mp.multiplayer_peer != null

@@ -80,6 +80,7 @@ var _pos_sync_frame: int = 0
 var _play_realm_sidescroll: bool = false
 
 @onready var _hit_sound: AudioStreamPlayer2D = $HitSound
+@onready var _name_label: Label = $NameLabel
 
 
 func _create_glass_shatter_stream() -> AudioStreamWAV:
@@ -164,6 +165,18 @@ func _multiplayer_active() -> bool:
 	return mp != null and mp.multiplayer_peer != null
 
 
+## True when this machine should run input + physics for this avatar (name == local peer id).
+func _is_local_owned_player() -> bool:
+	if not _multiplayer_active() or not name.is_valid_int():
+		return true
+	return int(name) == multiplayer.get_unique_id()
+
+
+func _ensure_local_multiplayer_authority() -> void:
+	if _is_local_owned_player() and not is_multiplayer_authority():
+		set_multiplayer_authority(int(name))
+
+
 func _can_trigger_hunter_transformation() -> bool:
 	var game := _get_game()
 	if game != null and game.has_method("can_peer_activate_hunters"):
@@ -180,7 +193,7 @@ func _uses_mobile_controls() -> bool:
 
 
 func _action_pressed(action: String) -> bool:
-	if _uses_mobile_controls() and is_multiplayer_authority():
+	if _uses_mobile_controls() and _is_local_owned_player():
 		var game := _get_game()
 		if game != null and game.has_method("get_mobile_action_pressed"):
 			return game.get_mobile_action_pressed(action)
@@ -191,7 +204,7 @@ func _action_pressed(action: String) -> bool:
 
 
 func _action_just_pressed(action: String) -> bool:
-	if _uses_mobile_controls() and is_multiplayer_authority():
+	if _uses_mobile_controls() and _is_local_owned_player():
 		var game := _get_game()
 		if game != null and game.has_method("consume_mobile_action_just_pressed"):
 			return game.consume_mobile_action_just_pressed(action)
@@ -200,7 +213,7 @@ func _action_just_pressed(action: String) -> bool:
 
 
 func _movement_input_vector() -> Vector2:
-	if _uses_mobile_controls() and is_multiplayer_authority():
+	if _uses_mobile_controls() and _is_local_owned_player():
 		var game := _get_game()
 		if game != null and game.has_method("get_local_movement_input_vector"):
 			return game.get_local_movement_input_vector()
@@ -219,7 +232,7 @@ func _movement_input_vector() -> Vector2:
 
 
 func _sidescroll_climbing_input() -> bool:
-	if _uses_mobile_controls() and is_multiplayer_authority():
+	if _uses_mobile_controls() and _is_local_owned_player():
 		return absf(_movement_input_vector().y) > 0.55
 	return Input.is_action_pressed("move_up") or Input.is_action_pressed("move_down")
 
@@ -245,7 +258,7 @@ func _apply_endurance_l_boost() -> void:
 func _guard_hit_screen_and_sound(play_glass_shatter: bool) -> void:
 	if not play_glass_shatter:
 		return
-	if _multiplayer_active() and is_multiplayer_authority():
+	if _multiplayer_active() and _is_local_owned_player():
 		var game := _get_game()
 		if game and game.has_method("flash_hit_screen"):
 			game.flash_hit_screen()
@@ -347,7 +360,7 @@ func _can_use_manhole_portal() -> bool:
 
 
 func _try_manhole_portal_input() -> void:
-	if not _multiplayer_active() or not _can_use_manhole_portal() or not is_multiplayer_authority():
+	if not _multiplayer_active() or not _can_use_manhole_portal() or not _is_local_owned_player():
 		return
 	if not _action_just_pressed("manhole_portal_use"):
 		return
@@ -361,7 +374,7 @@ func _try_manhole_portal_input() -> void:
 
 
 func _try_activate_hunters_input() -> void:
-	if not _multiplayer_active() or not is_multiplayer_authority():
+	if not _multiplayer_active() or not _is_local_owned_player():
 		return
 	if not _action_just_pressed("activate_hunters"):
 		return
@@ -411,13 +424,14 @@ func _ready() -> void:
 		_hit_sound.stream = _create_glass_shatter_stream()
 	if name.is_valid_int():
 		set_multiplayer_authority(int(name))
-	if not is_multiplayer_authority():
+	if not _is_local_owned_player():
 		_sync_position = position
 
 
 func _physics_process(delta: float) -> void:
 	if not _multiplayer_active():
 		return
+	_ensure_local_multiplayer_authority()
 	if eliminated:
 		velocity = Vector2.ZERO
 		return
@@ -428,13 +442,13 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector2.ZERO
 		return
 	if _uses_sidescroll_physics():
-		if is_multiplayer_authority():
+		if _is_local_owned_player():
 			_physics_process_sidescroll(delta)
 		elif multiplayer.is_server():
 			position = _sync_position
 		else:
 			position = position.lerp(_sync_position, 15.0 * delta)
-	elif is_multiplayer_authority():
+	elif _is_local_owned_player():
 		var input_dir: Vector2 = _movement_input_vector()
 
 		var effective_speed := MOVE_SPEED
@@ -474,6 +488,7 @@ func _physics_process(delta: float) -> void:
 		_was_sprinting_last_frame = is_sprinting
 		velocity = input_dir * effective_speed
 		move_and_slide()
+		_resolve_obstacle_penetration()
 		_sync_position = position
 
 		_pos_sync_frame += 1
@@ -540,7 +555,42 @@ func _physics_process(delta: float) -> void:
 
 @rpc("any_peer", "unreliable_ordered")
 func update_position(pos: Vector2) -> void:
+	if not _multiplayer_active():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	if sender_id != int(name):
+		return
 	_sync_position = pos
+
+
+func _resolve_obstacle_penetration(max_tries: int = 4) -> void:
+	if _play_realm_sidescroll or _uses_sidescroll_physics():
+		return
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return
+	for _try_i in max_tries:
+		var q := PhysicsPointQueryParameters2D.new()
+		q.position = global_position
+		q.collision_mask = PhysicsLayers.TOPDOWN_WORLD
+		q.exclude = [get_rid()]
+		var hits: Array[Dictionary] = space.intersect_point(q, 8)
+		var pushed := false
+		for h in hits:
+			var col: Object = h.get("collider", null)
+			if col == null or not col.has_method("get_obstacle_size_for_network"):
+				continue
+			var center: Vector2 = (col as Node2D).global_position
+			var away: Vector2 = global_position - center
+			if away.length_squared() < 0.01:
+				away = Vector2.RIGHT
+			global_position += away.normalized() * 5.0
+			pushed = true
+			break
+		if not pushed:
+			break
 
 
 func apply_play_realm(use_sidescroll: bool) -> void:
@@ -555,7 +605,8 @@ func apply_play_realm(use_sidescroll: bool) -> void:
 		collision_mask = PhysicsLayers.TOPDOWN_WORLD
 		platform_floor_layers = 0
 		platform_wall_layers = 0
-		motion_mode = MOTION_MODE_GROUNDED
+		# Top-down: floating avoids GROUNDED wall/floor corner bugs that zero velocity against buildings.
+		motion_mode = MOTION_MODE_FLOATING
 	velocity = Vector2.ZERO
 	_sync_position = position
 	queue_redraw()
@@ -572,6 +623,16 @@ func set_player_color_by_name(color_name: String) -> void:
 	_lobby_color_name = str(color_name).strip_edges()
 	player_color = PLAYER_COLORS.get(_lobby_color_name, PLAYER_COLOR)
 	queue_redraw()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func set_display_name(player_name: String) -> void:
+	if not is_instance_valid(_name_label):
+		return
+	var trimmed := str(player_name).strip_edges()
+	if trimmed.is_empty():
+		trimmed = "Player"
+	_name_label.text = trimmed
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -652,7 +713,7 @@ func set_strikes_and_immunity(s: int, until_msec: int) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func eliminate() -> void:
-	if _multiplayer_active() and is_multiplayer_authority():
+	if _multiplayer_active() and _is_local_owned_player():
 		var game := _get_game()
 		if game and game.has_method("flash_eliminate_screen"):
 			game.flash_eliminate_screen()
