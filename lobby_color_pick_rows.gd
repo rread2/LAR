@@ -66,7 +66,10 @@ func _set_selected_index(index: int, local_peer_id: int) -> void:
 			var btn_index: int = int(child.color_index)
 			var cname: String = Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[btn_index]
 			var taken: bool = _is_color_taken_by_another(local_peer_id, cname)
-			child.set_color_taken(taken)
+			var owner_name: String = ""
+			if taken:
+				owner_name = _owner_display_name_for_color(local_peer_id, cname)
+			child.set_color_taken(taken, owner_name)
 			child.set_color_selected(btn_index == index and not taken)
 
 
@@ -83,14 +86,18 @@ func _on_color_button_pressed(index: int) -> void:
 
 
 func _is_color_taken_by_another(local_peer_id: int, color_name: String) -> bool:
+	return not _owner_display_name_for_color(local_peer_id, color_name).is_empty()
+
+
+func _owner_display_name_for_color(local_peer_id: int, color_name: String) -> String:
 	for k in Lobby.players.keys():
 		var pid: int = int(k)
 		if pid == local_peer_id:
 			continue
 		var inf: Variant = Lobby.players[k]
 		if inf is Dictionary and str((inf as Dictionary).get("color", "")) == color_name:
-			return true
-	return false
+			return Lobby.get_lobby_player_display_name(pid)
+	return ""
 
 
 func _first_available_color_index(local_peer_id: int) -> int:

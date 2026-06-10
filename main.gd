@@ -96,6 +96,7 @@ func _ready() -> void:
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	Lobby.webrtc_host_ready.connect(_on_webrtc_host_ready)
+	Lobby.webrtc_client_join_ready.connect(_on_webrtc_client_join_ready)
 	Lobby.webrtc_connection_failed.connect(_on_webrtc_connection_failed)
 	Lobby.webrtc_debug_log.connect(_on_webrtc_debug_log)
 	_setup_role_option()
@@ -144,7 +145,14 @@ func _on_webrtc_host_ready(join_code: String) -> void:
 	if is_instance_valid(join_code_label):
 		join_code_label.text = "Share join code: %s" % join_code
 		join_code_label.visible = true
-	status_label.text = "Hosting. Share code %s — click Start when ready." % join_code
+	status_label.text = (
+		"Hosting code %s — keep this tab visible while players join, then click Start."
+		% join_code
+	)
+
+
+func _on_webrtc_client_join_ready() -> void:
+	_on_client_join_ui_ready()
 
 
 func _on_webrtc_connection_failed(reason: String) -> void:
@@ -236,6 +244,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.start()
+			_set_connection_log_visible(true)
 			host_button.visible = false
 			start_button.visible = true
 			_update_start_button_text()
@@ -631,8 +640,7 @@ func _sync_full_game_status_from_player_info() -> void:
 func _on_name_changed(new_text: String) -> void:
 	if _suppress_name_edit_events:
 		return
-	var trimmed := new_text.strip_edges()
-	Lobby.player_info["name"] = trimmed
+	Lobby.player_info["name"] = new_text
 	if multiplayer.multiplayer_peer != null:
 		Lobby.sync_local_player_info_to_session()
 
@@ -878,9 +886,20 @@ func _on_role_selected(index: int) -> void:
 	_refresh_briefcase_carrier_option()
 
 
+func _flush_active_text_fields() -> void:
+	if WebTextInput.is_busy():
+		await WebTextInput.commit_open()
+	if is_instance_valid(name_edit):
+		_commit_name_change(name_edit.text)
+
+
 func _on_host_pressed() -> void:
 	_maybe_unlock_mobile_audio()
+	await _flush_active_text_fields()
 	host_button.disabled = true
+	_clear_connection_log()
+	_set_connection_log_visible(true)
+	_append_connection_log("Creating room…")
 	var err: Error = await Lobby.create_game()
 	host_button.disabled = not WebRtcConfig.is_webrtc_available()
 	if err != OK:
@@ -906,6 +925,7 @@ func _on_start_pressed() -> void:
 
 func _on_join_pressed() -> void:
 	_maybe_unlock_mobile_audio()
+	await _flush_active_text_fields()
 	var join_code := WebRtcConfig.normalize_join_code(join_code_edit.text)
 	if join_code.is_empty():
 		status_label.text = "Enter a 6-character join code."

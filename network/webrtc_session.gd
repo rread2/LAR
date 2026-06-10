@@ -2,6 +2,7 @@ extends Node
 
 signal host_ready(join_code: String)
 signal connection_failed(reason: String)
+signal client_join_ready()
 signal session_ended()
 signal debug_log(line: String)
 
@@ -19,7 +20,6 @@ var _godot_id: int = 0
 var _webrtc_mp: WebRTCMultiplayerPeer
 var _signal_since_id: int = 0
 var _signal_poll_active: bool = false
-var _roster_poll_active: bool = false
 var _client_poll_active: bool = false
 var _client_pc: WebRTCPeerConnection
 var _client_remote_desc_set: bool = false
@@ -121,7 +121,6 @@ func start_host(display_name: String = "") -> Error:
 	_signal_since_id = 0
 	await _host_poll_roster_once()
 	_host_signal_poll_loop()
-	_host_roster_poll_loop()
 	host_ready.emit(_join_code)
 	return OK
 
@@ -224,10 +223,10 @@ func start_client(join_code: String, display_name: String = "") -> Error:
 		return err
 	_assign_multiplayer_peer()
 	_log("WebRTC multiplayer peer assigned (unique_id=%d)" % _godot_id)
-	_log("Peer added — polling signaling for host offer (up to 60s)…")
+	_log("Peer added — polling signaling for host offer (up to %.0fs)…" % WebRtcConfig.CLIENT_CONNECT_TIMEOUT_SEC)
 	_signal_since_id = 0
 	_client_signal_poll_loop()
-	return await _await_client_connected(60.0)
+	return await _await_client_connected(WebRtcConfig.CLIENT_CONNECT_TIMEOUT_SEC)
 
 
 func close_session() -> void:
@@ -235,7 +234,6 @@ func close_session() -> void:
 		return
 	_closing = true
 	_signal_poll_active = false
-	_roster_poll_active = false
 	_client_poll_active = false
 	if _role == Role.CLIENT and not _peer_id.is_empty() and not _peer_secret.is_empty():
 		_signaling.leave_room(_room_id, _peer_id, _peer_secret)
@@ -350,13 +348,20 @@ func _signaling_state_name(state: int) -> String:
 			return "unknown(%d)" % state
 
 
+func _wait_poll_interval(interval_sec: float) -> void:
+	var deadline := Time.get_ticks_msec() + int(interval_sec * 1000.0)
+	while Time.get_ticks_msec() < deadline and not _closing:
+		await get_tree().process_frame
+
+
 func _host_signal_poll_loop() -> void:
 	_signal_poll_active = true
 	while _signal_poll_active and _role == Role.HOST and not _closing:
+		await _host_poll_roster_once()
 		var keep_polling := await _host_poll_signals_once()
 		if not keep_polling or not _signal_poll_active:
 			break
-		await get_tree().create_timer(WebRtcConfig.SIGNAL_POLL_SEC).timeout
+		await _wait_poll_interval(WebRtcConfig.SIGNAL_POLL_SEC)
 
 
 func _host_poll_signals_once() -> bool:
@@ -383,15 +388,6 @@ func _host_poll_signals_once() -> bool:
 	return true
 
 
-func _host_roster_poll_loop() -> void:
-	_roster_poll_active = true
-	while _roster_poll_active and _role == Role.HOST and not _closing:
-		await _host_poll_roster_once()
-		if not _roster_poll_active or _role != Role.HOST:
-			break
-		await get_tree().create_timer(WebRtcConfig.ROSTER_POLL_SEC).timeout
-
-
 func _host_poll_roster_once() -> void:
 	if not _host_session_active():
 		return
@@ -399,6 +395,7 @@ func _host_poll_roster_once() -> void:
 	if not _host_session_active():
 		return
 	if not result.get("ok", false):
+		push_warning("Host roster poll failed: %s" % str(result.get("error", "unknown")))
 		return
 	var room: Dictionary = result.data
 	_process_roster_peers(room.get("peers", []))
@@ -416,6 +413,7 @@ func _process_roster_peers(peers: Array) -> void:
 		if api_id.is_empty() or _peer_sessions.has(api_id):
 			continue
 		var slot: int = int(p.get("slot", 0))
+		_log("Roster: new client %s (slot %d) — starting WebRTC offer" % [api_id, slot])
 		_host_begin_peer(api_id, slot)
 
 
@@ -533,7 +531,7 @@ func _client_signal_poll_loop() -> void:
 		var keep_polling := await _client_poll_signals_once()
 		if not keep_polling or not _client_poll_active or _client_status_patch_started:
 			break
-		await get_tree().create_timer(WebRtcConfig.SIGNAL_POLL_SEC).timeout
+		await _wait_poll_interval(WebRtcConfig.SIGNAL_POLL_SEC)
 
 
 func _client_poll_signals_once() -> bool:
@@ -636,15 +634,23 @@ func _client_patch_peer_status() -> void:
 	_log("Updating peer status to connected on server…")
 	await _signaling.update_peer_status(_room_id, _peer_id, _peer_secret, "connected")
 	_log("Peer status updated — WebRTC join complete")
+	client_join_ready.emit()
 
 
 func _await_client_connected(timeout_sec: float) -> Error:
 	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
 	while _role == Role.CLIENT and not _client_status_patch_started and not _closing:
 		if Time.get_ticks_msec() >= deadline:
-			last_error = "Timed out waiting for host connection."
+			last_error = (
+				"Timed out waiting for host connection after %.0fs. "
+				% timeout_sec
+				+ "Keep the host browser tab visible and check its connection log for "
+				+ "'Roster: new client' and 'Received offer from host'."
+			)
 			_log("ERROR: %s" % last_error)
+			_client_poll_active = false
 			connection_failed.emit(last_error)
+			await close_session()
 			return ERR_TIMEOUT
 		await get_tree().process_frame
 	if _client_status_patch_started:

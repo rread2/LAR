@@ -4,8 +4,8 @@ extends Control
 
 const DEADZONE := 0.1
 const PAD_SIZE := 260.0
-const LEFT_MARGIN := 4.0
-const BOTTOM_MARGIN := 16.0
+const LEFT_MARGIN := -16.0
+const BOTTOM_MARGIN := 26.0
 
 @export var joystick_radius: float = 80.0
 @export var knob_radius: float = 30.0

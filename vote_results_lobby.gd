@@ -99,7 +99,7 @@ func _refresh_ui() -> void:
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	_refresh_hybrid_team_roster_ui()
 	if player_order_ring != null:
-		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_CHOICE)
+		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_CHOICE, true)
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	var approve_count: int = 0
 	var reject_count: int = 0

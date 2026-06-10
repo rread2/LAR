@@ -1,6 +1,7 @@
 [gd_scene format=3 uid="uid://bijem4yda4a6w"]
 
 [ext_resource type="Script" path="res://level_sidescroll.gd" id="1_sidescroll"]
+[ext_resource type="Script" path="res://goal_vent_marker.gd" id="2_goal_vent"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_start"]
 size = Vector2(120, 120)
@@ -44,9 +45,10 @@ collision_mask = 2
 [node name="CollisionShape2D" type="CollisionShape2D" parent="FinishZone"]
 shape = SubResource("RectangleShape2D_finish")
 
-[node name="GoalMarker" type="Polygon2D" parent="FinishZone"]
-polygon = PackedVector2Array(-80, -60, 80, -60, 80, 60, -80, 60)
-color = Color(0.85, 0.65, 0.13, 0.9)
+[node name="GoalVent" type="Node2D" parent="FinishZone"]
+script = ExtResource("2_goal_vent")
+vent_half_size = Vector2(80, 60)
+bar_count = 7
 
 [node name="Walls" type="StaticBody2D" parent="."]
 collision_layer = 16

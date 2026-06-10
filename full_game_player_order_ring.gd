@@ -5,32 +5,49 @@ signal duty_assignment_pressed(peer_id: int)
 signal player_order_reordered(from_index: int, to_index: int)
 
 const PLAYER_ORDER_BUBBLE := preload("res://full_game_player_order_bubble.gd")
+const VIEW_DIAL := preload("res://full_game_player_order_ring_dial.gd")
 const FONT_SCALE := 1.33
 const BUBBLE_LABEL_HEIGHT := 24.0 * FONT_SCALE
 const RING_MARGIN := 40.0
 const VOTE_LABEL_NONE := ""
 const VOTE_LABEL_VOTED := "voted"
 const VOTE_LABEL_CHOICE := "choice"
+const COMPACT_BUBBLE_LABEL_FONT_MULT := 0.7
+const ROUND_LOBBY_RING_DIAMETER_MULT := 1.5
+const ROUND_LOBBY_DIAL_SIZE_MULT := 1.8
+const BUBBLE_VISUAL_HALF_EXTENT := 56.0
 
 var _show_duty_stars: bool = false
 var _duty_editable: bool = false
 var _order_editable: bool = false
 var _vote_label_mode: String = VOTE_LABEL_NONE
+var _show_view_dial: bool = false
+var _view_rotation_offset: float = 0.0
 var _peer_ids: Array = []
 var _ring_center: Vector2 = Vector2.ZERO
 var _ring_radius: float = 0.0
 var _bubble_by_peer: Dictionary = {}
+var _bubbles_layer: Control = null
+var _view_dial: Control = null
 var _drag_bubble: Control = null
 var _drag_from_index: int = -1
 var _drag_preview_to_index: int = -1
 var _drag_home_position: Vector2 = Vector2.ZERO
 
 
+func _ready() -> void:
+	_bubbles_layer = Control.new()
+	_bubbles_layer.name = "BubblesLayer"
+	_bubbles_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_bubbles_layer)
+
+
 func refresh(
 	show_duty_stars: bool = false,
 	duty_editable: bool = false,
 	order_editable: bool = false,
-	vote_label_mode: String = VOTE_LABEL_NONE
+	vote_label_mode: String = VOTE_LABEL_NONE,
+	show_view_dial: bool = false
 ) -> void:
 	if _drag_bubble != null:
 		_cancel_order_drag()
@@ -38,23 +55,27 @@ func refresh(
 	_duty_editable = duty_editable
 	_order_editable = order_editable
 	_vote_label_mode = vote_label_mode
-	for child in get_children():
+	_show_view_dial = show_view_dial
+	if _bubbles_layer == null:
+		_ready()
+	for child in _bubbles_layer.get_children():
 		child.queue_free()
 	_bubble_by_peer.clear()
 	_peer_ids = Lobby.get_full_game_ordered_peer_ids()
 	var count: int = _peer_ids.size()
 	if count == 0:
 		custom_minimum_size = Vector2(220.0, 220.0)
+		_ensure_view_dial()
 		return
-	_ring_radius = maxf(88.0, 30.0 * float(count) + 28.0)
-	var half_extent: float = _ring_radius + 56.0 + BUBBLE_LABEL_HEIGHT
+	var layout_mult: float = _round_lobby_layout_mult()
+	_ring_radius = maxf(88.0, 30.0 * float(count) + 28.0) * layout_mult
+	var label_height: float = BUBBLE_LABEL_HEIGHT * _bubble_label_font_mult()
+	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * layout_mult + label_height
 	custom_minimum_size = Vector2(half_extent * 2.0 + RING_MARGIN, half_extent * 2.0 + RING_MARGIN)
 	size = custom_minimum_size
 	_ring_center = custom_minimum_size * 0.5
 	for i in count:
 		var pid: int = int(_peer_ids[i])
-		var angle: float = -PI * 0.5 + float(i) * TAU / float(count)
-		var slot: Vector2 = _ring_center + Vector2(cos(angle), sin(angle)) * _ring_radius
 		var bubble: Button = PLAYER_ORDER_BUBBLE.new()
 		var is_active: bool = (
 			Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_MISSION
@@ -67,16 +88,31 @@ func refresh(
 			duty_editable,
 			order_editable,
 			i,
-			_vote_status_line_for_peer(pid)
+			_vote_status_line_for_peer(pid),
+			_bubble_label_font_mult(),
+			layout_mult
 		)
 		bubble.duty_pressed.connect(_on_bubble_duty_pressed)
 		if order_editable:
 			bubble.order_drag_started.connect(_on_bubble_order_drag_started)
 			bubble.order_drag_moved.connect(_on_bubble_order_drag_moved)
 			bubble.order_drag_ended.connect(_on_bubble_order_drag_ended)
-		bubble.position = slot - bubble.size * 0.5
-		add_child(bubble)
+		_bubbles_layer.add_child(bubble)
 		_bubble_by_peer[pid] = bubble
+	_apply_bubble_layout()
+	_ensure_view_dial()
+
+
+func _bubble_label_font_mult() -> float:
+	return COMPACT_BUBBLE_LABEL_FONT_MULT if _show_view_dial else 1.0
+
+
+func _round_lobby_layout_mult() -> float:
+	return ROUND_LOBBY_RING_DIAMETER_MULT if _show_view_dial else 1.0
+
+
+func _round_lobby_dial_mult() -> float:
+	return ROUND_LOBBY_DIAL_SIZE_MULT if _show_view_dial else 1.0
 
 
 func _vote_status_line_for_peer(peer_id: int) -> String:
@@ -95,8 +131,47 @@ func _slot_position_for_index(index: int) -> Vector2:
 	var count: int = _peer_ids.size()
 	if count == 0:
 		return _ring_center
-	var angle: float = -PI * 0.5 + float(index) * TAU / float(count)
+	var angle: float = -PI * 0.5 + float(index) * TAU / float(count) + _view_rotation_offset
 	return _ring_center + Vector2(cos(angle), sin(angle)) * _ring_radius
+
+
+func _apply_bubble_layout() -> void:
+	for i in _peer_ids.size():
+		var pid: int = int(_peer_ids[i])
+		var bubble: Control = _bubble_by_peer.get(pid) as Control
+		if bubble == null or bubble == _drag_bubble:
+			continue
+		var slot: Vector2 = _slot_position_for_index(i)
+		bubble.position = slot - bubble.size * 0.5
+
+
+func _ensure_view_dial() -> void:
+	if not _show_view_dial or _peer_ids.is_empty():
+		if _view_dial != null:
+			_view_dial.visible = false
+		return
+	if _view_dial == null:
+		_view_dial = VIEW_DIAL.new()
+		_view_dial.name = "ViewDial"
+		if _view_dial.has_signal("rotation_delta"):
+			_view_dial.rotation_delta.connect(_on_view_dial_rotation_delta)
+		add_child(_view_dial)
+		_view_dial.z_index = 20
+	_view_dial.visible = true
+	if _view_dial.has_method("apply_display_scale"):
+		_view_dial.apply_display_scale(_round_lobby_dial_mult())
+	_view_dial.position = _ring_center - _view_dial.size * 0.5
+	if _view_dial.has_method("set_knob_angle"):
+		_view_dial.set_knob_angle(_view_rotation_offset - PI * 0.5)
+
+
+func _on_view_dial_rotation_delta(delta: float) -> void:
+	_view_rotation_offset += delta
+	_apply_bubble_layout()
+	if _drag_bubble != null and _drag_from_index >= 0:
+		_apply_preview_layout(_drag_from_index, _drag_preview_to_index)
+	if _view_dial != null and _view_dial.has_method("set_knob_angle"):
+		_view_dial.set_knob_angle(_view_rotation_offset - PI * 0.5)
 
 
 func _slot_index_for_global_pos(global_pos: Vector2) -> int:
@@ -108,7 +183,7 @@ func _slot_index_for_global_pos(global_pos: Vector2) -> int:
 	if offset.length_squared() < 1.0:
 		return _drag_from_index if _drag_from_index >= 0 else 0
 	var angle: float = atan2(offset.y, offset.x)
-	var rel: float = angle + PI * 0.5
+	var rel: float = angle + PI * 0.5 - _view_rotation_offset
 	rel = fposmod(rel, TAU)
 	return int(round(rel / TAU * float(count))) % count
 
@@ -164,7 +239,7 @@ func _on_bubble_order_drag_ended(_peer_id: int, _slot_index: int) -> void:
 	if from_index >= 0 and to_index >= 0 and from_index != to_index:
 		player_order_reordered.emit(from_index, to_index)
 	else:
-		refresh(_show_duty_stars, _duty_editable, _order_editable, _vote_label_mode)
+		refresh(_show_duty_stars, _duty_editable, _order_editable, _vote_label_mode, _show_view_dial)
 
 
 func _cancel_order_drag() -> void:

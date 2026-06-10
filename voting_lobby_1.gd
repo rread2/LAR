@@ -70,7 +70,7 @@ func _refresh_ui() -> void:
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
 	_refresh_hybrid_team_roster_ui()
 	if player_order_ring != null:
-		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_VOTED)
+		player_order_ring.refresh(show_duty_stars, false, false, FullGamePlayerOrderRing.VOTE_LABEL_VOTED, true)
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_submitted: bool = Lobby.is_full_game_vote_submitted(local_id)

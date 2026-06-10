@@ -32,6 +32,15 @@ func open_for(line_edit: LineEdit) -> void:
 		if result.get("done", false):
 			_finish(line_edit, result)
 			break
+		_apply_live_text(line_edit, str(result.get("text", "")))
+
+
+func commit_open() -> void:
+	if not is_busy():
+		return
+	_js_eval("window.GodotWebTextInput && window.GodotWebTextInput.commit()")
+	while _active_line_edit != null:
+		await get_tree().process_frame
 
 
 func cancel() -> void:
@@ -74,13 +83,20 @@ func _poll_js() -> Dictionary:
 	return parsed
 
 
+func _apply_live_text(line_edit: LineEdit, text: String) -> void:
+	if not is_instance_valid(line_edit):
+		return
+	if line_edit.text == text:
+		return
+	line_edit.text = text
+
+
 func _finish(line_edit: LineEdit, result: Dictionary) -> void:
 	_active_line_edit = null
 	if not is_instance_valid(line_edit):
 		return
-	if not result.get("cancelled", true):
-		line_edit.text = str(result.get("text", ""))
-		line_edit.text_submitted.emit(line_edit.text)
+	_apply_live_text(line_edit, str(result.get("text", "")))
+	line_edit.text_submitted.emit(line_edit.text)
 	line_edit.release_focus()
 
 

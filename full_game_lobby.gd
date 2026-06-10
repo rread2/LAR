@@ -108,7 +108,9 @@ func _refresh_ui() -> void:
 		player_order_ring.refresh(
 			show_duty_stars,
 			Lobby.is_captain_peer(local_pid) and show_duty_stars,
-			can_reorder_order
+			can_reorder_order,
+			FullGamePlayerOrderRing.VOTE_LABEL_NONE,
+			true
 		)
 	if Lobby.is_captain_peer(local_pid):
 		if can_reorder_order:

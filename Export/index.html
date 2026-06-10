@@ -199,10 +199,24 @@ window.GodotWebTextInput = (function () {
 		input.blur();
 	}
 
+	input.addEventListener('input', () => {
+		state.text = input.value;
+	});
+
+	input.addEventListener('blur', () => {
+		if (state.open) {
+			window.setTimeout(() => {
+				if (state.open) {
+					close(false);
+				}
+			}, 0);
+		}
+	});
+
 	overlay.addEventListener('pointerdown', (event) => {
 		if (event.target === overlay) {
 			event.preventDefault();
-			close(true);
+			close(false);
 		}
 	});
 
@@ -212,7 +226,7 @@ window.GodotWebTextInput = (function () {
 			close(false);
 		} else if (event.key === 'Escape') {
 			event.preventDefault();
-			close(true);
+			close(false);
 		}
 	});
 
@@ -254,16 +268,25 @@ window.GodotWebTextInput = (function () {
 			});
 		},
 		poll() {
-			if (!state.open && state.done) {
+			if (state.open) {
+				state.text = input.value;
+				return { done: false, text: state.text };
+			}
+			if (state.done) {
 				const result = { done: true, text: state.text, cancelled: state.cancelled };
 				state.done = false;
 				return result;
 			}
 			return { done: false };
 		},
+		commit() {
+			if (state.open) {
+				close(false);
+			}
+		},
 		cancel() {
 			if (state.open) {
-				close(true);
+				close(false);
 			}
 		},
 		isOpen() {
@@ -272,7 +295,7 @@ window.GodotWebTextInput = (function () {
 	};
 })();
 
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":3521372,"index.wasm":35739700},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":3531948,"index.wasm":35739700},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 

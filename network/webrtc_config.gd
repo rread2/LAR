@@ -5,8 +5,9 @@ const API_KEY := "mpk_live_1b9g7PU7TNPJC5LI5-QUdGYzDRA3pVVZ"
 const BASE_URL := "https://www.sterlinglong.me"
 const GAME_ID := "lar"
 
-const SIGNAL_POLL_SEC := 1.5
-const ROSTER_POLL_SEC := 2.0
+const SIGNAL_POLL_SEC := 0.5
+const ROSTER_POLL_SEC := 0.5
+const CLIENT_CONNECT_TIMEOUT_SEC := 120.0
 const MAX_SIGNAL_BATCH := 50
 const MAX_PEERS := 8
 

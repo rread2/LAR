@@ -2,7 +2,7 @@ extends CharacterBody2D
 
 # Level play width 7007.364 (height 1440); move twice as fast as original 45s cross
 const MOVE_SPEED := (5040.0 / 45.0) * 2.0 * 0.9  # -10%
-const SPRINT_MULTIPLIER := 1.7
+const SPRINT_MULTIPLIER := 1.4
 const SPRINT_ENDURANCE_MAX := 100.0
 const SPRINT_DRAIN_PER_SEC := 55.0
 const SPRINT_RECHARGE_PER_SEC := 3.6

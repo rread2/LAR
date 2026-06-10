@@ -67,6 +67,8 @@ signal after_mission_cloak_updated
 signal full_game_recount_state_updated
 ## Emitted when WebRTC host room is ready with a join code for clients.
 signal webrtc_host_ready(join_code: String)
+## Emitted when the client WebRTC data channel is open and lobby registration can finish.
+signal webrtc_client_join_ready()
 ## Emitted when WebRTC signaling or ICE connection fails.
 signal webrtc_connection_failed(reason: String)
 ## Emitted during WebRTC connect/join for client-side debug logging.
@@ -339,6 +341,7 @@ func _ready() -> void:
 	_webrtc_session = load("res://network/webrtc_session.gd").new()
 	add_child(_webrtc_session)
 	_webrtc_session.host_ready.connect(_on_webrtc_host_ready)
+	_webrtc_session.client_join_ready.connect(_on_webrtc_client_join_ready)
 	_webrtc_session.connection_failed.connect(_on_webrtc_connection_failed)
 	_webrtc_session.debug_log.connect(_on_webrtc_debug_log)
 
@@ -935,6 +938,11 @@ func _on_connected_fail() -> void:
 
 func _on_webrtc_host_ready(join_code: String) -> void:
 	webrtc_host_ready.emit(join_code)
+
+
+func _on_webrtc_client_join_ready() -> void:
+	finalize_client_join_after_webrtc()
+	webrtc_client_join_ready.emit()
 
 
 func _on_webrtc_connection_failed(reason: String) -> void:
@@ -4422,8 +4430,8 @@ func is_sidescroll_mission_id(mission_id: int = -1) -> bool:
 
 
 func uses_manhole_sidescroll(mission_id: int = -1) -> bool:
-	var m: int = selected_mission if mission_id < 0 else mission_id
-	return int(m) >= 1 and int(m) <= 3
+	# Manhole portals and the traverse sidescroll realm are disabled for now.
+	return false
 
 
 func mission_id_uses_briefcase(mission_id: int) -> bool:

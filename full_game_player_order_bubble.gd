@@ -21,6 +21,7 @@ var is_active_duty: bool = true
 var order_draggable: bool = false
 var ring_slot_index: int = -1
 
+var _size_mult: float = 1.0
 var _drag_start_mouse: Vector2 = Vector2.ZERO
 var _is_order_dragging: bool = false
 
@@ -33,8 +34,11 @@ func setup(
 	editable: bool,
 	draggable: bool = false,
 	slot_index: int = -1,
-	status_line: String = ""
+	status_line: String = "",
+	label_font_scale_mult: float = 1.0,
+	bubble_size_mult: float = 1.0
 ) -> void:
+	_size_mult = bubble_size_mult
 	peer_id = pid
 	is_active_duty = active_duty
 	show_active_star = show_star
@@ -54,16 +58,30 @@ func setup(
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	name_label.custom_minimum_size = Vector2(DIAMETER + 32.0, LABEL_HEIGHT)
+	var diameter: float = _diameter()
+	var ring_pad: float = CAPTAIN_RING_PAD * _size_mult
+	var ring_width: float = CAPTAIN_RING_WIDTH * _size_mult
+	var label_height: float = LABEL_HEIGHT * label_font_scale_mult
+	var label_w: float = diameter + 32.0 * _size_mult
+	name_label.custom_minimum_size = Vector2(label_w, label_height)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var circle_top := CAPTAIN_RING_WIDTH + CAPTAIN_RING_PAD
-	var bubble_w := maxf(DIAMETER + 32.0, name_label.custom_minimum_size.x)
-	var bubble_h := circle_top + DIAMETER + CAPTAIN_RING_PAD + CAPTAIN_RING_WIDTH + LABEL_HEIGHT + 2.0
+	var circle_top: float = ring_width + ring_pad
+	var bubble_w: float = maxf(label_w, name_label.custom_minimum_size.x)
+	var bubble_h: float = circle_top + diameter + ring_pad + ring_width + label_height + 2.0
 	custom_minimum_size = Vector2(bubble_w, bubble_h)
 	size = custom_minimum_size
-	name_label.position = Vector2((bubble_w - name_label.custom_minimum_size.x) * 0.5, circle_top + DIAMETER + CAPTAIN_RING_PAD + CAPTAIN_RING_WIDTH)
+	name_label.position = Vector2(
+		(bubble_w - name_label.custom_minimum_size.x) * 0.5,
+		circle_top + diameter + ring_pad + ring_width
+	)
 	name_label.size = name_label.custom_minimum_size
 	LobbyUiStyle.stamp_label(name_label)
+	if label_font_scale_mult != 1.0:
+		var font_size: int = name_label.get_theme_font_size("font_size")
+		name_label.add_theme_font_size_override(
+			"font_size",
+			maxi(8, int(roundi(float(font_size) * label_font_scale_mult)))
+		)
 	name_label.set_meta(LobbyUiStyle.META_FONT_APPLIED, true)
 	add_child(name_label)
 	if order_draggable:
@@ -112,12 +130,19 @@ func _notification(what: int) -> void:
 		queue_redraw()
 
 
+func _diameter() -> float:
+	return DIAMETER * _size_mult
+
+
 func _draw() -> void:
 	if peer_id < 0:
 		return
+	var diameter: float = _diameter()
+	var ring_pad: float = CAPTAIN_RING_PAD * _size_mult
+	var ring_width: float = CAPTAIN_RING_WIDTH * _size_mult
 	var cx := size.x * 0.5
-	var cy := CAPTAIN_RING_WIDTH + CAPTAIN_RING_PAD + DIAMETER * 0.5
-	var radius := DIAMETER * 0.5
+	var cy := ring_width + ring_pad + diameter * 0.5
+	var radius := diameter * 0.5
 	var fill: Color = Lobby.get_lobby_player_color(peer_id)
 	draw_circle(Vector2(cx, cy), radius, fill)
 	var outline := Color(0.92, 0.92, 0.92, 0.85) if fill.get_luminance() < 0.22 else Color(0.08, 0.08, 0.08, 0.45)
@@ -125,12 +150,12 @@ func _draw() -> void:
 	if Lobby.is_captain_peer(peer_id):
 		draw_arc(
 			Vector2(cx, cy),
-			radius + CAPTAIN_RING_PAD,
+			radius + ring_pad,
 			0.0,
 			TAU,
 			56,
 			CAPTAIN_GOLD,
-			CAPTAIN_RING_WIDTH,
+			ring_width,
 			true
 		)
 	if show_active_star and is_active_duty:
