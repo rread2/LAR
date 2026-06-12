@@ -61,16 +61,28 @@ func set_suppress_signals(suppress: bool) -> void:
 func _set_selected_index(index: int, local_peer_id: int) -> void:
 	for row in [top_row, bottom_row]:
 		for child in row.get_children():
-			if not child.has_method("set_color_selected"):
+			if not child.has_method("set_color_taken"):
 				continue
 			var btn_index: int = int(child.color_index)
 			var cname: String = Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[btn_index]
-			var taken: bool = _is_color_taken_by_another(local_peer_id, cname)
+			var occupant_id: int = _peer_id_for_color(cname)
+			var taken: bool = occupant_id != 0 and occupant_id != local_peer_id
 			var owner_name: String = ""
-			if taken:
-				owner_name = _owner_display_name_for_color(local_peer_id, cname)
-			child.set_color_taken(taken, owner_name)
-			child.set_color_selected(btn_index == index and not taken)
+			var owner_skill: String = ""
+			if occupant_id != 0:
+				owner_name = Lobby.get_lobby_player_display_name(occupant_id)
+				owner_skill = Lobby.get_lobby_player_skill_level(occupant_id)
+			child.set_color_taken(taken, owner_name, owner_skill, occupant_id == 1)
+			child.set_color_selected(btn_index == index and occupant_id == local_peer_id)
+
+
+func _peer_id_for_color(color_name: String) -> int:
+	for k in Lobby.players.keys():
+		var pid: int = int(k)
+		var inf: Variant = Lobby.players[k]
+		if inf is Dictionary and str((inf as Dictionary).get("color", "")) == color_name:
+			return pid
+	return 0
 
 
 func _on_color_button_pressed(index: int) -> void:

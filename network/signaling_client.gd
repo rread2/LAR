@@ -27,6 +27,7 @@ func create_room(display_name: String = "") -> Dictionary:
 		"game_id": WebRtcConfig.GAME_ID,
 		"max_peers": WebRtcConfig.MAX_PEERS,
 		"visibility": "private",
+		"code_length": WebRtcConfig.JOIN_CODE_LENGTH,
 	}
 	if not display_name.is_empty():
 		body["host_display_name"] = display_name

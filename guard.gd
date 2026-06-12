@@ -630,15 +630,24 @@ func _append_player_rids_for_cone_exclude(buffer: Array[RID]) -> void:
 			buffer.append(rid)
 
 
-func _update_view_cone(force: bool = false) -> void:
-	# Only the server simulates LOS; clients use polygons from sync_npc_transforms.
+func _update_view_cone(force: bool = false, client_display: bool = false) -> void:
+	# Server simulates LOS for strikes; clients rebuild cones from synced params or local raycasts.
 	var mp = get_multiplayer()
 	if mp != null and mp.multiplayer_peer != null and not mp.is_server():
-		return
+		if not client_display:
+			return
 	if not force and VIEW_CONE_UPDATE_INTERVAL_FRAMES > 1:
 		var f := Engine.get_physics_frames()
 		if int(f % VIEW_CONE_UPDATE_INTERVAL_FRAMES) != _view_cone_update_phase:
 			return
+	_build_and_assign_view_cone_polygon(_last_facing_rad, get_cone_half_angle(), get_sight_range())
+
+
+func _build_and_assign_view_cone_polygon(
+	facing_rad: float,
+	half_angle: float,
+	sight_range: float
+) -> void:
 	var inside_q := PhysicsPointQueryParameters2D.new()
 	inside_q.position = global_position
 	inside_q.collision_mask = (
@@ -652,29 +661,23 @@ func _update_view_cone(force: bool = false) -> void:
 		for h in inside_hits:
 			var col: Object = h.get("collider", null)
 			if col != null and col.has_method("get_obstacle_size_for_network"):
-				# Disable cone while inside an obstacle; it re-enables automatically once clear.
 				view_cone.polygon = PackedVector2Array()
 				return
-	# Cone in local space facing right; node rotation handles actual facing.
-	# Raycast each segment so obstacles block line of sight and occlude the cone.
-	var half := get_cone_half_angle()
-	var cone_angle := half * 2.0
+	var cone_angle := half_angle * 2.0
 	var space: PhysicsDirectSpaceState2D = get_world_2d().direct_space_state
 	var pts: PackedVector2Array = [Vector2.ZERO]
 	var exclude_rids: Array[RID] = _cone_ray_exclude_rids().duplicate()
 	if _side_guard:
 		_append_player_rids_for_cone_exclude(exclude_rids)
 	for i in range(CONE_SEGMENTS + 1):
-		var a: float = -half + (cone_angle * float(i) / float(CONE_SEGMENTS))
-		var world_angle: float = _last_facing_rad + a
+		var a: float = -half_angle + (cone_angle * float(i) / float(CONE_SEGMENTS))
+		var world_angle: float = facing_rad + a
 		var dir: Vector2 = Vector2(cos(world_angle), sin(world_angle))
 		var from_pos: Vector2 = global_position
-		var sight_limit: float = get_sight_range()
+		var sight_limit: float = sight_range
 		var to_pos: Vector2 = from_pos + dir * sight_limit
 		var query := PhysicsRayQueryParameters2D.create(from_pos, to_pos)
 		query.exclude = exclude_rids
-		# Flying and side guards: cone rays pass through platform solids.
-		# Side guards additionally clip downward past their patrol deck (not underneath).
 		if _flying_guard or _side_guard:
 			query.collision_mask = PhysicsLayers.PLAYER
 		elif _collision_realm_sidescroll:
@@ -690,7 +693,7 @@ func _update_view_cone(force: bool = false) -> void:
 		if not result.is_empty():
 			var hit_pos: Vector2 = result.get("position", to_pos)
 			dist = from_pos.distance_to(hit_pos)
-			dist = maxf(dist, GUARD_SIZE * 0.5)  # avoid degenerate polygon at origin
+			dist = maxf(dist, GUARD_SIZE * 0.5)
 		dist = minf(dist, sight_limit)
 		if _side_guard:
 			dist = clip_sight_distance_below_patrol_deck(from_pos, dir, dist)
@@ -742,8 +745,19 @@ func get_cone_half_angle() -> float:
 	return half
 
 
-func get_view_cone_polygon_for_network() -> PackedVector2Array:
-	return view_cone.polygon.duplicate()
+func get_view_cone_params_for_network() -> Array:
+	return [get_facing_angle(), get_cone_half_angle(), get_sight_range()]
+
+
+func apply_view_cone_params(facing_rad: float, half_angle: float, sight_range: float) -> void:
+	_last_facing_rad = facing_rad
+	var half := half_angle
+	var sight_limit := sight_range
+	if half <= 0.0:
+		half = get_cone_half_angle()
+	if sight_limit <= 0.0:
+		sight_limit = get_sight_range()
+	_build_and_assign_view_cone_polygon(facing_rad, half, sight_limit)
 
 
 func apply_remote_state(
@@ -751,21 +765,24 @@ func apply_remote_state(
 	rot: float,
 	elite: bool,
 	flying: bool,
-	view_cone_local: PackedVector2Array = PackedVector2Array(),
+	cone_facing_rad: float = 0.0,
+	cone_half_angle: float = 0.0,
+	cone_sight_range: float = 0.0,
 	tower: bool = false,
 	apply_view_cone: bool = true
 ) -> void:
 	position = pos
 	rotation = rot
-	_last_facing_rad = rot
 	set_tower_guard(tower)
 	if not tower:
 		set_elite_orange(elite)
 		if not _side_guard:
 			set_flying_guard(flying)
 	if apply_view_cone:
-		view_cone.polygon = view_cone_local.duplicate()
-		view_cone.z_index = 11
+		apply_view_cone_params(cone_facing_rad, cone_half_angle, cone_sight_range)
+	else:
+		_last_facing_rad = rot
+		_update_view_cone(false, true)
 
 
 func set_waypoints(points: Array) -> void:

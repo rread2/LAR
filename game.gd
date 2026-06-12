@@ -149,6 +149,7 @@ const BASE_NUM_FLYING_GUARDS := 4
 ## Per-mission counts (set from host difficulty in `_configure_guard_counts_for_difficulty`).
 var _level_num_guards: int = BASE_NUM_GUARDS
 var _level_num_elite_guards: int = BASE_NUM_ORANGE_ELITE_GUARDS
+var _level_num_tower_guards: int = NUM_TOWER_GUARDS
 var _level_num_flying_guards: int = BASE_NUM_FLYING_GUARDS
 var _level_num_manhole_flying_guards: int = 10
 # These guards spawn in a band around the finish zone (goal end of the level)
@@ -224,7 +225,7 @@ const FINISH_ZONE_X_MIN_FRAC := 0.9
 const NPC_KEYFRAME_INTERVAL_TICKS := 60
 const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 2
 const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 3
-## Guard view-cone polygons are expensive to gather and send; sync every N NPC sync ticks (keyframes always include cones).
+## Guard view-cone params (facing/half-angle/range) sync every N NPC sync ticks; clients raycast locally.
 const NPC_VIEW_CONE_SYNC_INTERVAL_TICKS := 3
 
 ## One `npc_world` RID gather per physics frame for guard→player LOS (was once per guard per frame).
@@ -251,6 +252,7 @@ var _collected_sidescroll_envelope_indices: Dictionary = {}
 ## Match seed for sidescroll flying-guard patrol paths (stable once sidescroller first loads).
 var _sidescroll_guard_path_seed: int = 0
 var _mission_deadline_msec: int = 0
+var _mission_timer_sync_last_sent_sec: int = -1
 var _mission_loading_visible: bool = true
 var _mission_timer_last_flash_total_sec: int = -1
 var _npc_sync_tick: int = 0
@@ -367,6 +369,8 @@ func get_local_movement_input_vector() -> Vector2:
 
 
 func get_mobile_action_pressed(action: String) -> bool:
+	if Lobby.get_local_control_scheme() != Lobby.CONTROL_SCHEME_MOBILE:
+		return false
 	if _virtual_mobile_actions == null or not is_instance_valid(_virtual_mobile_actions):
 		return false
 	if not _virtual_mobile_actions.visible:
@@ -375,6 +379,8 @@ func get_mobile_action_pressed(action: String) -> bool:
 
 
 func consume_mobile_action_just_pressed(action: String) -> bool:
+	if Lobby.get_local_control_scheme() != Lobby.CONTROL_SCHEME_MOBILE:
+		return false
 	if _virtual_mobile_actions == null or not is_instance_valid(_virtual_mobile_actions):
 		return false
 	if not _virtual_mobile_actions.visible:
@@ -455,6 +461,8 @@ func _build_mobile_action_specs() -> Array:
 				"label": GameControlsHint.HYBRID_HUNTERS_CONTROL_LABEL,
 				"hold": false,
 			})
+	if Lobby.selected_mission_uses_briefcase() and not _local_player_views_sidescroll():
+		specs.append({"action": "transfer_briefcase", "label": "DROP", "hold": false})
 	return specs
 
 
@@ -470,33 +478,55 @@ func _should_show_mission_mobile_joystick() -> bool:
 	return true
 
 
+func _ensure_mission_mobile_controls() -> void:
+	if _joystick_layer == null or not is_instance_valid(_joystick_layer):
+		_joystick_layer = CanvasLayer.new()
+		_joystick_layer.name = "JoystickLayer"
+		_joystick_layer.layer = 95
+		add_child(_joystick_layer)
+		_virtual_joystick = VIRTUAL_JOYSTICK_SCENE.instantiate()
+		_joystick_layer.add_child(_virtual_joystick)
+		_virtual_mobile_actions = VIRTUAL_MOBILE_ACTIONS_SCENE.instantiate()
+		_joystick_layer.add_child(_virtual_mobile_actions)
+
+
+func _hide_mission_mobile_controls() -> void:
+	_set_mission_multitouch_input(false)
+	if _virtual_mobile_actions != null and is_instance_valid(_virtual_mobile_actions):
+		_virtual_mobile_actions.visible = false
+	if _virtual_joystick != null and is_instance_valid(_virtual_joystick):
+		if _virtual_joystick.has_method("reset_and_hide"):
+			_virtual_joystick.reset_and_hide()
+		else:
+			_virtual_joystick.visible = false
+	if _joystick_layer != null and is_instance_valid(_joystick_layer):
+		_joystick_layer.visible = false
+
+
+func _show_mission_mobile_controls() -> void:
+	_ensure_mission_mobile_controls()
+	_joystick_layer.visible = true
+	if _virtual_joystick != null and is_instance_valid(_virtual_joystick):
+		if _virtual_joystick.has_method("show_for_play"):
+			_virtual_joystick.show_for_play()
+		else:
+			_virtual_joystick.visible = true
+		if _virtual_joystick.has_method("apply_screen_layout"):
+			var sidescroll := _local_player_views_sidescroll()
+			_virtual_joystick.apply_screen_layout(true, not sidescroll)
+	if _virtual_mobile_actions != null and is_instance_valid(_virtual_mobile_actions):
+		_virtual_mobile_actions.visible = true
+		_virtual_mobile_actions.configure(_build_mobile_action_specs())
+	_set_mission_multitouch_input(true)
+	MusicManager.sync_unlock_prompt()
+
+
 func _update_local_control_interface() -> void:
 	MusicManager.on_local_control_scheme_changed()
-	var show_mobile: bool = _should_show_mission_mobile_joystick()
-	if show_mobile:
-		if _joystick_layer == null or not is_instance_valid(_joystick_layer):
-			_joystick_layer = CanvasLayer.new()
-			_joystick_layer.name = "JoystickLayer"
-			_joystick_layer.layer = 95
-			add_child(_joystick_layer)
-			_virtual_joystick = VIRTUAL_JOYSTICK_SCENE.instantiate()
-			_joystick_layer.add_child(_virtual_joystick)
-			_virtual_mobile_actions = VIRTUAL_MOBILE_ACTIONS_SCENE.instantiate()
-			_joystick_layer.add_child(_virtual_mobile_actions)
-		_joystick_layer.visible = true
-		if _virtual_joystick != null and is_instance_valid(_virtual_joystick):
-			if _virtual_joystick.has_method("apply_screen_layout"):
-				var sidescroll := _local_player_views_sidescroll()
-				_virtual_joystick.apply_screen_layout(true, not sidescroll)
-		if _virtual_mobile_actions != null and is_instance_valid(_virtual_mobile_actions):
-			_virtual_mobile_actions.visible = true
-			_virtual_mobile_actions.configure(_build_mobile_action_specs())
-		_set_mission_multitouch_input(true)
-		MusicManager.sync_unlock_prompt()
+	if _should_show_mission_mobile_joystick():
+		_show_mission_mobile_controls()
 	else:
-		_set_mission_multitouch_input(false)
-		if _joystick_layer != null and is_instance_valid(_joystick_layer):
-			_joystick_layer.visible = false
+		_hide_mission_mobile_controls()
 	_refresh_joystick_toggle_button()
 
 
@@ -510,7 +540,6 @@ func _on_joystick_toggle_pressed() -> void:
 	Lobby.sync_local_control_scheme_to_players()
 	if multiplayer.multiplayer_peer != null:
 		Lobby.sync_local_player_info_to_session()
-	MusicManager.on_local_control_scheme_changed()
 	if next_scheme == Lobby.CONTROL_SCHEME_MOBILE:
 		MusicManager.unlock_from_user_gesture()
 	_update_local_control_interface()
@@ -974,20 +1003,7 @@ func _push_manhole_orb_npc_sync() -> void:
 	if sync["orb_positions"].is_empty():
 		return
 	for peer_id in _manhole_sidescroll_remote_peer_ids():
-		sync_npc_transforms.rpc_id(
-			peer_id,
-			sync["guard_positions"],
-			sync["guard_rotations"],
-			sync["guard_is_elite"],
-			sync["guard_is_flying"],
-			sync["guard_is_tower"],
-			sync["guard_view_cones"],
-			sync["orb_positions"],
-			sync["orb_rotations"],
-			sync["orb_is_hunter"],
-			false,
-			1
-		)
+		_emit_sync_npc_transforms_unreliable(sync, false, 1, int(peer_id))
 
 
 func _ensure_manhole_sidescroll_guards_spawned() -> void:
@@ -1121,19 +1137,7 @@ func _send_manhole_guards_keyframe_to_peer(peer_id: int) -> void:
 	if sync["guard_positions"].is_empty() and sync["orb_positions"].is_empty():
 		return
 	_broadcast_npc_guard_roster("manhole", 1, int(peer_id))
-	sync_npc_transforms_keyframe.rpc_id(
-		peer_id,
-		sync["guard_positions"],
-		sync["guard_rotations"],
-		sync["guard_is_elite"],
-		sync["guard_is_flying"],
-		sync["guard_is_tower"],
-		sync["guard_view_cones"],
-		sync["orb_positions"],
-		sync["orb_rotations"],
-		sync["orb_is_hunter"],
-		1
-	)
+	_emit_sync_npc_transforms_keyframe(sync, 1, int(peer_id))
 
 
 func is_peer_in_manhole_sidescroll(peer_id: int) -> bool:
@@ -1551,22 +1555,55 @@ func start_game() -> void:
 		if Lobby.selected_mission_uses_briefcase():
 			_spawn_briefcase()
 	_mission_deadline_msec = Time.get_ticks_msec() + int(_mission_time_limit_sec() * 1000.0)
+	_mission_timer_sync_last_sent_sec = _mission_remaining_ms() / 1000
 	_sync_all_npc_guard_rosters_to_clients()
-	sync_mission_timer_deadline.rpc(_mission_deadline_msec)
+	_broadcast_mission_timer_remaining(true)
 	_hide_mission_loading_overlay()
 
 
+func _mission_remaining_ms() -> int:
+	if _mission_deadline_msec <= 0:
+		return 0
+	return maxi(0, _mission_deadline_msec - Time.get_ticks_msec())
+
+
+func _apply_client_mission_timer_remaining(remaining_ms: int) -> void:
+	_mission_deadline_msec = Time.get_ticks_msec() + maxi(0, remaining_ms)
+
+
+func _broadcast_mission_timer_remaining(force: bool = false) -> void:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return
+	if not multiplayer.is_server() or Lobby.players.size() <= 1:
+		return
+	if not _game_started or _game_won or _game_failed or _mission_deadline_msec <= 0:
+		return
+	var remaining_ms := _mission_remaining_ms()
+	var remaining_sec := remaining_ms / 1000
+	if not force and remaining_sec == _mission_timer_sync_last_sent_sec:
+		return
+	_mission_timer_sync_last_sent_sec = remaining_sec
+	sync_mission_timer_remaining.rpc(remaining_ms)
+
+
+func _try_sync_mission_timer_to_clients() -> void:
+	_broadcast_mission_timer_remaining(false)
+
+
 @rpc("reliable")
-func sync_mission_timer_deadline(deadline_msec: int) -> void:
-	_mission_deadline_msec = deadline_msec
-	if _uses_manhole_sidescroll():
-		if _manhole_portals_root == null or not is_instance_valid(_manhole_portals_root):
-			_setup_manhole_portals()
-		for peer_id in Lobby.players:
-			if not _player_realm.has(int(peer_id)):
-				_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
-	_setup_mission_level()
-	if deadline_msec > 0:
+func sync_mission_timer_remaining(remaining_ms: int) -> void:
+	if multiplayer.is_server():
+		return
+	var first_sync := _mission_deadline_msec <= 0 and remaining_ms > 0
+	_apply_client_mission_timer_remaining(remaining_ms)
+	if first_sync:
+		if _uses_manhole_sidescroll():
+			if _manhole_portals_root == null or not is_instance_valid(_manhole_portals_root):
+				_setup_manhole_portals()
+			for peer_id in Lobby.players:
+				if not _player_realm.has(int(peer_id)):
+					_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
+		_setup_mission_level()
 		_game_started = true
 		_hide_mission_loading_overlay()
 
@@ -1938,12 +1975,13 @@ func request_sprint_start_elite_roll() -> void:
 
 
 func _level_num_mobile_guards() -> int:
-	return maxi(0, _level_num_guards - NUM_TOWER_GUARDS)
+	return maxi(0, _level_num_guards - _level_num_tower_guards)
 
 
 func _configure_guard_counts_for_difficulty() -> void:
 	_level_num_guards = BASE_NUM_GUARDS
 	_level_num_elite_guards = BASE_NUM_ORANGE_ELITE_GUARDS
+	_level_num_tower_guards = NUM_TOWER_GUARDS
 	_level_num_flying_guards = BASE_NUM_FLYING_GUARDS
 	_level_num_manhole_flying_guards = 10
 	match Lobby.normalize_lobby_difficulty(Lobby.lobby_difficulty):
@@ -1952,14 +1990,18 @@ func _configure_guard_counts_for_difficulty() -> void:
 			_level_num_elite_guards -= 1
 			_level_num_flying_guards -= 2
 			_level_num_manhole_flying_guards = 8
+			_level_num_tower_guards -= 1
+			_level_num_guards -= 1
 		"Hard":
 			_level_num_guards += 5
 			_level_num_elite_guards += 2
 			_level_num_flying_guards += 2
 			_level_num_manhole_flying_guards = 12
 		_:
-			pass
-	var min_guards: int = NUM_TOWER_GUARDS + 1
+			_level_num_tower_guards -= 1
+			_level_num_guards -= 1
+	_level_num_elite_guards -= 1
+	var min_guards: int = _level_num_tower_guards + 1
 	_level_num_guards = maxi(_level_num_guards, min_guards)
 	var mobile: int = _level_num_mobile_guards()
 	_level_num_elite_guards = clampi(_level_num_elite_guards, 0, mobile)
@@ -1967,7 +2009,7 @@ func _configure_guard_counts_for_difficulty() -> void:
 
 
 func _is_tower_guard_index(guard_index: int) -> bool:
-	return guard_index >= _level_num_guards - NUM_TOWER_GUARDS
+	return guard_index >= _level_num_guards - _level_num_tower_guards
 
 
 func _is_elite_guard_index(guard_index: int) -> bool:
@@ -3259,6 +3301,8 @@ func spawn_briefcase_at_carrier(carrier_peer_id: int) -> void:
 
 func _process(_delta: float) -> void:
 	_update_local_control_interface()
+	if get_multiplayer() != null and multiplayer.multiplayer_peer != null and multiplayer.is_server():
+		_try_sync_mission_timer_to_clients()
 	if _mission_loading_visible and _mission_deadline_msec > 0:
 		_hide_mission_loading_overlay()
 	elif _mission_loading_visible:
@@ -3591,7 +3635,9 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 	var guard_is_elite: Array = []
 	var guard_is_flying: Array = []
 	var guard_is_tower: Array = []
-	var guard_view_cones: Array = []
+	var guard_cone_facing: Array = []
+	var guard_cone_half_angles: Array = []
+	var guard_cone_sight_ranges: Array = []
 	var orb_positions := PackedVector2Array()
 	var orb_rotations: Array = []
 	var orb_is_hunter: Array = []
@@ -3611,10 +3657,15 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 		else:
 			guard_is_tower.append(false)
 		if include_view_cones:
-			if g.has_method("get_view_cone_polygon_for_network"):
-				guard_view_cones.append(g.get_view_cone_polygon_for_network())
+			if g.has_method("get_view_cone_params_for_network"):
+				var cone_params: Array = g.get_view_cone_params_for_network()
+				guard_cone_facing.append(float(cone_params[0]))
+				guard_cone_half_angles.append(float(cone_params[1]))
+				guard_cone_sight_ranges.append(float(cone_params[2]))
 			else:
-				guard_view_cones.append(PackedVector2Array())
+				guard_cone_facing.append(float(g.rotation))
+				guard_cone_half_angles.append(0.0)
+				guard_cone_sight_ranges.append(0.0)
 	var orb_nodes: Array = []
 	for p in orbs_container.get_children():
 		if not is_instance_valid(p):
@@ -3639,7 +3690,9 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 		"guard_is_elite": guard_is_elite,
 		"guard_is_flying": guard_is_flying,
 		"guard_is_tower": guard_is_tower,
-		"guard_view_cones": guard_view_cones,
+		"guard_cone_facing": guard_cone_facing,
+		"guard_cone_half_angles": guard_cone_half_angles,
+		"guard_cone_sight_ranges": guard_cone_sight_ranges,
 		"orb_positions": orb_positions,
 		"orb_rotations": orb_rotations,
 		"orb_is_hunter": orb_is_hunter,
@@ -3659,102 +3712,106 @@ func _should_ignore_npc_sync_batch(realm_batch: int) -> bool:
 	return false
 
 
+func _emit_sync_npc_transforms_unreliable(
+	sync: Dictionary,
+	sync_view_cones: bool,
+	realm_batch: int,
+	peer_id: int = 0
+) -> void:
+	if peer_id == 0:
+		sync_npc_transforms.rpc(
+			sync["guard_positions"],
+			sync["guard_rotations"],
+			sync["guard_is_elite"],
+			sync["guard_is_flying"],
+			sync["guard_is_tower"],
+			sync["guard_cone_facing"],
+			sync["guard_cone_half_angles"],
+			sync["guard_cone_sight_ranges"],
+			sync["orb_positions"],
+			sync["orb_rotations"],
+			sync["orb_is_hunter"],
+			sync_view_cones,
+			realm_batch
+		)
+	else:
+		sync_npc_transforms.rpc_id(
+			peer_id,
+			sync["guard_positions"],
+			sync["guard_rotations"],
+			sync["guard_is_elite"],
+			sync["guard_is_flying"],
+			sync["guard_is_tower"],
+			sync["guard_cone_facing"],
+			sync["guard_cone_half_angles"],
+			sync["guard_cone_sight_ranges"],
+			sync["orb_positions"],
+			sync["orb_rotations"],
+			sync["orb_is_hunter"],
+			sync_view_cones,
+			realm_batch
+		)
+
+
+func _emit_sync_npc_transforms_keyframe(sync: Dictionary, realm_batch: int, peer_id: int = 0) -> void:
+	if peer_id == 0:
+		sync_npc_transforms_keyframe.rpc(
+			sync["guard_positions"],
+			sync["guard_rotations"],
+			sync["guard_is_elite"],
+			sync["guard_is_flying"],
+			sync["guard_is_tower"],
+			sync["guard_cone_facing"],
+			sync["guard_cone_half_angles"],
+			sync["guard_cone_sight_ranges"],
+			sync["orb_positions"],
+			sync["orb_rotations"],
+			sync["orb_is_hunter"],
+			realm_batch
+		)
+	else:
+		sync_npc_transforms_keyframe.rpc_id(
+			peer_id,
+			sync["guard_positions"],
+			sync["guard_rotations"],
+			sync["guard_is_elite"],
+			sync["guard_is_flying"],
+			sync["guard_is_tower"],
+			sync["guard_cone_facing"],
+			sync["guard_cone_half_angles"],
+			sync["guard_cone_sight_ranges"],
+			sync["orb_positions"],
+			sync["orb_rotations"],
+			sync["orb_is_hunter"],
+			realm_batch
+		)
+
+
 func _sync_npcs_to_clients() -> void:
 	var sync_view_cones := _npc_sync_tick % NPC_VIEW_CONE_SYNC_INTERVAL_TICKS == 0
 	if _uses_manhole_sidescroll() and not _is_mission_sidescroll():
 		var topdown_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "topdown")
-		sync_npc_transforms.rpc(
-			topdown_sync["guard_positions"],
-			topdown_sync["guard_rotations"],
-			topdown_sync["guard_is_elite"],
-			topdown_sync["guard_is_flying"],
-			topdown_sync["guard_is_tower"],
-			topdown_sync["guard_view_cones"],
-			topdown_sync["orb_positions"],
-			topdown_sync["orb_rotations"],
-			topdown_sync["orb_is_hunter"],
-			sync_view_cones,
-			0
-		)
+		_emit_sync_npc_transforms_unreliable(topdown_sync, sync_view_cones, 0)
 		if _any_peer_in_manhole_sidescroll():
 			var manhole_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "manhole")
 			for peer_id in _manhole_sidescroll_remote_peer_ids():
-				sync_npc_transforms.rpc_id(
-					peer_id,
-					manhole_sync["guard_positions"],
-					manhole_sync["guard_rotations"],
-					manhole_sync["guard_is_elite"],
-					manhole_sync["guard_is_flying"],
-					manhole_sync["guard_is_tower"],
-					manhole_sync["guard_view_cones"],
-					manhole_sync["orb_positions"],
-					manhole_sync["orb_rotations"],
-					manhole_sync["orb_is_hunter"],
-					sync_view_cones,
-					1
-				)
+				_emit_sync_npc_transforms_unreliable(manhole_sync, sync_view_cones, 1, int(peer_id))
 		if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
 			if not sync_view_cones:
 				topdown_sync = _collect_npc_sync_state(true, "topdown")
-			sync_npc_transforms_keyframe.rpc(
-				topdown_sync["guard_positions"],
-				topdown_sync["guard_rotations"],
-				topdown_sync["guard_is_elite"],
-				topdown_sync["guard_is_flying"],
-				topdown_sync["guard_is_tower"],
-				topdown_sync["guard_view_cones"],
-				topdown_sync["orb_positions"],
-				topdown_sync["orb_rotations"],
-				topdown_sync["orb_is_hunter"],
-				0
-			)
+			_emit_sync_npc_transforms_keyframe(topdown_sync, 0)
 			if _any_peer_in_manhole_sidescroll():
 				var manhole_keyframe: Dictionary = _collect_npc_sync_state(true, "manhole")
 				for peer_id in _manhole_sidescroll_remote_peer_ids():
-					sync_npc_transforms_keyframe.rpc_id(
-						peer_id,
-						manhole_keyframe["guard_positions"],
-						manhole_keyframe["guard_rotations"],
-						manhole_keyframe["guard_is_elite"],
-						manhole_keyframe["guard_is_flying"],
-						manhole_keyframe["guard_is_tower"],
-						manhole_keyframe["guard_view_cones"],
-						manhole_keyframe["orb_positions"],
-						manhole_keyframe["orb_rotations"],
-						manhole_keyframe["orb_is_hunter"],
-						1
-					)
+					_emit_sync_npc_transforms_keyframe(manhole_keyframe, 1, int(peer_id))
 		return
 	var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "all")
-	sync_npc_transforms.rpc(
-		npc_sync["guard_positions"],
-		npc_sync["guard_rotations"],
-		npc_sync["guard_is_elite"],
-		npc_sync["guard_is_flying"],
-		npc_sync["guard_is_tower"],
-		npc_sync["guard_view_cones"],
-		npc_sync["orb_positions"],
-		npc_sync["orb_rotations"],
-		npc_sync["orb_is_hunter"],
-		sync_view_cones,
-		0
-	)
+	_emit_sync_npc_transforms_unreliable(npc_sync, sync_view_cones, 0)
 	# Periodic reliable keyframe corrects drift after packet loss (always includes view cones).
 	if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
 		if not sync_view_cones:
 			npc_sync = _collect_npc_sync_state(true, "all")
-		sync_npc_transforms_keyframe.rpc(
-			npc_sync["guard_positions"],
-			npc_sync["guard_rotations"],
-			npc_sync["guard_is_elite"],
-			npc_sync["guard_is_flying"],
-			npc_sync["guard_is_tower"],
-			npc_sync["guard_view_cones"],
-			npc_sync["orb_positions"],
-			npc_sync["orb_rotations"],
-			npc_sync["orb_is_hunter"],
-			0
-		)
+		_emit_sync_npc_transforms_keyframe(npc_sync, 0)
 
 
 @rpc("unreliable_ordered")
@@ -3764,7 +3821,9 @@ func sync_npc_transforms(
 	guard_is_elite: Array,
 	guard_is_flying: Array,
 	guard_is_tower: Array,
-	guard_view_cones: Array,
+	guard_cone_facing: Array,
+	guard_cone_half_angles: Array,
+	guard_cone_sight_ranges: Array,
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
@@ -3779,7 +3838,9 @@ func sync_npc_transforms(
 		guard_is_elite,
 		guard_is_flying,
 		guard_is_tower,
-		guard_view_cones,
+		guard_cone_facing,
+		guard_cone_half_angles,
+		guard_cone_sight_ranges,
 		orb_positions,
 		orb_rotations,
 		orb_is_hunter,
@@ -3795,7 +3856,9 @@ func sync_npc_transforms_keyframe(
 	guard_is_elite: Array,
 	guard_is_flying: Array,
 	guard_is_tower: Array,
-	guard_view_cones: Array,
+	guard_cone_facing: Array,
+	guard_cone_half_angles: Array,
+	guard_cone_sight_ranges: Array,
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
@@ -3809,7 +3872,9 @@ func sync_npc_transforms_keyframe(
 		guard_is_elite,
 		guard_is_flying,
 		guard_is_tower,
-		guard_view_cones,
+		guard_cone_facing,
+		guard_cone_half_angles,
+		guard_cone_sight_ranges,
 		orb_positions,
 		orb_rotations,
 		orb_is_hunter,
@@ -3824,7 +3889,9 @@ func _apply_npc_transforms(
 	guard_is_elite: Array,
 	guard_is_flying: Array,
 	guard_is_tower: Array,
-	guard_view_cones: Array,
+	guard_cone_facing: Array,
+	guard_cone_half_angles: Array,
+	guard_cone_sight_ranges: Array,
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
@@ -3855,18 +3922,24 @@ func _apply_npc_transforms(
 		var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
 		var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
 		var tower := bool(guard_is_tower[i]) if i < guard_is_tower.size() else false
-		var cone_poly := PackedVector2Array()
-		if i < guard_view_cones.size():
-			var raw_cone: Variant = guard_view_cones[i]
-			if raw_cone is PackedVector2Array:
-				cone_poly = raw_cone as PackedVector2Array
+		var cone_facing := float(guard_rotations[i]) if i < guard_rotations.size() else 0.0
+		var cone_half := 0.0
+		var cone_range := 0.0
+		if sync_view_cones and i < guard_cone_facing.size():
+			cone_facing = float(guard_cone_facing[i])
+			if i < guard_cone_half_angles.size():
+				cone_half = float(guard_cone_half_angles[i])
+			if i < guard_cone_sight_ranges.size():
+				cone_range = float(guard_cone_sight_ranges[i])
 		if g.has_method("apply_remote_state"):
 			g.apply_remote_state(
 				guard_positions[i],
 				float(guard_rotations[i]),
 				elite,
 				flying,
-				cone_poly,
+				cone_facing,
+				cone_half,
+				cone_range,
 				tower,
 				sync_view_cones
 			)
@@ -4218,6 +4291,7 @@ func _check_mission_time_limit() -> void:
 			_player_eliminated[peer_id] = true
 			player_node.eliminate.rpc()
 	_mission_deadline_msec = 0
+	_mission_timer_sync_last_sent_sec = -1
 	_game_failed = true
 	game_failed.rpc()
 
@@ -4263,6 +4337,7 @@ func _emit_game_won() -> void:
 func game_won() -> void:
 	_game_won = true
 	_mission_deadline_msec = 0
+	_mission_timer_sync_last_sent_sec = -1
 	if multiplayer.is_server():
 		Lobby.record_mission_outcome(true)
 	if _victory_sound and _victory_sound.stream:
@@ -4274,6 +4349,7 @@ func game_won() -> void:
 func game_failed() -> void:
 	_game_failed = true
 	_mission_deadline_msec = 0
+	_mission_timer_sync_last_sent_sec = -1
 	if multiplayer.is_server():
 		Lobby.record_mission_outcome(false)
 	_end_game()

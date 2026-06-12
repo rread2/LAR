@@ -142,9 +142,9 @@ func start_client(join_code: String, display_name: String = "") -> Error:
 	await close_session()
 	_role = Role.CLIENT
 	var code := WebRtcConfig.normalize_join_code(join_code)
-	if code.length() != 6:
+	if not WebRtcConfig.is_join_code_valid(code):
 		_role = Role.NONE
-		last_error = "Join code must be 6 characters"
+		last_error = WebRtcConfig.join_code_prompt()
 		_log("ERROR: %s" % last_error)
 		connection_failed.emit(last_error)
 		return ERR_INVALID_PARAMETER

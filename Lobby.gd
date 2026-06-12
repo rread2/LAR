@@ -2172,6 +2172,13 @@ func get_lobby_player_display_name(peer_id: int) -> String:
 	return _player_display_name_for_order(peer_id)
 
 
+func get_lobby_player_skill_level(peer_id: int) -> String:
+	var info: Variant = players.get(peer_id, null)
+	if info is Dictionary:
+		return normalize_lobby_skill_level(str((info as Dictionary).get("skill_level", "")))
+	return LOBBY_SKILL_LEVEL_DEFAULT
+
+
 func get_lobby_player_color(peer_id: int) -> Color:
 	var info: Variant = players.get(peer_id, null)
 	if info is Dictionary:

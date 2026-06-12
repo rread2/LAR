@@ -129,6 +129,18 @@ func _release() -> void:
 	queue_redraw()
 
 
+func reset_and_hide() -> void:
+	_release()
+	visible = false
+	set_process_input(false)
+
+
+func show_for_play() -> void:
+	visible = true
+	set_process_input(true)
+	queue_redraw()
+
+
 func _draw() -> void:
 	var center := size * 0.5
 	draw_circle(center, joystick_radius, Color(0.08, 0.1, 0.14, 0.55))

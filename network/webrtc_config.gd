@@ -10,6 +10,8 @@ const ROSTER_POLL_SEC := 0.5
 const CLIENT_CONNECT_TIMEOUT_SEC := 120.0
 const MAX_SIGNAL_BATCH := 50
 const MAX_PEERS := 8
+const JOIN_CODE_LENGTH := 4
+const LEGACY_JOIN_CODE_LENGTH := 6
 
 const BACKOFF_START_SEC := 3.0
 const BACKOFF_MAX_SEC := 12.0
@@ -24,7 +26,40 @@ static func is_webrtc_available() -> bool:
 
 
 static func normalize_join_code(raw: String) -> String:
-	return raw.strip_edges().to_upper()
+	return raw.strip_edges().to_upper().replace(" ", "")
+
+
+static func _is_letters_only(code: String) -> bool:
+	for i in code.length():
+		var ch: String = code[i]
+		if ch < "A" or ch > "Z":
+			return false
+	return true
+
+
+static func _is_alphanumeric_code(code: String) -> bool:
+	for i in code.length():
+		var ch: String = code[i]
+		var is_letter := ch >= "A" and ch <= "Z"
+		var is_digit := ch >= "0" and ch <= "9"
+		if not is_letter and not is_digit:
+			return false
+	return true
+
+
+static func is_join_code_valid(code: String) -> bool:
+	if code.is_empty():
+		return false
+	if code.length() == JOIN_CODE_LENGTH:
+		return _is_letters_only(code)
+	if code.length() == LEGACY_JOIN_CODE_LENGTH:
+		return _is_alphanumeric_code(code)
+	return false
+
+
+static func join_code_prompt() -> String:
+	# API still issues 6-character codes; accept legacy length until backend honors code_length.
+	return "Enter the join code shown by the host."
 
 
 static func _turn_url_unsupported_on_libjuice(url: String) -> bool:

@@ -495,8 +495,8 @@ func _physics_process(delta: float) -> void:
 		if _pos_sync_frame % 2 == 0:
 			update_position.rpc(position)
 
-		# Briefcase drop (F via transfer_briefcase action). Server validates current carrier.
-		if Input.is_action_just_pressed("transfer_briefcase"):
+		# Briefcase drop (F / mobile DROP). Server validates current carrier.
+		if _action_just_pressed("transfer_briefcase"):
 			var g3 = _get_game()
 			if multiplayer.is_server():
 				g3.request_drop_briefcase_for_peer(int(name))

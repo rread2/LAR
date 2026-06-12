@@ -10,7 +10,7 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var join_code_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/JoinCodeEdit
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
-@onready var player_list: ItemList = $CenterContainer/ScrollContainer/VBoxContainer/PlayerList
+@onready var player_list: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/PlayerList
 @onready var player_list_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/PlayerListBottomSpacer
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 @onready var connection_log_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogLabel
@@ -68,6 +68,7 @@ const MISSION_CHOICE_LABELS: PackedStringArray = [
 
 func _ready() -> void:
 	LobbyUiStyle.apply_fonts(self)
+	_apply_join_code_label_style()
 	_lobby_live_timer = Timer.new()
 	_lobby_live_timer.wait_time = 0.12
 	_lobby_live_timer.timeout.connect(_on_lobby_live_poll)
@@ -128,6 +129,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	MusicManager.try_unlock_from_mobile_input(event)
 
 
+func _apply_join_code_label_style() -> void:
+	if not is_instance_valid(join_code_label):
+		return
+	var base_size: int = join_code_label.get_theme_font_size("font_size")
+	if base_size <= 0:
+		base_size = LobbyUiStyle.scaled_font_size()
+	join_code_label.add_theme_font_size_override("font_size", int(roundi(float(base_size) * 1.2)))
+
+
+func _scroll_lobby_to_top() -> void:
+	if is_instance_valid(lobby_scroll):
+		lobby_scroll.scroll_vertical = 0
+
+
 func _update_webrtc_availability() -> void:
 	var available := WebRtcConfig.is_webrtc_available()
 	var key_ok := WebRtcConfig.is_api_key_configured()
@@ -146,9 +161,9 @@ func _on_webrtc_host_ready(join_code: String) -> void:
 		join_code_label.text = "Share join code: %s" % join_code
 		join_code_label.visible = true
 	status_label.text = (
-		"Hosting code %s — keep this tab visible while players join, then click Start."
-		% join_code
+		"Keep this tab open while players join, then click Start."
 	)
+	_scroll_lobby_to_top()
 
 
 func _on_webrtc_client_join_ready() -> void:
@@ -239,12 +254,14 @@ func _set_lobby_state(state: LobbyState) -> void:
 			full_game_status_choice_row.visible = false
 			color_label.visible = false
 			color_pick_rows.visible = false
-			player_list.clear()
+			if is_instance_valid(player_list):
+				for child in player_list.get_children():
+					child.queue_free()
 		LobbyState.HOSTING:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.start()
-			_set_connection_log_visible(true)
+			_set_connection_log_visible(false)
 			host_button.visible = false
 			start_button.visible = true
 			_update_start_button_text()
@@ -252,9 +269,9 @@ func _set_lobby_state(state: LobbyState) -> void:
 			join_code_edit.visible = false
 			if is_instance_valid(join_code_label):
 				join_code_label.visible = true
-			players_label.visible = true
-			player_list.visible = true
-			_set_player_list_bottom_spacer_visible(true)
+			players_label.visible = false
+			player_list.visible = false
+			_set_player_list_bottom_spacer_visible(false)
 			name_label.visible = true
 			name_edit.visible = true
 			game_mode_label.visible = true
@@ -275,20 +292,21 @@ func _set_lobby_state(state: LobbyState) -> void:
 			color_label.visible = true
 			color_pick_rows.visible = true
 			_refresh_lobby_lists_and_colors()
+			_scroll_lobby_to_top()
 		LobbyState.CLIENT:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.start()
-			_set_connection_log_visible(_connection_log_lines.size() > 0)
+			_set_connection_log_visible(false)
 			host_button.visible = false
 			start_button.visible = false
 			join_button.visible = false
 			join_code_edit.visible = false
 			if is_instance_valid(join_code_label):
 				join_code_label.visible = false
-			players_label.visible = true
-			player_list.visible = true
-			_set_player_list_bottom_spacer_visible(true)
+			players_label.visible = false
+			player_list.visible = false
+			_set_player_list_bottom_spacer_visible(false)
 			name_label.visible = true
 			name_edit.visible = true
 			game_mode_label.visible = false
@@ -330,15 +348,20 @@ func _update_initial_vertical_layout(state: LobbyState) -> void:
 	if not is_instance_valid(lobby_vbox):
 		return
 	var center_initial: bool = state == LobbyState.NORMAL
+	var pad_host_code: bool = state == LobbyState.HOSTING
 	if is_instance_valid(initial_layout_top_spacer):
-		initial_layout_top_spacer.visible = center_initial
+		initial_layout_top_spacer.visible = center_initial or pad_host_code
+		if pad_host_code:
+			initial_layout_top_spacer.custom_minimum_size = Vector2(0.0, LobbyUiStyle.scroll_edge_padding())
+		elif center_initial:
+			pass
+		else:
+			initial_layout_top_spacer.custom_minimum_size = Vector2.ZERO
 	if is_instance_valid(initial_layout_bottom_spacer):
 		initial_layout_bottom_spacer.visible = center_initial
 	if center_initial:
 		call_deferred("_sync_initial_scroll_layout")
-	else:
-		if is_instance_valid(initial_layout_top_spacer):
-			initial_layout_top_spacer.custom_minimum_size = Vector2.ZERO
+	elif not pad_host_code:
 		if is_instance_valid(initial_layout_bottom_spacer):
 			initial_layout_bottom_spacer.custom_minimum_size = Vector2.ZERO
 
@@ -441,22 +464,7 @@ func _update_color_lobby_hint() -> void:
 
 
 func _refresh_lobby_lists_and_colors() -> void:
-	_refresh_player_list()
 	_refresh_color_options()
-
-
-func _refresh_player_list() -> void:
-	player_list.clear()
-	var peer_ids := Lobby.players.keys()
-	peer_ids.sort()
-	for peer_id in peer_ids:
-		var info: Dictionary = Lobby.players[peer_id]
-		var name_str: String = info.get("name", "Player")
-		var color_name: String = info.get("color", "Cyan")
-		var label: String = "Player %d: %s (%s)" % [peer_id, name_str, color_name]
-		if peer_id == 1:
-			label += " (Host)"
-		player_list.add_item(label)
 	_refresh_briefcase_carrier_option()
 
 
@@ -789,6 +797,7 @@ func _on_skill_level_selected(index: int) -> void:
 	Lobby.player_info["skill_level"] = Lobby.LOBBY_SKILL_LEVEL_OPTIONS[index]
 	if multiplayer.multiplayer_peer != null:
 		Lobby.sync_local_player_info_to_session()
+	_refresh_color_options()
 
 
 func _on_lobby_difficulty_updated(_difficulty: String) -> void:
@@ -898,7 +907,6 @@ func _on_host_pressed() -> void:
 	await _flush_active_text_fields()
 	host_button.disabled = true
 	_clear_connection_log()
-	_set_connection_log_visible(true)
 	_append_connection_log("Creating room…")
 	var err: Error = await Lobby.create_game()
 	host_button.disabled = not WebRtcConfig.is_webrtc_available()
@@ -927,12 +935,11 @@ func _on_join_pressed() -> void:
 	_maybe_unlock_mobile_audio()
 	await _flush_active_text_fields()
 	var join_code := WebRtcConfig.normalize_join_code(join_code_edit.text)
-	if join_code.is_empty():
-		status_label.text = "Enter a 6-character join code."
+	if not WebRtcConfig.is_join_code_valid(join_code):
+		status_label.text = WebRtcConfig.join_code_prompt()
 		return
 	join_button.disabled = true
 	_clear_connection_log()
-	_set_connection_log_visible(true)
 	_append_connection_log("Join requested for code %s" % join_code)
 	status_label.text = "Joining..."
 	var err: Error = await Lobby.join_game(join_code)
@@ -957,7 +964,6 @@ func _on_client_join_ui_ready() -> void:
 	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
 		return
 	status_label.text = "Waiting for host to start."
-	_set_connection_log_visible(_connection_log_lines.size() > 0)
 	_set_lobby_state(LobbyState.CLIENT)
 
 
