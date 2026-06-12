@@ -54,6 +54,10 @@ var _manhole_portals_root: Node2D = null
 var _manhole_left_position := Vector2(320.0, 720.0)
 var _manhole_right_position := Vector2(6680.0, 720.0)
 var _manhole_portal_cooldown_until_msec: Dictionary = {}
+var _party_host_ring_layer: CanvasLayer
+var _party_host_ring: Control
+var _party_host_mission_backdrop: ColorRect
+var _party_host_world_hide_roots: Array[Node] = []
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
@@ -65,6 +69,7 @@ const MISSION_OBJECTIVE_ACTIVE_TEXT := "Reach the blue vent to succeed."
 const MISSION_OBJECTIVE_SUPPORT_TEXT := "Collect envelopes!"
 const VIRTUAL_JOYSTICK_SCENE := preload("res://virtual_joystick.tscn")
 const VIRTUAL_MOBILE_ACTIONS_SCENE := preload("res://virtual_mobile_actions.tscn")
+const PARTY_HOST_RING_SCENE := preload("res://full_game_player_order_ring.tscn")
 const JOYSTICK_TOGGLE_TOP := 52.0
 const JOYSTICK_TOGGLE_HEIGHT := 44.0
 const PLAYER_SPAWN_MARGIN := 64.0
@@ -317,11 +322,14 @@ func _ready() -> void:
 		joystick_toggle_button.pressed.connect(_on_joystick_toggle_pressed)
 		_apply_joystick_toggle_button_style()
 	Lobby.after_mission_envelope_lobby_updated.connect(_on_lobby_after_mission_envelope_updated_for_end_summary)
+	Lobby.lobby_players_updated.connect(_refresh_party_host_ring_overlay)
 	spawner.add_spawnable_scene("res://player.tscn")
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
 	orb_spawner.add_spawnable_scene("res://orb.tscn")
 	_show_mission_loading_overlay()
-	Lobby.player_loaded.rpc_id(1)
+	if Lobby.is_session_participant(multiplayer.get_unique_id()):
+		Lobby.player_loaded.rpc_id(1)
+	_setup_party_host_ring_overlay()
 	_wire_finish_zone(finish_zone)
 	if level_sidescroll:
 		level_sidescroll.visible = false
@@ -1522,13 +1530,13 @@ func start_game() -> void:
 	_player_extra_strike_capacity.clear()
 	_sidescroll_guard_path_seed = randi()
 	var idx := 0
-	for peer_id in Lobby.players:
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		_player_strikes[peer_id] = 0
 		_player_immune_until[peer_id] = 0
 		_player_eliminated[peer_id] = false
 		_player_touching_orb_prev[peer_id] = false
 		_player_envelope_counts[peer_id] = 0
-		_spawn_player(peer_id, idx)
+		_spawn_player(int(peer_id), idx)
 		idx += 1
 	if _is_mission_sidescroll():
 		_spawn_mission4_flying_guards()
@@ -1541,7 +1549,7 @@ func start_game() -> void:
 		_spawn_envelopes()
 		if Lobby.selected_mission_uses_briefcase():
 			_spawn_briefcase()
-		for peer_id in Lobby.players:
+		for peer_id in Lobby.get_session_participant_peer_ids():
 			_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
 		var manhole_positions := _roll_manhole_portal_positions()
 		sync_manhole_portal_positions.rpc(manhole_positions["left"], manhole_positions["right"])
@@ -1559,6 +1567,7 @@ func start_game() -> void:
 	_sync_all_npc_guard_rosters_to_clients()
 	_broadcast_mission_timer_remaining(true)
 	_hide_mission_loading_overlay()
+	_refresh_party_host_ring_overlay()
 
 
 func _mission_remaining_ms() -> int:
@@ -1574,7 +1583,7 @@ func _apply_client_mission_timer_remaining(remaining_ms: int) -> void:
 func _broadcast_mission_timer_remaining(force: bool = false) -> void:
 	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
 		return
-	if not multiplayer.is_server() or Lobby.players.size() <= 1:
+	if not multiplayer.is_server() or Lobby.get_session_participant_count() <= 0:
 		return
 	if not _game_started or _game_won or _game_failed or _mission_deadline_msec <= 0:
 		return
@@ -1600,7 +1609,7 @@ func sync_mission_timer_remaining(remaining_ms: int) -> void:
 		if _uses_manhole_sidescroll():
 			if _manhole_portals_root == null or not is_instance_valid(_manhole_portals_root):
 				_setup_manhole_portals()
-			for peer_id in Lobby.players:
+			for peer_id in Lobby.get_session_participant_peer_ids():
 				if not _player_realm.has(int(peer_id)):
 					_player_realm[int(peer_id)] = PlayerRealm.TOPDOWN
 		_setup_mission_level()
@@ -1629,6 +1638,8 @@ func _hide_mission_loading_overlay() -> void:
 	_mission_loading_visible = false
 	if mission_loading_layer:
 		mission_loading_layer.visible = false
+	if Lobby.should_show_party_host_ring():
+		_refresh_party_host_ring_overlay()
 
 
 func _refresh_mission_loading_status_text() -> void:
@@ -1636,7 +1647,7 @@ func _refresh_mission_loading_status_text() -> void:
 		return
 	var dots := ".".repeat(int(Time.get_ticks_msec() / 420) % 4)
 	var base := "Preparing world"
-	if multiplayer.multiplayer_peer != null and Lobby.players.size() > 1:
+	if multiplayer.multiplayer_peer != null and Lobby.get_session_participant_count() > 0:
 		base = "Waiting for players"
 	mission_loading_status_label.text = base + dots
 
@@ -1706,7 +1717,7 @@ func _peer_is_hybrid(peer_id: int) -> bool:
 
 func _hybrid_total_envelope_count() -> int:
 	var total: int = 0
-	for peer_id in Lobby.players.keys():
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(peer_id)
 		if not _peer_is_hybrid(pid):
 			continue
@@ -1802,7 +1813,7 @@ func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 func _is_full_game_round4_hybrid_ability_disabled() -> bool:
 	if Lobby.single_mission_mode:
 		return false
-	var player_count: int = Lobby.players.size()
+	var player_count: int = Lobby.get_session_participant_count()
 	# Round 4 only, and only for 7-10 player full-game matches.
 	if player_count < 7 or player_count > 10 or Lobby.full_game_rounds_completed != 3:
 		return false
@@ -1811,7 +1822,7 @@ func _is_full_game_round4_hybrid_ability_disabled() -> bool:
 
 func _count_full_game_active_hybrids() -> int:
 	var active_hybrid_count: int = 0
-	for pid_v in Lobby.players.keys():
+	for pid_v in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		if not Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid)):
 			continue
@@ -3261,6 +3272,8 @@ func envelope_collected(envelope_name: String, collector_peer_id: int, collector
 	_player_envelope_counts[collector_peer_id] = collector_count
 	if multiplayer.get_unique_id() == collector_peer_id:
 		print("Envelope collected. Total envelopes: %d" % collector_count)
+	if Lobby.should_show_party_host_ring():
+		_refresh_party_host_ring_overlay()
 
 
 func _spawn_briefcase() -> void:
@@ -3440,6 +3453,9 @@ func _update_ui() -> void:
 	else:
 		center_status.text = ""
 		center_status.hide()
+
+	if Lobby.should_show_party_host_ring():
+		_apply_party_host_mission_visibility()
 
 	var local_player = players_container.get_node_or_null(str(local_id))
 	var local_state_name: String = _resolve_local_duty_state_name(local_id, local_player)
@@ -4282,7 +4298,7 @@ func _check_mission_time_limit() -> void:
 		return
 	if Time.get_ticks_msec() < _mission_deadline_msec:
 		return
-	for peer_id in Lobby.players:
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		if _player_eliminated.get(peer_id, true):
 			continue
 		var player_node: Node = players_container.get_node_or_null(str(peer_id))
@@ -4304,7 +4320,7 @@ func _check_game_failed() -> void:
 		return
 	var active_duty_roster: int = 0
 	var active_alive: int = 0
-	for peer_id in Lobby.players:
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(peer_id)
 		if not _peer_has_active_duty(pid):
 			continue
@@ -4317,7 +4333,7 @@ func _check_game_failed() -> void:
 		game_failed.rpc()
 		return
 	var remaining: int = 0
-	for peer_id in Lobby.players:
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		if not _player_eliminated.get(peer_id, false):
 			remaining += 1
 	# Mission 1 & 2: fail only when no players left (win condition can no longer be met)
@@ -4356,7 +4372,7 @@ func game_failed() -> void:
 
 
 func _end_game() -> void:
-	MusicManager.play_ambient()
+	MusicManager.stop_all()
 	# Freeze NPCs
 	guards_container.set_process(false)
 	guards_container.set_physics_process(false)
@@ -4544,7 +4560,7 @@ func _envelope_player_display_label(peer_id: int) -> String:
 
 func _envelope_counts_label_text(end_summary: bool = false) -> String:
 	var rows: Array[String] = []
-	for peer_id in Lobby.players.keys():
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(peer_id)
 		var count := int(_player_envelope_counts.get(peer_id, _player_envelope_counts.get(pid, 0)))
 		var display_label := _envelope_player_display_label(pid)
@@ -4586,14 +4602,14 @@ func _refresh_hybrid_envelope_count_label() -> void:
 
 func _envelope_winners_summary_text() -> String:
 	var max_count := -1
-	for pid in Lobby.players.keys():
+	for pid in Lobby.get_session_participant_peer_ids():
 		var pid_i: int = int(pid)
 		var effective := 0 if _peer_shows_eliminated_on_end_summary(pid_i) else int(_player_envelope_counts.get(pid, 0))
 		max_count = maxi(max_count, effective)
 	if max_count < 0:
 		max_count = 0
 	var winner_names: Array[String] = []
-	for pid in Lobby.players.keys():
+	for pid in Lobby.get_session_participant_peer_ids():
 		var pid_i: int = int(pid)
 		var effective := 0 if _peer_shows_eliminated_on_end_summary(pid_i) else int(_player_envelope_counts.get(pid, 0))
 		if effective != max_count:
@@ -4613,7 +4629,7 @@ func _envelope_winners_summary_text() -> String:
 func _origin_state_counts_summary_text() -> String:
 	var human_count: int = 0
 	var hybrid_count: int = 0
-	for pid_v in Lobby.players.keys():
+	for pid_v in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		var player_node: Node = players_container.get_node_or_null(str(pid))
 		if player_node != null and player_node.get("origin_state") != null:
@@ -4643,7 +4659,7 @@ func _origin_state_counts_summary_text() -> String:
 func _duty_state_report_summary_text() -> String:
 	var mission_players: Array[String] = []
 	var support_players: Array[String] = []
-	for pid_v in Lobby.players.keys():
+	for pid_v in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		var player_name: String = _player_display_name(pid)
 		var player_node: Node = players_container.get_node_or_null(str(pid))
@@ -4755,7 +4771,7 @@ func _server_route_after_mission_envelope_summary() -> void:
 		return
 	Lobby.advance_full_game_round(_game_won)
 	if _should_use_after_mission_lobby():
-		var n_after: int = Lobby.players.size()
+		var n_after: int = Lobby.get_session_participant_count()
 		var item_pool: PackedStringArray = Lobby.get_after_mission_item_pool_for_player_count(n_after)
 		var picked_item: String = ""
 		if item_pool.size() > 0:
@@ -4777,14 +4793,14 @@ func _server_route_after_mission_envelope_summary() -> void:
 			env_snap["winner_peer_id"]
 		)
 		return
-	if Lobby.players.size() == 4:
+	if Lobby.get_session_participant_count() == 4:
 		continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
 	else:
 		continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
 
 
 func _should_use_after_mission_lobby() -> bool:
-	var n: int = Lobby.players.size()
+	var n: int = Lobby.get_session_participant_count()
 	var r: int = Lobby.full_game_rounds_completed
 	# After missions that completed full-game "rounds" 1–4 (counters 1..4 after advance).
 	return n >= 5 and n <= 10 and r >= 1 and r <= 4
@@ -4809,7 +4825,7 @@ func continue_to_captain_chooses_lobby(full_game_rounds_completed_param: int) ->
 func _build_after_mission_envelope_lobby_snapshot() -> Dictionary:
 	var effective_by_peer: Dictionary = {}
 	var max_count: int = -1
-	for peer_id in Lobby.players.keys():
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(peer_id)
 		var raw: int = int(_player_envelope_counts.get(pid, _player_envelope_counts.get(peer_id, 0)))
 		var elim: bool = _peer_shows_eliminated_on_end_summary(pid)
@@ -4819,7 +4835,7 @@ func _build_after_mission_envelope_lobby_snapshot() -> Dictionary:
 	if max_count < 0:
 		max_count = 0
 	var at_max: Array[int] = []
-	for peer_id in Lobby.players.keys():
+	for peer_id in Lobby.get_session_participant_peer_ids():
 		var pid: int = int(peer_id)
 		if int(effective_by_peer[pid]) == max_count:
 			at_max.append(pid)
@@ -4937,7 +4953,7 @@ func _drop_briefcase_if_carrier_eliminated(peer_id: int) -> void:
 func _first_eligible_briefcase_carrier(preferred_peer_id: int) -> int:
 	if preferred_peer_id != 0 and _can_player_carry_or_pickup_briefcase(preferred_peer_id):
 		return preferred_peer_id
-	var peer_ids := Lobby.players.keys()
+	var peer_ids := Lobby.get_session_participant_peer_ids()
 	peer_ids.sort()
 	for pid_v in peer_ids:
 		var pid: int = int(pid_v)
@@ -5502,6 +5518,102 @@ func _resolve_spawn_position(preferred: Vector2, center: Vector2) -> Vector2:
 		if _is_spawn_position_valid(cand):
 			return cand
 	return _resolve_point_outside_obstacles(_clamp_player_spawn_position(center), pad, rng)
+
+
+func _setup_party_host_ring_overlay() -> void:
+	_party_host_ring_layer = CanvasLayer.new()
+	_party_host_ring_layer.name = "PartyHostRingLayer"
+	_party_host_ring_layer.layer = 92
+	add_child(_party_host_ring_layer)
+	_party_host_mission_backdrop = ColorRect.new()
+	_party_host_mission_backdrop.name = "PartyHostMissionBackdrop"
+	_party_host_mission_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_party_host_mission_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_party_host_mission_backdrop.color = Color(0.05, 0.05, 0.07, 1.0)
+	_party_host_mission_backdrop.visible = false
+	_party_host_ring_layer.add_child(_party_host_mission_backdrop)
+	_party_host_world_hide_roots = [
+		level,
+		level_sidescroll,
+		players_container,
+		guards_container,
+		orbs_container,
+		envelopes_container,
+		camera,
+		fog_layer,
+		$GameUI,
+		$ControlSchemeLayer,
+		$HitFlashLayer,
+	]
+	var host := Control.new()
+	host.name = "PartyHostRingHost"
+	host.set_anchors_preset(Control.PRESET_FULL_RECT)
+	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_party_host_ring_layer.add_child(host)
+	_party_host_ring = PARTY_HOST_RING_SCENE.instantiate()
+	host.add_child(_party_host_ring)
+	_party_host_ring.visible = false
+	if get_viewport():
+		get_viewport().size_changed.connect(_position_party_host_ring_overlay)
+	call_deferred("_refresh_party_host_ring_overlay")
+
+
+func _party_host_spectator_active() -> bool:
+	return (
+		Lobby.should_show_party_host_ring()
+		and _game_started
+		and not _game_won
+		and not _game_failed
+		and not _mission_loading_visible
+	)
+
+
+func _party_host_envelope_counts_snapshot() -> Dictionary:
+	var out := {}
+	for pid_v in Lobby.get_session_participant_peer_ids():
+		var pid := int(pid_v)
+		out[pid] = int(_player_envelope_counts.get(pid, _player_envelope_counts.get(str(pid), 0)))
+	return out
+
+
+func _apply_party_host_mission_visibility() -> void:
+	var spectator := _party_host_spectator_active()
+	if _party_host_mission_backdrop != null and is_instance_valid(_party_host_mission_backdrop):
+		_party_host_mission_backdrop.visible = spectator
+	for node in _party_host_world_hide_roots:
+		if node != null and is_instance_valid(node):
+			node.visible = not spectator
+	if _joystick_layer != null and is_instance_valid(_joystick_layer):
+		_joystick_layer.visible = not spectator
+
+
+func _position_party_host_ring_overlay() -> void:
+	if _party_host_ring == null or not is_instance_valid(_party_host_ring):
+		return
+	var vp_size: Vector2 = get_viewport_rect().size
+	var ring_size: Vector2 = _party_host_ring.get_combined_minimum_size()
+	var y: float
+	if _party_host_spectator_active():
+		y = (vp_size.y - ring_size.y) * 0.5
+	else:
+		y = vp_size.y - ring_size.y - LobbyUiStyle.scroll_edge_padding() - 12.0
+	_party_host_ring.position = Vector2(
+		(vp_size.x - ring_size.x) * 0.5,
+		y
+	)
+
+
+func _refresh_party_host_ring_overlay() -> void:
+	if _party_host_ring == null or not is_instance_valid(_party_host_ring):
+		return
+	var show_duty: bool = not Lobby.single_mission_mode
+	var env_counts: Dictionary = {}
+	if _party_host_spectator_active():
+		env_counts = _party_host_envelope_counts_snapshot()
+	Lobby.refresh_party_host_ring(_party_host_ring, show_duty, "", env_counts)
+	_apply_party_host_mission_visibility()
+	if Lobby.should_show_party_host_ring():
+		call_deferred("_position_party_host_ring_overlay")
 
 
 func _is_spawn_position_valid(pos: Vector2) -> bool:

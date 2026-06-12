@@ -13,6 +13,7 @@ const ACTIVE_STAR_COLOR := Color(1.0, 0.95, 0.35, 1.0)
 const ACTIVE_STAR_OUTLINE := Color(0.08, 0.08, 0.08, 0.75)
 const FONT_SCALE := 1.33
 const LABEL_HEIGHT := 24.0 * FONT_SCALE
+const ENVELOPE_LABEL_HEIGHT := 16.0 * FONT_SCALE
 const DRAG_THRESHOLD := 8.0
 
 var peer_id: int = -1
@@ -36,7 +37,8 @@ func setup(
 	slot_index: int = -1,
 	status_line: String = "",
 	label_font_scale_mult: float = 1.0,
-	bubble_size_mult: float = 1.0
+	bubble_size_mult: float = 1.0,
+	envelope_count: int = -1
 ) -> void:
 	_size_mult = bubble_size_mult
 	peer_id = pid
@@ -62,12 +64,15 @@ func setup(
 	var ring_pad: float = CAPTAIN_RING_PAD * _size_mult
 	var ring_width: float = CAPTAIN_RING_WIDTH * _size_mult
 	var label_height: float = LABEL_HEIGHT * label_font_scale_mult
+	var envelope_line_h: float = 0.0
+	if envelope_count >= 0:
+		envelope_line_h = ENVELOPE_LABEL_HEIGHT * label_font_scale_mult
 	var label_w: float = diameter + 32.0 * _size_mult
 	name_label.custom_minimum_size = Vector2(label_w, label_height)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var circle_top: float = ring_width + ring_pad
 	var bubble_w: float = maxf(label_w, name_label.custom_minimum_size.x)
-	var bubble_h: float = circle_top + diameter + ring_pad + ring_width + label_height + 2.0
+	var bubble_h: float = circle_top + diameter + ring_pad + ring_width + label_height + envelope_line_h + 2.0
 	custom_minimum_size = Vector2(bubble_w, bubble_h)
 	size = custom_minimum_size
 	name_label.position = Vector2(
@@ -84,6 +89,28 @@ func setup(
 		)
 	name_label.set_meta(LobbyUiStyle.META_FONT_APPLIED, true)
 	add_child(name_label)
+	if envelope_count >= 0:
+		var envelope_label := Label.new()
+		envelope_label.text = "Envelopes: %d" % envelope_count
+		envelope_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		envelope_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		envelope_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		envelope_label.custom_minimum_size = Vector2(label_w, envelope_line_h)
+		envelope_label.size = envelope_label.custom_minimum_size
+		envelope_label.position = Vector2(
+			(bubble_w - envelope_label.custom_minimum_size.x) * 0.5,
+			name_label.position.y + label_height
+		)
+		envelope_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		LobbyUiStyle.stamp_label(envelope_label)
+		var env_font_size: int = envelope_label.get_theme_font_size("font_size")
+		envelope_label.add_theme_font_size_override(
+			"font_size",
+			maxi(7, int(roundi(float(env_font_size) * label_font_scale_mult * 0.85)))
+		)
+		envelope_label.add_theme_color_override("font_color", Color(0.78, 0.82, 0.9))
+		envelope_label.set_meta(LobbyUiStyle.META_FONT_APPLIED, true)
+		add_child(envelope_label)
 	if order_draggable:
 		if pressed.is_connected(_on_pressed):
 			pressed.disconnect(_on_pressed)

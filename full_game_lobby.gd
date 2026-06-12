@@ -50,7 +50,7 @@ func _ready() -> void:
 	if multiplayer.is_server():
 		# Each time the round lobby is entered, reopen voting for all players.
 		Lobby.reset_full_game_vote_progress()
-		if not Lobby.single_mission_mode and Lobby.players.size() == 4:
+		if not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4:
 			Lobby.reset_full_game_suppressed_peer_for_mission()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
@@ -88,7 +88,7 @@ func _refresh_ui() -> void:
 	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var show_blackmail_take: bool = (
 		not Lobby.single_mission_mode
-		and Lobby.players.size() >= 5
+		and Lobby.get_session_participant_count() >= 5
 		and Lobby.full_game_blackmail_unused
 		and Lobby.players.has(Lobby.full_game_blackmail_holder_peer_id)
 		and int(Lobby.full_game_blackmail_holder_peer_id) == local_pid
@@ -251,7 +251,7 @@ func _on_start_mission_pressed() -> void:
 		var required_now: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
 		status_label.text = "For Round %d with %d players, assign exactly %d Active and %d Support." % [
 			Lobby.full_game_rounds_completed + 1,
-			Lobby.players.size(),
+			Lobby.get_session_participant_count(),
 			int(required_now.get("active", 0)),
 			int(required_now.get("support", 0))
 		]
@@ -302,7 +302,7 @@ func request_start_mission_from_full_game_lobby() -> void:
 
 
 func _is_four_player_full_game() -> bool:
-	return not Lobby.single_mission_mode and Lobby.players.size() == 4
+	return not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4
 
 
 func _has_multiplayer_peer() -> bool:
@@ -327,7 +327,7 @@ func _update_assignment_rule_label() -> void:
 	var required: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
 	assignment_rule_label.text = "Round %d (%d players): Captain must assign exactly %d Active and %d Support. Current: %d Active / %d Support" % [
 		Lobby.full_game_rounds_completed + 1,
-		Lobby.players.size(),
+		Lobby.get_session_participant_count(),
 		int(required.get("active", 0)),
 		int(required.get("support", 0)),
 		active_count,

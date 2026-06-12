@@ -36,6 +36,9 @@ func _ensure_buttons() -> void:
 
 func refresh(local_peer_id: int) -> int:
 	_ensure_buttons()
+	if Lobby.party_lobby_mode and local_peer_id == 1:
+		_set_selected_index(-1, local_peer_id)
+		return -1
 	var idx: int = Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES.find(str(Lobby.player_info.get("color", "Cyan")))
 	if idx < 0:
 		idx = _first_available_color_index(local_peer_id)
@@ -72,17 +75,35 @@ func _set_selected_index(index: int, local_peer_id: int) -> void:
 			if occupant_id != 0:
 				owner_name = Lobby.get_lobby_player_display_name(occupant_id)
 				owner_skill = Lobby.get_lobby_player_skill_level(occupant_id)
-			child.set_color_taken(taken, owner_name, owner_skill, occupant_id == 1)
-			child.set_color_selected(btn_index == index and occupant_id == local_peer_id)
+			var star_occupant: bool = _occupant_gets_roster_star(occupant_id)
+			child.set_color_taken(taken, owner_name, owner_skill, star_occupant)
+			var show_local_selection := btn_index == index and occupant_id == local_peer_id
+			if Lobby.party_lobby_mode and local_peer_id == 1:
+				show_local_selection = false
+			child.set_color_selected(show_local_selection)
 
 
 func _peer_id_for_color(color_name: String) -> int:
 	for k in Lobby.players.keys():
 		var pid: int = int(k)
+		if _should_skip_party_host_on_color_grid(pid):
+			continue
 		var inf: Variant = Lobby.players[k]
 		if inf is Dictionary and str((inf as Dictionary).get("color", "")) == color_name:
 			return pid
 	return 0
+
+
+func _should_skip_party_host_on_color_grid(peer_id: int) -> bool:
+	return Lobby.party_lobby_mode and peer_id == 1
+
+
+func _occupant_gets_roster_star(occupant_id: int) -> bool:
+	if occupant_id == 0:
+		return false
+	if Lobby.party_lobby_mode:
+		return occupant_id == Lobby.party_first_client_peer_id
+	return occupant_id == 1
 
 
 func _on_color_button_pressed(index: int) -> void:
@@ -91,6 +112,8 @@ func _on_color_button_pressed(index: int) -> void:
 	if index < 0 or index >= Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES.size():
 		return
 	var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
+	if Lobby.party_lobby_mode and local_id == 1:
+		return
 	if _is_color_taken_by_another(local_id, Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[index]):
 		return
 	set_selected_index(index, local_id)
@@ -105,6 +128,8 @@ func _owner_display_name_for_color(local_peer_id: int, color_name: String) -> St
 	for k in Lobby.players.keys():
 		var pid: int = int(k)
 		if pid == local_peer_id:
+			continue
+		if _should_skip_party_host_on_color_grid(pid):
 			continue
 		var inf: Variant = Lobby.players[k]
 		if inf is Dictionary and str((inf as Dictionary).get("color", "")) == color_name:

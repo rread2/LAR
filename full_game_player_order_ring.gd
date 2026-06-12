@@ -22,6 +22,7 @@ var _duty_editable: bool = false
 var _order_editable: bool = false
 var _vote_label_mode: String = VOTE_LABEL_NONE
 var _show_view_dial: bool = false
+var _envelope_counts_by_peer: Dictionary = {}
 var _view_rotation_offset: float = 0.0
 var _peer_ids: Array = []
 var _ring_center: Vector2 = Vector2.ZERO
@@ -47,7 +48,8 @@ func refresh(
 	duty_editable: bool = false,
 	order_editable: bool = false,
 	vote_label_mode: String = VOTE_LABEL_NONE,
-	show_view_dial: bool = false
+	show_view_dial: bool = false,
+	envelope_counts_by_peer: Dictionary = {}
 ) -> void:
 	if _drag_bubble != null:
 		_cancel_order_drag()
@@ -56,6 +58,10 @@ func refresh(
 	_order_editable = order_editable
 	_vote_label_mode = vote_label_mode
 	_show_view_dial = show_view_dial
+	_envelope_counts_by_peer = envelope_counts_by_peer.duplicate()
+	_view_rotation_offset = Lobby.local_player_order_ring_view_rotation
+	if not _show_view_dial and Lobby.should_show_party_host_ring():
+		_show_view_dial = true
 	if _bubbles_layer == null:
 		_ready()
 	for child in _bubbles_layer.get_children():
@@ -70,7 +76,10 @@ func refresh(
 	var layout_mult: float = _round_lobby_layout_mult()
 	_ring_radius = maxf(88.0, 30.0 * float(count) + 28.0) * layout_mult
 	var label_height: float = BUBBLE_LABEL_HEIGHT * _bubble_label_font_mult()
-	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * layout_mult + label_height
+	var envelope_line_h: float = 0.0
+	if not _envelope_counts_by_peer.is_empty():
+		envelope_line_h = 16.0 * FONT_SCALE * _bubble_label_font_mult()
+	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * layout_mult + label_height + envelope_line_h
 	custom_minimum_size = Vector2(half_extent * 2.0 + RING_MARGIN, half_extent * 2.0 + RING_MARGIN)
 	size = custom_minimum_size
 	_ring_center = custom_minimum_size * 0.5
@@ -80,6 +89,9 @@ func refresh(
 		var is_active: bool = (
 			Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_MISSION
 		)
+		var envelope_count: int = -1
+		if not _envelope_counts_by_peer.is_empty():
+			envelope_count = int(_envelope_counts_by_peer.get(pid, _envelope_counts_by_peer.get(str(pid), 0)))
 		bubble.setup(
 			pid,
 			Lobby.get_lobby_player_display_name(pid),
@@ -90,7 +102,8 @@ func refresh(
 			i,
 			_vote_status_line_for_peer(pid),
 			_bubble_label_font_mult(),
-			layout_mult
+			layout_mult,
+			envelope_count
 		)
 		bubble.duty_pressed.connect(_on_bubble_duty_pressed)
 		if order_editable:
@@ -167,6 +180,7 @@ func _ensure_view_dial() -> void:
 
 func _on_view_dial_rotation_delta(delta: float) -> void:
 	_view_rotation_offset += delta
+	Lobby.local_player_order_ring_view_rotation = _view_rotation_offset
 	_apply_bubble_layout()
 	if _drag_bubble != null and _drag_from_index >= 0:
 		_apply_preview_layout(_drag_from_index, _drag_preview_to_index)
@@ -239,7 +253,14 @@ func _on_bubble_order_drag_ended(_peer_id: int, _slot_index: int) -> void:
 	if from_index >= 0 and to_index >= 0 and from_index != to_index:
 		player_order_reordered.emit(from_index, to_index)
 	else:
-		refresh(_show_duty_stars, _duty_editable, _order_editable, _vote_label_mode, _show_view_dial)
+		refresh(
+			_show_duty_stars,
+			_duty_editable,
+			_order_editable,
+			_vote_label_mode,
+			_show_view_dial,
+			_envelope_counts_by_peer
+		)
 
 
 func _cancel_order_drag() -> void:

@@ -39,7 +39,7 @@ func _refresh_ui() -> void:
 	round_label.text = "Round %d" % (Lobby.full_game_rounds_completed + 1)
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	captain_history_label.visible = not Lobby.single_mission_mode and Lobby.players.size() == 4
+	captain_history_label.visible = not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
@@ -51,14 +51,14 @@ func _refresh_ui() -> void:
 	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var is_cap: bool = Lobby.is_captain_peer(local_pid)
 	submit_button.visible = is_cap
-	next_captain_label.visible = Lobby.players.size() == 4
-	next_captain_pick_row.visible = is_cap and Lobby.players.size() == 4
+	next_captain_label.visible = Lobby.get_session_participant_count() == 4
+	next_captain_pick_row.visible = is_cap and Lobby.get_session_participant_count() == 4
 	if is_cap:
 		_refresh_next_captain_option()
 		submit_button.disabled = not _is_next_captain_choice_valid()
 		status_label.text = (
 			"Choose the next Captain (someone who has not been Captain yet this cycle), then Submit."
-			if Lobby.players.size() == 4
+			if Lobby.get_session_participant_count() == 4
 			else "Submit when ready to open the full game lobby for this round."
 		)
 	else:
@@ -67,14 +67,14 @@ func _refresh_ui() -> void:
 
 func _refresh_next_captain_option() -> void:
 	var peer_ids: Array = []
-	if Lobby.players.size() == 4:
+	if Lobby.get_session_participant_count() == 4:
 		for pid in Lobby.get_four_player_next_captain_choices():
 			peer_ids.append(int(pid))
 	next_captain_pick_row.setup_players(peer_ids, 0, true)
 
 
 func _is_next_captain_choice_valid() -> bool:
-	if Lobby.players.size() != 4:
+	if Lobby.get_session_participant_count() != 4:
 		return true
 	if next_captain_pick_row.get_player_count() == 0:
 		return false
@@ -92,14 +92,14 @@ func _on_submit_pressed() -> void:
 		get_tree().change_scene_to_file("res://full_game_lobby.tscn")
 		return
 	var successor_id: int = -1
-	if Lobby.players.size() == 4:
+	if Lobby.get_session_participant_count() == 4:
 		successor_id = next_captain_pick_row.get_selected_peer_id()
 		if successor_id < 0 or not Lobby.is_valid_four_player_captain_successor(successor_id):
 			status_label.text = "Choose a valid next Captain before submitting."
 			return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
-			if Lobby.players.size() == 4:
+			if Lobby.get_session_participant_count() == 4:
 				if Lobby.try_apply_four_player_captain_successor(successor_id):
 					Lobby.load_game.rpc("res://full_game_lobby.tscn")
 			else:

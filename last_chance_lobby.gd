@@ -54,7 +54,7 @@ func _refresh_ui() -> void:
 	if player_order_ring != null:
 		player_order_ring.refresh()
 	submit_vote_button.disabled = local_submitted or _hybrid_pick_order.size() != 2
-	var total: int = Lobby.players.size()
+	var total: int = Lobby.get_session_participant_count()
 	var done: int = Lobby.get_full_game_last_chance_submitted_count()
 	if local_submitted:
 		var picks: Array = Lobby.get_full_game_last_chance_hybrid_picks_for_peer(local_id)

@@ -242,7 +242,7 @@ func request_acknowledge_vote_failure() -> void:
 
 
 func _return_to_round_lobby_for_all() -> void:
-	if Lobby.players.size() != 4:
+	if Lobby.get_session_participant_count() != 4:
 		Lobby.advance_full_game_captain_rotation()
 	Lobby.load_game.rpc("res://full_game_lobby.tscn")
 

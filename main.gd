@@ -5,7 +5,10 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var host_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/HostButton
 @onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
 @onready var start_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartButton
+@onready var party_start_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/PartyStartBottomSpacer
+@onready var party_start_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/PartyStartButton
 @onready var join_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/JoinButton
+@onready var join_mode_choice_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/JoinModeChoiceRow
 @onready var join_code_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/JoinCodeLabel
 @onready var join_code_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/JoinCodeEdit
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
@@ -40,6 +43,7 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
 @onready var initial_layout_top_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/InitialLayoutTopSpacer
 @onready var initial_layout_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/InitialLayoutBottomSpacer
+@onready var host_name_section_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/HostNameSectionSpacer
 
 var _last_lobby_sig: int = -1
 var _lobby_live_timer: Timer
@@ -76,6 +80,7 @@ func _ready() -> void:
 
 	host_button.pressed.connect(_on_host_pressed)
 	start_button.pressed.connect(_on_start_pressed)
+	party_start_button.pressed.connect(_on_party_start_pressed)
 	join_button.pressed.connect(_on_join_pressed)
 	name_edit.text_submitted.connect(_on_name_submitted)
 	name_edit.focus_exited.connect(_on_name_focus_exited)
@@ -106,6 +111,7 @@ func _ready() -> void:
 	_setup_difficulty_option()
 	_setup_skill_level_option()
 	_setup_control_scheme_option()
+	_setup_join_mode_option()
 	_refresh_color_options()
 	_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
 	if Lobby.show_round_lobby_on_next_main_load:
@@ -229,6 +235,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			start_button.visible = false
 			join_button.visible = true
 			join_code_edit.visible = true
+			join_mode_choice_row.visible = true
 			if is_instance_valid(join_code_label):
 				join_code_label.visible = false
 			players_label.visible = false
@@ -267,30 +274,25 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_update_start_button_text()
 			join_button.visible = false
 			join_code_edit.visible = false
+			join_mode_choice_row.visible = false
 			if is_instance_valid(join_code_label):
 				join_code_label.visible = true
 			players_label.visible = false
 			player_list.visible = false
 			_set_player_list_bottom_spacer_visible(false)
-			name_label.visible = true
-			name_edit.visible = true
 			game_mode_label.visible = true
 			game_mode_choice_row.visible = true
 			difficulty_label.visible = true
 			difficulty_choice_row.visible = true
-			skill_level_label.visible = true
-			skill_level_choice_row.visible = true
-			control_scheme_label.visible = true
-			control_scheme_choice_row.visible = true
+			_apply_host_profile_section_visibility()
 			_sync_game_mode_from_lobby()
 			_apply_host_game_mode_ui()
 			_sync_difficulty_from_lobby()
-			_sync_skill_level_from_player_info()
-			_sync_control_scheme_from_player_info()
+			if not Lobby.party_lobby_mode:
+				_sync_skill_level_from_player_info()
+				_sync_control_scheme_from_player_info()
 			_update_role_ui_visibility()
 			_update_full_game_status_ui_visibility()
-			color_label.visible = true
-			color_pick_rows.visible = true
 			_refresh_lobby_lists_and_colors()
 			_scroll_lobby_to_top()
 		LobbyState.CLIENT:
@@ -302,6 +304,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			start_button.visible = false
 			join_button.visible = false
 			join_code_edit.visible = false
+			join_mode_choice_row.visible = false
 			if is_instance_valid(join_code_label):
 				join_code_label.visible = false
 			players_label.visible = false
@@ -330,6 +333,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_refresh_lobby_lists_and_colors()
 	_update_color_lobby_hint()
 	_update_mission_record_label()
+	_update_party_start_button_visibility()
 	_update_initial_vertical_layout(state)
 
 
@@ -392,7 +396,7 @@ func _sum_visible_heights(controls: Array) -> float:
 
 
 func _measure_initial_menu_height() -> float:
-	return _sum_visible_heights([title_label, host_button, join_code_edit, join_button])
+	return _sum_visible_heights([title_label, host_button, join_code_edit, join_button, join_mode_choice_row])
 
 
 func _measure_initial_tail_height() -> float:
@@ -446,6 +450,36 @@ func _update_start_button_text() -> void:
 		start_button.text = "Start Game"
 
 
+func _update_party_start_button_visibility() -> void:
+	var show_party_start: bool = (
+		_lobby_state == LobbyState.CLIENT
+		and Lobby.is_local_party_first_client()
+	)
+	if is_instance_valid(party_start_button):
+		party_start_button.visible = show_party_start
+		if show_party_start:
+			_update_start_button_text_on(party_start_button)
+	if is_instance_valid(party_start_bottom_spacer):
+		party_start_bottom_spacer.visible = show_party_start
+		if show_party_start:
+			party_start_bottom_spacer.custom_minimum_size = Vector2(
+				0.0, LobbyUiStyle.scroll_edge_padding()
+			)
+		else:
+			party_start_bottom_spacer.custom_minimum_size = Vector2.ZERO
+
+
+func _update_start_button_text_on(button: Button) -> void:
+	if not is_instance_valid(button):
+		return
+	if Lobby.single_mission_mode:
+		button.text = "Start Game"
+	elif Lobby.full_game_rounds_completed > 0:
+		button.text = "Start New Mission"
+	else:
+		button.text = "Start Game"
+
+
 func _on_lobby_live_poll() -> void:
 	if multiplayer.multiplayer_peer == null:
 		return
@@ -468,9 +502,26 @@ func _refresh_lobby_lists_and_colors() -> void:
 	_refresh_briefcase_carrier_option()
 
 
+func _apply_host_profile_section_visibility() -> void:
+	if _lobby_state != LobbyState.HOSTING or not multiplayer.is_server():
+		return
+	var show_profile := not Lobby.party_lobby_mode
+	name_label.visible = show_profile
+	name_edit.visible = show_profile
+	skill_level_label.visible = show_profile
+	skill_level_choice_row.visible = show_profile
+	control_scheme_label.visible = show_profile
+	control_scheme_choice_row.visible = show_profile
+	color_label.visible = true
+	color_pick_rows.visible = true
+	if is_instance_valid(host_name_section_spacer):
+		host_name_section_spacer.visible = show_profile
+
+
 func _on_lobby_players_updated() -> void:
 	_sync_local_player_info_from_lobby_dict()
 	_refresh_lobby_lists_and_colors()
+	_update_party_start_button_visibility()
 	_last_lobby_sig = Lobby.lobby_players_signature()
 
 
@@ -482,9 +533,10 @@ func _sync_local_player_info_from_lobby_dict() -> void:
 		return
 	# Host keeps `player_info` and `players[1]` as the same reference from create_game.
 	if multiplayer.is_server() and pid == 1:
-		if is_instance_valid(name_edit) and not name_edit.has_focus():
+		if is_instance_valid(name_edit) and not name_edit.has_focus() and not Lobby.party_lobby_mode:
 			_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
-		_sync_control_scheme_from_player_info()
+		if not Lobby.party_lobby_mode:
+			_sync_control_scheme_from_player_info()
 		return
 	var preserved_control_scheme: String = Lobby.normalize_control_scheme(
 		str(Lobby.player_info.get("control_scheme", Lobby.CONTROL_SCHEME_DEFAULT))
@@ -537,6 +589,11 @@ func _setup_control_scheme_option() -> void:
 		labels.append(Lobby.control_scheme_display_name(scheme))
 	control_scheme_choice_row.setup_choices(labels)
 	_sync_control_scheme_from_player_info()
+
+
+func _setup_join_mode_option() -> void:
+	join_mode_choice_row.setup_choices(PackedStringArray(["LAN", "Party"]), LOBBY_SELECTED_YELLOW)
+	join_mode_choice_row.set_selected_index(0)
 
 
 func _sync_control_scheme_from_player_info() -> void:
@@ -695,6 +752,8 @@ func _is_color_taken_by_another_player(local_peer_id: int, color_name: String) -
 		var pid: int = int(k)
 		if pid == self_id:
 			continue
+		if Lobby.party_lobby_mode and pid == 1:
+			continue
 		var inf: Variant = Lobby.players[k]
 		if inf is Dictionary and str((inf as Dictionary).get("color", "")) == color_name:
 			return true
@@ -714,13 +773,18 @@ func _refresh_color_options() -> void:
 	color_pick_rows.set_suppress_signals(true)
 	var idx: int = color_pick_rows.refresh(local_id)
 	color_pick_rows.set_suppress_signals(false)
-	Lobby.player_info["color"] = Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[idx]
+	if Lobby.party_lobby_mode and local_id == 1:
+		return
+	if idx >= 0:
+		Lobby.player_info["color"] = Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[idx]
 
 
 func _on_color_selected(index: int) -> void:
 	if index < 0 or index >= Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES.size():
 		return
 	var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
+	if Lobby.party_lobby_mode and local_id == 1:
+		return
 	if _is_color_taken_by_another_player(local_id, Lobby.PLAYER_CHOOSEABLE_COLOR_NAMES[index]):
 		_reassert_valid_color_selection()
 		return
@@ -905,6 +969,7 @@ func _flush_active_text_fields() -> void:
 func _on_host_pressed() -> void:
 	_maybe_unlock_mobile_audio()
 	await _flush_active_text_fields()
+	var party_mode: bool = join_mode_choice_row.get_selected_index() == 1
 	host_button.disabled = true
 	_clear_connection_log()
 	_append_connection_log("Creating room…")
@@ -916,19 +981,20 @@ func _on_host_pressed() -> void:
 			detail = error_string(err)
 		status_label.text = "Failed to create game: %s" % detail
 		return
+	Lobby.set_party_lobby_mode(party_mode)
 	_set_lobby_state(LobbyState.HOSTING)
 
 
 func _on_start_pressed() -> void:
 	_maybe_unlock_mobile_audio()
-	if Lobby.single_mission_mode:
-		Lobby.load_game.rpc("res://game.tscn")
-	else:
-		Lobby.assign_full_game_primary_states_if_needed()
-		Lobby.assign_full_game_player_order_if_needed()
-		Lobby.assign_full_game_captain_if_needed()
-		Lobby.assign_full_game_mission_states_if_needed()
-		Lobby.load_game.rpc("res://full_game_role_reveal_lobby.tscn")
+	Lobby.start_game_from_host()
+
+
+func _on_party_start_pressed() -> void:
+	_maybe_unlock_mobile_audio()
+	if multiplayer.multiplayer_peer == null or multiplayer.is_server():
+		return
+	Lobby.request_party_start_game.rpc_id(1)
 
 
 func _on_join_pressed() -> void:

@@ -166,6 +166,13 @@ var selected_mission: int = 1
 var lobby_difficulty: String = LOBBY_DIFFICULTY_DEFAULT
 ## True when host selected "Single Mission" in lobby.
 var single_mission_mode: bool = false
+## True when host created the session with Party join mode (host profile/color roster differs).
+var party_lobby_mode: bool = false
+## First non-host client to join a party lobby; may start the game and gets the roster star.
+var party_first_client_peer_id: int = 0
+const PARTY_HOST_PEER_ID := 1
+## Local-only player-order ring dial rotation (radians); persists across lobby scenes in one session.
+var local_player_order_ring_view_rotation: float = 0.0
 ## Number of completed rounds in Full Game mode.
 var full_game_rounds_completed: int = 0
 ## Completed rounds only: each entry is `{ "passed": bool, "active_peer_ids": Array[int] }` (Active duty, not Support).
@@ -389,6 +396,9 @@ func create_game() -> Error:
 	selected_mission = 1
 	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
 	single_mission_mode = false
+	party_lobby_mode = false
+	party_first_client_peer_id = 0
+	local_player_order_ring_view_rotation = 0.0
 	full_game_rounds_completed = 0
 	full_game_round_activity_history.clear()
 	show_round_lobby_on_next_main_load = false
@@ -536,7 +546,7 @@ func request_continue_full_game_from_captain_chooses_lobby(next_captain_peer_id:
 	var sender_id: int = multiplayer.get_remote_sender_id()
 	if not is_captain_peer(sender_id):
 		return
-	if players.size() != 4:
+	if get_session_participant_count() != 4:
 		load_game.rpc("res://full_game_lobby.tscn")
 		return
 	if not try_apply_four_player_captain_successor(int(next_captain_peer_id)):
@@ -546,16 +556,22 @@ func request_continue_full_game_from_captain_chooses_lobby(next_captain_peer_id:
 
 @rpc("any_peer", "call_local", "reliable")
 func player_loaded() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	if not is_session_participant(sender_id):
+		return
+	players_loaded += 1
 	print("player_loaded")
-	if multiplayer.is_server():
-		players_loaded += 1
-		print("players_loaded: ", players_loaded)
-		print("players.size(): ", players.size())
-		if players_loaded == players.size():
-			var scene := get_tree().current_scene
-			if scene != null and scene.has_method("start_game"):
-				scene.start_game.rpc()
-			players_loaded = 0
+	print("players_loaded: ", players_loaded)
+	print("session participants: ", get_session_participant_count())
+	if players_loaded >= get_session_participant_count():
+		var scene := get_tree().current_scene
+		if scene != null and scene.has_method("start_game"):
+			scene.start_game.rpc()
+		players_loaded = 0
 
 
 func _on_player_connected(id: int) -> void:
@@ -629,11 +645,12 @@ func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -
 		info["color"] = _assign_unique_color_for_peer(new_player_id, str(info.get("color", "Cyan")))
 	players[new_player_id] = info
 	if multiplayer.is_server() and not primary_states_by_peer.is_empty():
-		if not primary_states_by_peer.has(new_player_id):
+		if not is_party_host_peer(new_player_id) and not primary_states_by_peer.has(new_player_id):
 			_set_primary_state_for_peer(new_player_id, _random_primary_state())
-		_send_primary_state_to_peer(new_player_id)
-		_send_hybrid_team_roster_to_peer(new_player_id)
-		_broadcast_hybrid_team_rosters_if_needed()
+		if not is_party_host_peer(new_player_id):
+			_send_primary_state_to_peer(new_player_id)
+			_send_hybrid_team_roster_to_peer(new_player_id)
+			_broadcast_hybrid_team_rosters_if_needed()
 	if multiplayer.is_server() and not full_game_player_order.is_empty():
 		if not full_game_player_order.has(new_player_id):
 			full_game_player_order.append(new_player_id)
@@ -678,6 +695,7 @@ func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -
 		)
 	player_connected.emit(new_player_id, info)
 	if multiplayer.is_server():
+		_ensure_party_first_client_on_host()
 		lobby_players_updated.emit()
 		_broadcast_lobby_to_remote_peers()
 		_lobby_net_log("host roster now %s" % str(players.keys()))
@@ -755,6 +773,7 @@ func _on_player_disconnected(id: int) -> void:
 			_broadcast_full_game_cloak_state()
 	player_disconnected.emit(id)
 	if multiplayer.is_server():
+		_ensure_party_first_client_on_host()
 		lobby_players_updated.emit()
 		_broadcast_lobby_to_remote_peers()
 
@@ -916,9 +935,137 @@ func _assign_unique_color_for_peer(peer_id: int, requested_color: String) -> Str
 func broadcast_lobby_from_host() -> void:
 	if not multiplayer.is_server():
 		return
-	player_info["color"] = _assign_unique_color_for_peer(1, str(player_info.get("color", "Cyan")))
+	if party_lobby_mode:
+		_clear_party_host_color()
+	else:
+		player_info["color"] = _assign_unique_color_for_peer(1, str(player_info.get("color", "Cyan")))
 	lobby_players_updated.emit()
 	_broadcast_lobby_to_remote_peers()
+
+
+func _clear_party_host_color() -> void:
+	player_info["color"] = ""
+	if players.has(1) and players[1] is Dictionary:
+		(players[1] as Dictionary)["color"] = ""
+
+
+func _lowest_client_peer_id() -> int:
+	var best: int = 0
+	for pid in players.keys():
+		var id: int = int(pid)
+		if id == 1:
+			continue
+		if best == 0 or id < best:
+			best = id
+	return best
+
+
+func _ensure_party_first_client_on_host() -> void:
+	if not multiplayer.is_server():
+		return
+	var next_id: int = 0
+	if party_lobby_mode:
+		next_id = _lowest_client_peer_id()
+	if next_id == party_first_client_peer_id:
+		return
+	party_first_client_peer_id = next_id
+	relay_party_first_client_peer_id.rpc(next_id)
+
+
+func is_local_party_first_client() -> bool:
+	if not party_lobby_mode or party_first_client_peer_id == 0:
+		return false
+	if multiplayer.multiplayer_peer == null:
+		return false
+	return multiplayer.get_unique_id() == party_first_client_peer_id
+
+
+func is_party_host_peer(peer_id: int) -> bool:
+	return party_lobby_mode and int(peer_id) == PARTY_HOST_PEER_ID
+
+
+func is_session_participant(peer_id: int) -> bool:
+	return players.has(peer_id) and not is_party_host_peer(peer_id)
+
+
+func get_session_participant_peer_ids() -> Array:
+	var ids: Array = []
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if is_session_participant(pid):
+			ids.append(pid)
+	ids.sort()
+	return ids
+
+
+func get_session_participant_count() -> int:
+	return get_session_participant_peer_ids().size()
+
+
+func should_show_party_host_ring() -> bool:
+	return (
+		party_lobby_mode
+		and multiplayer.multiplayer_peer != null
+		and multiplayer.is_server()
+	)
+
+
+func refresh_party_host_ring(
+	ring: Node,
+	show_duty_stars: bool = false,
+	vote_label_mode: String = "",
+	envelope_counts_by_peer: Dictionary = {}
+) -> void:
+	if ring == null:
+		return
+	if not should_show_party_host_ring():
+		ring.visible = false
+		return
+	ring.visible = true
+	if ring.has_method("refresh"):
+		ring.refresh(show_duty_stars, false, false, vote_label_mode, true, envelope_counts_by_peer)
+
+
+func _purge_party_host_from_session_rosters() -> void:
+	if not party_lobby_mode:
+		return
+	var host_id: int = PARTY_HOST_PEER_ID
+	var order_idx: int = full_game_player_order.find(host_id)
+	if order_idx >= 0:
+		full_game_player_order.remove_at(order_idx)
+	full_game_mission_states_by_peer.erase(host_id)
+	full_game_vote_submitted_by_peer.erase(host_id)
+	full_game_vote_choice_by_peer.erase(host_id)
+	primary_states_by_peer.erase(host_id)
+	if captain_peer_id == host_id:
+		captain_peer_id = 0
+	if initial_full_game_captain_peer_id == host_id:
+		initial_full_game_captain_peer_id = 0
+
+
+@rpc("any_peer", "reliable")
+func request_party_start_game() -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode:
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id != party_first_client_peer_id:
+		return
+	start_game_from_host()
+
+
+func start_game_from_host() -> void:
+	if not multiplayer.is_server():
+		return
+	if single_mission_mode:
+		load_game.rpc("res://game.tscn")
+	else:
+		assign_full_game_primary_states_if_needed()
+		assign_full_game_player_order_if_needed()
+		assign_full_game_captain_if_needed()
+		assign_full_game_mission_states_if_needed()
+		load_game.rpc("res://full_game_role_reveal_lobby.tscn")
 
 
 ## After editing `player_info` in the lobby (e.g. color), push to the session so `players` stays in sync everywhere.
@@ -975,6 +1122,9 @@ func _on_server_disconnected() -> void:
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
 	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
+	party_lobby_mode = false
+	party_first_client_peer_id = 0
+	local_player_order_ring_view_rotation = 0.0
 	server_disconnected.emit()
 
 
@@ -997,7 +1147,7 @@ func is_basic_hybrid_primary_state(state_name: String) -> bool:
 
 
 func is_peer_suppressed_basic_hybrid(peer_id: int) -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return false
 	if int(full_game_suppressed_peer_id) != int(peer_id):
 		return false
@@ -1006,13 +1156,13 @@ func is_peer_suppressed_basic_hybrid(peer_id: int) -> bool:
 
 func is_full_game_four_player_suppressed_target_valid(peer_id: int) -> bool:
 	var pid: int = int(peer_id)
-	if pid == 0 or not players.has(pid):
+	if pid == 0 or not is_session_participant(pid):
 		return false
 	return get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_MISSION
 
 
 func is_full_game_suppressed_pick_valid() -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return true
 	var sid: int = int(full_game_suppressed_peer_id)
 	return sid != 0 and is_full_game_four_player_suppressed_target_valid(sid)
@@ -1031,6 +1181,10 @@ func _set_primary_state_for_peer(peer_id: int, state_name: String) -> void:
 
 
 func get_primary_state_for_peer(peer_id: int) -> String:
+	if is_party_host_peer(peer_id):
+		return ""
+	if not primary_states_by_peer.has(peer_id):
+		return PRIMARY_STATE_HUMAN
 	var state_name: String = str(primary_states_by_peer.get(peer_id, PRIMARY_STATE_HUMAN)).strip_edges()
 	if not _is_valid_primary_state(state_name):
 		return PRIMARY_STATE_HUMAN
@@ -1038,6 +1192,8 @@ func get_primary_state_for_peer(peer_id: int) -> String:
 
 
 func get_local_primary_state() -> String:
+	if should_show_party_host_ring():
+		return ""
 	var s: String = str(local_primary_state).strip_edges()
 	if not _is_valid_primary_state(s):
 		return PRIMARY_STATE_HUMAN
@@ -1049,7 +1205,7 @@ func assign_full_game_primary_states_if_needed() -> void:
 		return
 	if not primary_states_by_peer.is_empty():
 		return
-	var peer_ids := players.keys()
+	var peer_ids := get_session_participant_peer_ids()
 	peer_ids.sort()
 	if peer_ids.size() == 4:
 		# Two Human, one Hybrid Basic, one Hybrid Elite (order randomized among peers).
@@ -1083,6 +1239,8 @@ func assign_full_game_primary_states_if_needed() -> void:
 	for pid_v in peer_ids:
 		_send_primary_state_to_peer(int(pid_v))
 	_broadcast_hybrid_team_rosters_if_needed()
+	if party_lobby_mode:
+		primary_states_by_peer.erase(PARTY_HOST_PEER_ID)
 
 
 func is_full_game_pre_first_mission() -> bool:
@@ -1232,7 +1390,7 @@ func assign_full_game_player_order_if_needed() -> void:
 		return
 	if not full_game_player_order.is_empty():
 		return
-	var peer_ids := players.keys()
+	var peer_ids := get_session_participant_peer_ids()
 	peer_ids.sort_custom(func(a, b):
 		var name_a: String = _player_display_name_for_order(int(a)).to_lower()
 		var name_b: String = _player_display_name_for_order(int(b)).to_lower()
@@ -1314,7 +1472,7 @@ func get_full_game_mission_state_for_peer(peer_id: int) -> String:
 
 
 func is_five_player_round_duty_rule_required() -> bool:
-	var player_count: int = players.size()
+	var player_count: int = get_session_participant_count()
 	return (
 		not single_mission_mode
 		and (
@@ -1392,7 +1550,7 @@ func is_five_player_round_duty_rule_required() -> bool:
 func get_full_game_duty_state_counts() -> Dictionary:
 	var active_count: int = 0
 	var support_count: int = 0
-	for pid_v in players.keys():
+	for pid_v in get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		if get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_SUPPORT:
 			support_count += 1
@@ -1405,7 +1563,7 @@ func get_full_game_duty_state_counts() -> Dictionary:
 
 
 func get_five_player_required_active_support_counts_for_current_round() -> Dictionary:
-	var player_count: int = players.size()
+	var player_count: int = get_session_participant_count()
 	if player_count == 4:
 		if full_game_rounds_completed == 0 or full_game_rounds_completed == 2:
 			return {"active": 2, "support": 2}
@@ -1510,7 +1668,7 @@ func set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: Stri
 
 
 func _clear_four_player_suppressed_if_peer_no_longer_active() -> void:
-	if not multiplayer.is_server() or single_mission_mode or players.size() != 4:
+	if not multiplayer.is_server() or single_mission_mode or get_session_participant_count() != 4:
 		return
 	var sid: int = int(full_game_suppressed_peer_id)
 	if sid == 0:
@@ -1551,7 +1709,7 @@ func reset_full_game_suppressed_peer_for_mission() -> void:
 func set_full_game_suppressed_peer_for_mission(peer_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return
 	var pid: int = int(peer_id)
 	if pid != 0:
@@ -1616,20 +1774,21 @@ func get_full_game_vote_choice(peer_id: int) -> String:
 
 func get_full_game_vote_submitted_count() -> int:
 	var count: int = 0
-	for pid_v in players.keys():
+	for pid_v in get_session_participant_peer_ids():
 		if is_full_game_vote_submitted(int(pid_v)):
 			count += 1
 	return count
 
 
 func get_full_game_vote_total_count() -> int:
-	return players.size()
+	return get_session_participant_count()
 
 
 func _all_full_game_votes_submitted() -> bool:
-	if players.is_empty():
+	var participant_ids: Array = get_session_participant_peer_ids()
+	if participant_ids.is_empty():
 		return false
-	for pid_v in players.keys():
+	for pid_v in participant_ids:
 		var pid: int = int(pid_v)
 		if not bool(full_game_vote_submitted_by_peer.get(pid, false)):
 			return false
@@ -1912,7 +2071,7 @@ func _append_full_game_captain_milestone(peer_id: int) -> void:
 	if not full_game_captain_history.is_empty() and int(full_game_captain_history[-1]) == p:
 		return
 	full_game_captain_history.append(p)
-	if players.size() == 4:
+	if get_session_participant_count() == 4:
 		full_game_captain_term_served[p] = true
 	_broadcast_full_game_captain_history()
 
@@ -1975,7 +2134,7 @@ func get_four_player_next_captain_choices() -> Array[int]:
 
 
 func is_valid_four_player_captain_successor(successor_peer_id: int) -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return false
 	var s: int = int(successor_peer_id)
 	if s == 0 or not players.has(s):
@@ -1986,7 +2145,7 @@ func is_valid_four_player_captain_successor(successor_peer_id: int) -> bool:
 
 
 func try_apply_four_player_captain_successor(successor_peer_id: int) -> bool:
-	if not multiplayer.is_server() or single_mission_mode or players.size() != 4:
+	if not multiplayer.is_server() or single_mission_mode or get_session_participant_count() != 4:
 		return false
 	var successor: int = int(successor_peer_id)
 	if not is_valid_four_player_captain_successor(successor):
@@ -2002,7 +2161,7 @@ func try_apply_four_player_captain_successor(successor_peer_id: int) -> bool:
 
 ## Four-player: after two failed rounds with no mission passed yet, if the first two captains were both Hybrids, Humans win (early end).
 func should_four_player_two_failures_two_hybrid_captains_humans_win() -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return false
 	if missions_failed_count != 2 or missions_passed_count != 0:
 		return false
@@ -2017,7 +2176,7 @@ func should_four_player_two_failures_two_hybrid_captains_humans_win() -> bool:
 
 ## Four-player full game: after the second mission failure, go to Last Chance unless the early Humans-win rule applies.
 func should_four_player_last_chance_after_two_failures() -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return false
 	if missions_failed_count != 2:
 		return false
@@ -2094,7 +2253,7 @@ func _all_full_game_last_chance_submitted() -> bool:
 
 ## Four-player Last Chance: Humans win if both Human players each named exactly the two Hybrid players; otherwise Hybrids win.
 func _last_chance_vote_results_in_humans_win() -> bool:
-	if single_mission_mode or players.size() != 4:
+	if single_mission_mode or get_session_participant_count() != 4:
 		return false
 	var hybrid_peers: Array = []
 	var human_peers: Array = []
@@ -2340,7 +2499,7 @@ func _sync_after_mission_blackmail_state_to_peer(peer_id: int) -> void:
 func _apply_blackmail_take_captain_title_as_server(holder_peer_id: int) -> void:
 	if not multiplayer.is_server() or single_mission_mode:
 		return
-	if players.size() < 5:
+	if get_session_participant_count() < 5:
 		return
 	var h: int = int(holder_peer_id)
 	if h == 0 or not players.has(h):
@@ -2390,7 +2549,7 @@ func reset_after_mission_recount_for_current_lobby() -> void:
 
 
 func full_game_recount_overturn_available_for_peer(peer_id: int) -> bool:
-	if single_mission_mode or players.size() < 5:
+	if single_mission_mode or get_session_participant_count() < 5:
 		return false
 	if full_game_recount_overturn_used:
 		return false
@@ -2532,7 +2691,7 @@ func mark_vote_results_consumed_for_mission_start() -> void:
 func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
 	if not multiplayer.is_server() or single_mission_mode:
 		return
-	if players.size() < 5:
+	if get_session_participant_count() < 5:
 		return
 	var h: int = int(holder_peer_id)
 	if h == 0 or not players.has(h):
@@ -2556,7 +2715,7 @@ func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
 		_reveal_primary_states_for_final_results()
 		load_game.rpc("res://final_results_lobby.tscn")
 		return
-	if players.size() != 4:
+	if get_session_participant_count() != 4:
 		advance_full_game_captain_rotation()
 	load_game.rpc("res://full_game_lobby.tscn")
 
@@ -3959,10 +4118,10 @@ func get_full_game_ordered_peer_ids() -> Array:
 	var ordered: Array = []
 	for pid_v in full_game_player_order:
 		var pid: int = int(pid_v)
-		if players.has(pid):
+		if is_session_participant(pid):
 			ordered.append(pid)
 	var missing: Array = []
-	for pid_v in players.keys():
+	for pid_v in get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		if not ordered.has(pid):
 			missing.append(pid)
@@ -4251,6 +4410,8 @@ func request_submit_full_game_last_chance_vote(hybrid_a: int, hybrid_b: int) -> 
 
 
 func _send_primary_state_to_peer(peer_id: int) -> void:
+	if is_party_host_peer(peer_id):
+		return
 	var state_name: String = get_primary_state_for_peer(peer_id)
 	if peer_id == 1:
 		relay_primary_state(state_name)
@@ -4300,6 +4461,22 @@ func request_hybrid_team_roster_snapshot() -> void:
 
 
 @rpc("any_peer", "reliable")
+func relay_party_lobby_mode(enabled: bool) -> void:
+	party_lobby_mode = enabled
+	if enabled and multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		MusicManager.stop_all()
+	if not enabled:
+		party_first_client_peer_id = 0
+	lobby_players_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_party_first_client_peer_id(peer_id: int) -> void:
+	party_first_client_peer_id = int(peer_id)
+	lobby_players_updated.emit()
+
+
+@rpc("any_peer", "reliable")
 func relay_single_mission_mode(enabled: bool) -> void:
 	single_mission_mode = enabled
 	game_mode_updated.emit(single_mission_mode)
@@ -4313,6 +4490,8 @@ func request_game_mode_snapshot(for_peer_id: int = 0) -> void:
 	if requester == 0:
 		return
 	relay_single_mission_mode.rpc_id(requester, single_mission_mode)
+	relay_party_lobby_mode.rpc_id(requester, party_lobby_mode)
+	relay_party_first_client_peer_id.rpc_id(requester, party_first_client_peer_id)
 
 
 @rpc("any_peer", "reliable")
@@ -4431,6 +4610,25 @@ func set_single_mission_mode(enabled: bool) -> void:
 	relay_single_mission_mode.rpc(single_mission_mode)
 
 
+func set_party_lobby_mode(enabled: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if party_lobby_mode == enabled:
+		return
+	party_lobby_mode = enabled
+	if enabled:
+		_clear_party_host_color()
+		_purge_party_host_from_session_rosters()
+		_ensure_party_first_client_on_host()
+	else:
+		party_first_client_peer_id = 0
+		relay_party_first_client_peer_id.rpc(0)
+	relay_party_lobby_mode.rpc(enabled)
+	lobby_players_updated.emit()
+	if enabled:
+		_broadcast_lobby_to_remote_peers()
+
+
 func is_sidescroll_mission_id(mission_id: int = -1) -> bool:
 	var m: int = selected_mission if mission_id < 0 else mission_id
 	return int(m) == 4
@@ -4468,7 +4666,7 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 	if single_mission_mode:
 		return
 	var active_peer_ids: Array = []
-	for pid_v in players.keys():
+	for pid_v in get_session_participant_peer_ids():
 		var pid: int = int(pid_v)
 		if get_full_game_mission_state_for_peer(pid) == FULL_GAME_MISSION_STATE_MISSION:
 			active_peer_ids.append(pid)
@@ -4481,7 +4679,7 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 	if full_game_rounds_completed == 0:
 		_clear_hybrid_team_rosters_for_all_peers()
 	full_game_rounds_completed += 1
-	if players.size() != 4:
+	if get_session_participant_count() != 4:
 		advance_full_game_captain_rotation()
 	if mission_passed:
 		set_selected_mission((selected_mission % 4) + 1)

@@ -74,6 +74,15 @@ func is_audio_unlocked() -> bool:
 	return _audio_unlocked
 
 
+## In party mode only the host machine plays background/chase music; clients use SFX only.
+func local_should_play_music() -> bool:
+	if not Lobby.party_lobby_mode:
+		return true
+	if multiplayer.multiplayer_peer == null:
+		return false
+	return multiplayer.is_server()
+
+
 func sync_unlock_prompt() -> void:
 	if not _gesture_unlock_required() or _audio_unlocked:
 		_remove_unlock_prompt()
@@ -172,6 +181,10 @@ func unlock_from_user_gesture() -> void:
 		AudioServer.set_bus_mute(master_idx, false)
 	_audio_unlocked = true
 	_remove_unlock_prompt()
+	if not local_should_play_music():
+		_pending_ambient = false
+		_pending_chase = false
+		return
 	if _pending_chase:
 		play_chase()
 	else:
@@ -190,6 +203,10 @@ func _ensure_playback_allowed() -> bool:
 
 
 func play_ambient() -> void:
+	if not local_should_play_music():
+		_ambient_playback_requested = false
+		_pending_ambient = false
+		return
 	_ambient_playback_requested = true
 	if not _ensure_playback_allowed():
 		_pending_ambient = true
@@ -204,6 +221,9 @@ func play_ambient() -> void:
 
 
 func play_chase() -> void:
+	if not local_should_play_music():
+		_pending_chase = false
+		return
 	if not _ensure_playback_allowed():
 		_pending_chase = true
 		_pending_ambient = false

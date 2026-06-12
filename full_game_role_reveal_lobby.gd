@@ -1,6 +1,7 @@
 extends Control
 
 const REVEAL_DURATION_SEC := 8.0
+const PARTY_HOST_REVEAL_MESSAGE := "Look on your devices for your role. Keep it a secret."
 
 @onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
 @onready var role_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/RoleLabel
@@ -24,6 +25,8 @@ func _ready() -> void:
 func _request_reveal_data() -> void:
 	if not _has_multiplayer_peer():
 		return
+	if _is_party_host_reveal_view():
+		return
 	if multiplayer.is_server():
 		Lobby.refresh_local_other_hybrid_roster()
 	else:
@@ -39,6 +42,8 @@ func _exit_tree() -> void:
 
 
 func _run_countdown_display() -> void:
+	if _is_party_host_reveal_view():
+		return
 	var remaining_sec: float = REVEAL_DURATION_SEC
 	while remaining_sec > 0.0:
 		if not is_inside_tree():
@@ -59,6 +64,14 @@ func _schedule_transition() -> void:
 
 
 func _refresh_ui() -> void:
+	if _is_party_host_reveal_view():
+		title_label.visible = false
+		role_label.text = PARTY_HOST_REVEAL_MESSAGE
+		other_hybrids_section.visible = false
+		countdown_label.visible = false
+		return
+	title_label.visible = true
+	countdown_label.visible = true
 	title_label.text = "Your Role"
 	role_label.text = _local_role_display_text()
 	_refresh_other_hybrids_ui()
@@ -84,6 +97,10 @@ func _on_primary_state_updated(_state_name: String) -> void:
 
 func _on_hybrid_team_roster_updated() -> void:
 	call_deferred("_refresh_other_hybrids_ui")
+
+
+func _is_party_host_reveal_view() -> bool:
+	return Lobby.should_show_party_host_ring()
 
 
 func _has_multiplayer_peer() -> bool:

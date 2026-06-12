@@ -238,7 +238,7 @@ func _sidescroll_climbing_input() -> bool:
 
 
 func _is_suppressed_basic_hybrid_hybrid_inputs_disabled() -> bool:
-	if Lobby.single_mission_mode or Lobby.players.size() != 4:
+	if Lobby.single_mission_mode or Lobby.get_session_participant_count() != 4:
 		return false
 	if int(Lobby.full_game_suppressed_peer_id) != int(name):
 		return false

@@ -218,6 +218,17 @@ size_flags_horizontal = 4
 alignment = 1
 theme_override_constants/separation = 8
 
+[node name="PartyStartButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 93)
+layout_mode = 2
+size_flags_horizontal = 4
+text = "Start Game"
+visible = false
+
+[node name="PartyStartBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
 [node name="HostButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
@@ -243,6 +254,13 @@ custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
 size_flags_horizontal = 4
 text = "Join Game"
+
+[node name="JoinModeChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
+script = ExtResource("2_choice_row")
 
 [node name="InitialLayoutBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2

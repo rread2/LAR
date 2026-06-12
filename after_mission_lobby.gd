@@ -810,7 +810,7 @@ func _refresh_envelope_mission_section() -> void:
 
 
 func _refresh_after_mission_items() -> void:
-	var n: int = Lobby.players.size()
+	var n: int = Lobby.get_session_participant_count()
 	var show_items: bool = n >= 5 and n <= 10
 	after_mission_items_title.visible = show_items
 	after_mission_selected_label.visible = show_items
