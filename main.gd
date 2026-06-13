@@ -889,7 +889,12 @@ func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void
 
 func _update_role_ui_visibility() -> void:
 	var is_in_lobby: bool = multiplayer.multiplayer_peer != null
-	var show_role: bool = is_in_lobby and Lobby.single_mission_mode
+	var is_party_host: bool = (
+		is_in_lobby
+		and Lobby.party_lobby_mode
+		and multiplayer.is_server()
+	)
+	var show_role: bool = is_in_lobby and Lobby.single_mission_mode and not is_party_host
 	role_label.visible = show_role
 	role_choice_row.visible = show_role
 	if show_role:

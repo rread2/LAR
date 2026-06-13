@@ -162,9 +162,9 @@ const GUARDS_SPAWN_NEAR_FINISH := 2
 ## Near-finish band: blend random picks toward goal center (0 = uniform in band, 1 = at goal).
 const GUARD_SPAWN_NEAR_FINISH_GOAL_PULL := 0.06
 ## Top-down (missions 1–3): share of grid guards assigned to the end X band (rest spread across full width).
-const TOPDOWN_GUARD_SPAWN_END_FRAC := 0.28
+const TOPDOWN_GUARD_SPAWN_END_FRAC := 0.15
 ## Geographic width of the finish spawn band as a fraction of LEVEL_PATROL span.
-const TOPDOWN_GUARD_SPAWN_END_X_BAND := 0.22
+const TOPDOWN_GUARD_SPAWN_END_X_BAND := 0.33
 const TOPDOWN_GUARD_PATROL_END_X_CHANCE := 0.28
 const SIDESCROLL_GUARD_SPAWN_CENTER_TO_GOAL_NUDGE := 55.0
 
@@ -5577,14 +5577,31 @@ func _party_host_envelope_counts_snapshot() -> Dictionary:
 
 
 func _apply_party_host_mission_visibility() -> void:
+	# Only the party host uses spectator hiding; clients must not run this or they
+	# force level_sidescroll visible and draw its dark backdrop over the top-down map.
+	if not Lobby.should_show_party_host_ring():
+		return
 	var spectator := _party_host_spectator_active()
 	if _party_host_mission_backdrop != null and is_instance_valid(_party_host_mission_backdrop):
 		_party_host_mission_backdrop.visible = spectator
+	if spectator:
+		for node in _party_host_world_hide_roots:
+			if node != null and is_instance_valid(node):
+				node.visible = false
+		if _joystick_layer != null and is_instance_valid(_joystick_layer):
+			_joystick_layer.visible = false
+		return
+	_refresh_local_level_visibility()
+	_refresh_player_visibility_for_local_client()
+	_refresh_npc_visibility_for_local_client()
 	for node in _party_host_world_hide_roots:
-		if node != null and is_instance_valid(node):
-			node.visible = not spectator
+		if node == null or not is_instance_valid(node):
+			continue
+		if node == level or node == level_sidescroll or node == fog_layer:
+			continue
+		node.visible = true
 	if _joystick_layer != null and is_instance_valid(_joystick_layer):
-		_joystick_layer.visible = not spectator
+		_joystick_layer.visible = true
 
 
 func _position_party_host_ring_overlay() -> void:
@@ -5604,6 +5621,8 @@ func _position_party_host_ring_overlay() -> void:
 
 
 func _refresh_party_host_ring_overlay() -> void:
+	if not Lobby.should_show_party_host_ring():
+		return
 	if _party_host_ring == null or not is_instance_valid(_party_host_ring):
 		return
 	var show_duty: bool = not Lobby.single_mission_mode
@@ -5612,8 +5631,7 @@ func _refresh_party_host_ring_overlay() -> void:
 		env_counts = _party_host_envelope_counts_snapshot()
 	Lobby.refresh_party_host_ring(_party_host_ring, show_duty, "", env_counts)
 	_apply_party_host_mission_visibility()
-	if Lobby.should_show_party_host_ring():
-		call_deferred("_position_party_host_ring_overlay")
+	call_deferred("_position_party_host_ring_overlay")
 
 
 func _is_spawn_position_valid(pos: Vector2) -> bool:

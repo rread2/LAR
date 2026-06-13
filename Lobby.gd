@@ -90,18 +90,18 @@ const FULL_GAME_MISSION_STATE_SUPPORT := "Support"
 const PLAYER_COLOR_NAMES: PackedStringArray = [
 	"Cyan", "Magenta", "Olive", "Black", "White",
 	"Blue", "Green", "Pink", "Brown", "Lavender",
-	"Orange", "Red", "Yellow",
+	"Orange", "Red",
 ]
-## Subset of PLAYER_COLOR_NAMES shown in the lobby color picker (Black/White/Magenta excluded).
+## Subset of PLAYER_COLOR_NAMES shown in the lobby color picker (White/Magenta excluded).
 const PLAYER_CHOOSEABLE_COLOR_NAMES: PackedStringArray = [
 	"Cyan", "Olive", "Blue", "Green", "Pink",
-	"Brown", "Lavender", "Orange", "Red", "Yellow",
+	"Brown", "Lavender", "Orange", "Red", "Black",
 ]
 ## Must match player.gd PLAYER_COLORS.
 const LOBBY_PLAYER_COLORS: Dictionary = {
 	"Cyan": Color(0.2, 0.85, 0.9),
 	"Magenta": Color(0.9, 0.2, 0.85),
-	"Olive": Color(0.5, 0.5, 0.15),
+	"Olive": Color(0.34, 0.36, 0.09),
 	"Black": Color(0.05, 0.05, 0.05),
 	"White": Color(0.95, 0.95, 0.95),
 	"Blue": Color(0.2, 0.45, 0.95),

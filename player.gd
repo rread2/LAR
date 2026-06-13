@@ -18,7 +18,7 @@ const PLAYER_SIZE := 16.0
 const PLAYER_COLORS := {
 	"Cyan": Color(0.2, 0.85, 0.9),
 	"Magenta": Color(0.9, 0.2, 0.85),
-	"Olive": Color(0.5, 0.5, 0.15),
+	"Olive": Color(0.34, 0.36, 0.09),
 	"Black": Color(0.05, 0.05, 0.05),
 	"White": Color(0.95, 0.95, 0.95),
 	"Blue": Color(0.2, 0.45, 0.95),
@@ -42,6 +42,8 @@ const ROLE_HUMAN_MISSION := "Human - Active"
 const ROLE_HUMAN_SUPPORT := "Human - Support"
 const ROLE_HYBRID_MISSION := "Hybrid - Active"
 const ROLE_HYBRID_SUPPORT := "Hybrid - Support"
+const ACTIVE_DUTY_OUTLINE_COLOR := Color(1.0, 0.84, 0.12, 1.0)
+const ACTIVE_DUTY_OUTLINE_EXPAND := 2.25
 
 enum PlayerOriginState { HUMAN, HYBRID }
 enum PlayerDutyState { MISSION, SUPPORT }
@@ -49,7 +51,7 @@ enum PlayerDutyState { MISSION, SUPPORT }
 var strikes: int = 0
 var immune_until_msec: int = 0
 var eliminated: bool = false
-# Synced from server; guard eliminates when strikes >= this (skill level base, +5 per P press)
+# Synced from server; guard eliminates when strikes >= this (skill level base)
 var elimination_strike_threshold: int = 3
 var player_color: Color = PLAYER_COLOR
 var _lobby_color_name: String = "Cyan"
@@ -137,23 +139,30 @@ func _draw() -> void:
 		color = _immune_display_color(now_m, remaining)
 	else:
 		color = player_color
-	# Side-view person: head, torso, arms, legs
-	# Head
-	draw_circle(Vector2(0.0, -10.0), 6.0, color)
-	# Torso (shoulders to hips)
+	if _should_show_active_duty_outline():
+		_draw_player_body(ACTIVE_DUTY_OUTLINE_COLOR, ACTIVE_DUTY_OUTLINE_EXPAND)
+	_draw_player_body(color, 0.0)
+
+
+func _should_show_active_duty_outline() -> bool:
+	return not eliminated and duty_state == PlayerDutyState.MISSION
+
+
+func _draw_player_body(color: Color, expand: float) -> void:
+	# Cosmetic only (_draw); collision stays on CollisionShape2D.
+	var head_r: float = 6.0 + expand
+	draw_circle(Vector2(0.0, -10.0), head_r, color)
 	var torso := PackedVector2Array([
-		Vector2(-5.0, -4.0),
-		Vector2(5.0, -4.0),
-		Vector2(6.0, 8.0),
-		Vector2(-6.0, 8.0)
+		Vector2(-5.0 - expand, -4.0 - expand * 0.45),
+		Vector2(5.0 + expand, -4.0 - expand * 0.45),
+		Vector2(6.0 + expand, 8.0 + expand * 0.45),
+		Vector2(-6.0 - expand, 8.0 + expand * 0.45),
 	])
 	draw_colored_polygon(torso, color)
-	# Arms hanging straight down at the sides
-	draw_rect(Rect2(-8.0, -2.0, 3.5, 10.0), color)
-	draw_rect(Rect2(4.5, -2.0, 3.5, 10.0), color)
-	# Legs (side view: two vertical strips)
-	draw_rect(Rect2(-5.0, 8.0, 3.0, 10.0), color)
-	draw_rect(Rect2(2.0, 8.0, 3.0, 10.0), color)
+	draw_rect(Rect2(-8.0 - expand, -2.0 - expand * 0.35, 3.5 + expand, 10.0 + expand), color)
+	draw_rect(Rect2(4.5 - expand * 0.15, -2.0 - expand * 0.35, 3.5 + expand, 10.0 + expand), color)
+	draw_rect(Rect2(-5.0 - expand * 0.25, 8.0, 3.0 + expand * 0.55, 10.0 + expand), color)
+	draw_rect(Rect2(2.0 - expand * 0.15, 8.0, 3.0 + expand * 0.55, 10.0 + expand), color)
 
 
 func _get_game() -> Node:
@@ -503,13 +512,6 @@ func _physics_process(delta: float) -> void:
 			else:
 				g3.request_transfer_briefcase.rpc_id(1)
 		_try_activate_hunters_input()
-		# P: +5 guard hits before elimination (server-authoritative)
-		if Input.is_action_just_pressed("extra_hits"):
-			var g = _get_game()
-			if multiplayer.is_server():
-				g.apply_extra_hits_for_peer(int(name))
-			else:
-				g.request_extra_hits.rpc_id(1)
 		if _action_just_pressed("cloak_reduce_strike"):
 			var gk = _get_game()
 			if multiplayer.is_server():
@@ -527,12 +529,6 @@ func _physics_process(delta: float) -> void:
 				g2.request_guard_swivel_near_players()
 		if Input.is_action_just_pressed("boost_endurance_l"):
 			_apply_endurance_l_boost()
-		if Input.is_action_just_pressed("boost_speed_m"):
-			var g5 = _get_game()
-			if multiplayer.is_server():
-				g5.apply_move_speed_boost_for_peer(int(name))
-			else:
-				g5.request_move_speed_boost.rpc_id(1)
 		_try_manhole_portal_input()
 	else:
 		# Server must use the latest synced position for guard sight / raycasts. Lerp looks smooth on
@@ -643,6 +639,7 @@ func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
 		origin_state = PlayerOriginState.HUMAN
 		duty_state = PlayerDutyState.MISSION
 		role_state_name = ROLE_HUMAN_MISSION
+		queue_redraw()
 		return
 	match role_name:
 		ROLE_HYBRID_MISSION:
@@ -661,6 +658,7 @@ func apply_lobby_role(role_name: String, is_single_mission_mode: bool) -> void:
 			origin_state = PlayerOriginState.HUMAN
 			duty_state = PlayerDutyState.MISSION
 			role_state_name = ROLE_HUMAN_MISSION
+	queue_redraw()
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -681,6 +679,7 @@ func apply_primary_state(primary_state_name: String, mission_state_name: String 
 	else:
 		origin_state = PlayerOriginState.HUMAN
 		role_state_name = ROLE_HUMAN_SUPPORT if duty_state == PlayerDutyState.SUPPORT else ROLE_HUMAN_MISSION
+	queue_redraw()
 
 
 @rpc("any_peer", "call_local", "reliable")
