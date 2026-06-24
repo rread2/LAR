@@ -13,7 +13,7 @@ size = Vector2(160, 120)
 size = Vector2(40, 1600)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_h"]
-size = Vector2(2880, 40)
+size = Vector2(3312, 40)
 
 [node name="LevelSidescroll" type="Node2D"]
 script = ExtResource("1_sidescroll")
@@ -21,7 +21,7 @@ script = ExtResource("1_sidescroll")
 [node name="Background" type="ColorRect" parent="."]
 z_index = 0
 z_as_relative = false
-offset_right = 2800.0
+offset_right = 3220.0
 offset_bottom = 1600.0
 color = Color(0.12, 0.14, 0.2, 1)
 
@@ -38,7 +38,7 @@ polygon = PackedVector2Array(-60, -60, 60, -60, 60, 60, -60, 60)
 color = Color(0.2, 0.55, 0.85, 0.35)
 
 [node name="FinishZone" type="Area2D" parent="."]
-position = Vector2(2620, 140)
+position = Vector2(3013.0, 140)
 collision_layer = 32
 collision_mask = 2
 
@@ -59,15 +59,15 @@ position = Vector2(-20, 800)
 shape = SubResource("RectangleShape2D_wall_side")
 
 [node name="Right" type="CollisionShape2D" parent="Walls"]
-position = Vector2(2820, 800)
+position = Vector2(3243, 800)
 shape = SubResource("RectangleShape2D_wall_side")
 
 [node name="Top" type="CollisionShape2D" parent="Walls"]
-position = Vector2(1400, -20)
+position = Vector2(1610, -20)
 shape = SubResource("RectangleShape2D_wall_h")
 
 [node name="Bottom" type="CollisionShape2D" parent="Walls"]
-position = Vector2(1400, 1580)
+position = Vector2(1610, 1580)
 shape = SubResource("RectangleShape2D_wall_h")
 
 [node name="Platforms" type="Node2D" parent="."]

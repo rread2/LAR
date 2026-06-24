@@ -4,18 +4,19 @@ extends Control
 @onready var result_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ResultLabel
 @onready var hybrids_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridsLabel
 @onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
-@onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
+@onready var same_group_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SameGroupButton
+@onready var new_players_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/NewPlayersButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 
 func _ready() -> void:
 	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_all()
-	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
+	same_group_button.pressed.connect(_on_same_group_pressed)
+	new_players_button.pressed.connect(_on_new_players_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.full_game_player_order_updated.connect(_on_full_game_player_order_updated)
 	Lobby.revealed_primary_states_updated.connect(_on_revealed_primary_states_updated)
-	acknowledge_button.visible = multiplayer.is_server()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_full_game_player_order_snapshot.rpc_id(1)
@@ -43,22 +44,39 @@ func _refresh_ui() -> void:
 			hybrids.append(name_str)
 	hybrids.sort()
 	hybrids_label.text = "Hybrids: %s" % (", ".join(hybrids) if not hybrids.is_empty() else "None")
-	if multiplayer.is_server():
-		status_label.text = "Host can acknowledge to end the game."
+	var can_choose: bool = Lobby.is_local_post_game_exit_chooser()
+	same_group_button.visible = can_choose
+	new_players_button.visible = can_choose
+	if can_choose:
+		status_label.text = "Same Group keeps everyone connected for a new game. New Players returns to Join/Host."
 	else:
-		status_label.text = "Waiting for host to end the game."
+		status_label.text = _waiting_for_chooser_status_text()
 
 
-func _on_acknowledge_pressed() -> void:
-	if not multiplayer.is_server():
+func _waiting_for_chooser_status_text() -> String:
+	if Lobby.party_lobby_mode and Lobby.party_first_client_peer_id != 0:
+		var host_name := Lobby.get_lobby_player_display_name(Lobby.PARTY_HOST_PEER_ID)
+		var first_name := Lobby.get_lobby_player_display_name(Lobby.party_first_client_peer_id)
+		return "Waiting for %s or %s to choose." % [host_name, first_name]
+	return "Waiting for host to choose."
+
+
+func _on_same_group_pressed() -> void:
+	if not Lobby.is_local_post_game_exit_chooser():
 		return
-	_end_game_for_all.rpc()
+	if multiplayer.is_server():
+		Lobby.server_same_group_rematch()
+	else:
+		Lobby.request_party_same_group_rematch.rpc_id(1)
 
 
-@rpc("call_local", "reliable")
-func _end_game_for_all() -> void:
-	Lobby.remove_multiplayer_peer()
-	get_tree().change_scene_to_file("res://main.tscn")
+func _on_new_players_pressed() -> void:
+	if not Lobby.is_local_post_game_exit_chooser():
+		return
+	if multiplayer.is_server():
+		Lobby.server_new_players_lobby()
+	else:
+		Lobby.request_party_new_players_lobby.rpc_id(1)
 
 
 func _on_lobby_players_updated() -> void:

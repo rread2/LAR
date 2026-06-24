@@ -35,6 +35,9 @@ extends Node2D
 @onready var end_summary_envelope_waiting_label: Label = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWaitingLabel
 @onready var end_summary_envelope_winner_pick_row: HBoxContainer = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeWinnerPickRow
 @onready var end_summary_envelope_tie_confirm_button: Button = $EndSummaryLayer/Panel/VBox/EndSummaryEnvelopeTieConfirmButton
+@onready var end_summary_host_waiting_label: Label = $EndSummaryLayer/Panel/VBox/EndSummaryHostWaitingLabel
+@onready var end_summary_same_group_button: Button = $EndSummaryLayer/Panel/VBox/SameGroupButton
+@onready var end_summary_new_players_button: Button = $EndSummaryLayer/Panel/VBox/NewPlayersButton
 @onready var end_summary_continue_button: Button = $EndSummaryLayer/Panel/VBox/ContinueButton
 @onready var mission_loading_layer: CanvasLayer = $LoadingLayer
 @onready var mission_loading_title_label: Label = $LoadingLayer/Center/TitleLabel
@@ -49,10 +52,14 @@ var _virtual_joystick: Control
 var _virtual_mobile_actions: Control
 var _mission_multitouch_input_active: bool = false
 var _last_end_summary_envelope_tie_sig: String = ""
+var _scene_exit_in_progress: bool = false
+var _pending_exit_path: String = ""
+var _pending_exit_flags: Dictionary = {}
 var _player_realm: Dictionary = {}
+const LEVEL_LENGTH_MULT := 1.15
 var _manhole_portals_root: Node2D = null
 var _manhole_left_position := Vector2(320.0, 720.0)
-var _manhole_right_position := Vector2(6680.0, 720.0)
+var _manhole_right_position := Vector2(6680.0 * LEVEL_LENGTH_MULT, 720.0)
 var _manhole_portal_cooldown_until_msec: Dictionary = {}
 var _party_host_ring_layer: CanvasLayer
 var _party_host_ring: Control
@@ -101,6 +108,20 @@ const START_ZONE_CENTER := Vector2(195, 120)  # X +30%
 # Start zone right edge (center + half width); guards must stay beyond this + sight range
 const START_ZONE_RIGHT_EDGE := 325.0  # X +30%
 const GUARD_SIGHT_RANGE := 280.0
+## Longest top-down guard vision (tower elite): 280 * 1.65 * 1.95 ≈ 901 world units.
+const GUARD_MAX_SIGHT_RANGE := GUARD_SIGHT_RANGE * 1.65 * 1.95
+## Margin beyond the design viewport (~640 px half-width) so patrol guards entering from off-screen are already synced.
+const NPC_SYNC_VIEWPORT_MARGIN := 400.0
+## Top-down: guards/orbs within this radius of the receiving player are included (~1900 units).
+const NPC_SYNC_NEAR_RADIUS_TOPDOWN := GUARD_MAX_SIGHT_RANGE + NPC_SYNC_VIEWPORT_MARGIN + 480.0
+## Sidescroll / manhole realms (smaller worlds): ~1100 units.
+const NPC_SYNC_NEAR_RADIUS_SIDESCROLL := 1100.0
+## MultiplayerSpawner placeholders sit at world origin until the first host sync arrives.
+const NPC_ORIGIN_PLACEHOLDER_RADIUS_SQ := 64.0
+## Host frees spawner nodes before scene change so clients process despawns in-scene (avoids recv_nodes errors).
+const GAME_SCENE_EXIT_DESPAWN_DELAY_SEC := 0.15
+const GAME_SCENE_EXIT_POLL_SUPPRESS_MSEC := 4000
+const ENVELOPE_TIE_CONFIRM_BUTTON_HEIGHT := 93
 ## Euclidean distance from `START_ZONE_CENTER` — keeps initial guard cones off the spawn cluster (280 sight + 50 buffer).
 const GUARD_MIN_DISTANCE_FROM_START := GUARD_SIGHT_RANGE + 50.0
 ## Top-down regular guards must stay outside the top-left 60×60 world corner.
@@ -110,7 +131,7 @@ const GUARD_GRID_CELL_FILL_MIN := 0.06
 const GUARD_GRID_CELL_FILL_MAX := 0.94
 const IMMUNITY_MSEC := 4000
 const MISSION4_TIME_LIMIT_SEC := 300.0
-const SIDESCROLL_WORLD_SIZE := Vector2(2800.0, 1600.0)
+const SIDESCROLL_WORLD_SIZE := Vector2(2800.0 * LEVEL_LENGTH_MULT, 1600.0)
 const DESIGN_VIEWPORT_SIZE := Vector2(1280.0, 720.0)
 const MISSION4_NUM_FLYING_GUARDS := 16
 const MISSION4_NUM_SIDE_GUARDS := 5
@@ -139,16 +160,17 @@ const SIDESCROLL_PATROL_MARGIN_BOTTOM_Y := 0.0
 ## Mission 3: combined hybrid envelope pickups unlock hunter activation (T) for Hybrid Support.
 const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 10
 
-# Playing area (level) bounds for guard patrol waypoints (X +30%)
+# Playing area (level) bounds for guard patrol waypoints
+const LEVEL_PLAY_WIDTH := 7007.364 * LEVEL_LENGTH_MULT
 const LEVEL_PATROL_X_MIN := 780.0
-const LEVEL_PATROL_X_MAX := 6942.364  # level width 7007.364 minus margin
+const LEVEL_PATROL_X_MAX := LEVEL_PLAY_WIDTH - 65.0
 const LEVEL_PATROL_Y_MIN := 60.0
 const LEVEL_PATROL_Y_MAX := 1380.0
 const GUARD_PATROL_EDGE_SAMPLE_CHANCE := 0.68
 const GUARD_PATROL_EDGE_BAND_RATIO := 0.2
 const GUARD_PATROL_WAYPOINTS_PER_PATH := 10
 const NUM_TOWER_GUARDS := 2
-const BASE_NUM_GUARDS := 31 + NUM_TOWER_GUARDS
+const BASE_NUM_GUARDS := 29 + NUM_TOWER_GUARDS
 const BASE_NUM_ORANGE_ELITE_GUARDS := 4
 const BASE_NUM_FLYING_GUARDS := 4
 ## Per-mission counts (set from host difficulty in `_configure_guard_counts_for_difficulty`).
@@ -189,6 +211,7 @@ var _briefcase_drop_owner_must_reenter_pickup: bool = false
 const TRANSFER_DISTANCE := 80.0
 const BRIEFCASE_DROPPED_CARRIER_ID := -1
 const BRIEFCASE_PICKUP_DISTANCE := 28.0
+const BRIEFCASE_CARRIED_Z_INDEX := 26
 const BRIEFCASE_DROPPED_Z_INDEX := 500
 # Hunter vs player elimination uses oriented footprint → world AABB (matches side-view art, any rotation)
 # Player: player.gd _draw (wider arms at sides) ~ x∈[-8,8], y∈[-16,18]
@@ -197,8 +220,7 @@ const PLAYER_HUNTER_HIT_HALF := Vector2(8.5, 17.0)
 const HUNTER_HIT_HALF := Vector2(8.56, 12.84)
 const PLAYER_CONE_HIT_RADIUS := 19.0
 
-# Level size (match level.gd / orb.gd) for spawn clamping
-const LEVEL_PLAY_WIDTH := 7007.364
+# Level size (match level.gd / orb.gd) for spawn clamping — LEVEL_PLAY_WIDTH defined above with patrol bounds
 const LEVEL_PLAY_HEIGHT := 1440.0
 ## Tower guards: uniform random spawn in patrol Y; X must be at or right of this (excludes left 20% of level).
 const TOWER_GUARD_SPAWN_X_MIN := LEVEL_PLAY_WIDTH * 0.2
@@ -227,9 +249,11 @@ const FINISH_SPAWN_OBSTACLE_PAD := 18.0
 const FINISH_SPAWN_ATTEMPTS := 64
 # Goal X: finish zone center always in [LEVEL_PLAY_WIDTH * frac, LEVEL_PLAY_WIDTH] (rightmost 10%).
 const FINISH_ZONE_X_MIN_FRAC := 0.9
-const NPC_KEYFRAME_INTERVAL_TICKS := 60
-const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 2
-const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 3
+const NPC_KEYFRAME_INTERVAL_TICKS := 15
+const NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY := 1
+const NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY := 2
+## Extra physics ticks between NPC syncs when hosting from web (reduces mobile uplink pressure).
+const WEB_HOST_NPC_SYNC_INTERVAL_EXTRA := 1
 ## Guard view-cone params (facing/half-angle/range) sync every N NPC sync ticks; clients raycast locally.
 const NPC_VIEW_CONE_SYNC_INTERVAL_TICKS := 3
 
@@ -314,6 +338,10 @@ func _ready() -> void:
 		_victory_sound.stream = _create_victory_stream()
 	if end_summary_continue_button:
 		end_summary_continue_button.pressed.connect(_on_end_summary_continue_pressed)
+	if end_summary_same_group_button:
+		end_summary_same_group_button.pressed.connect(_on_end_summary_same_group_pressed)
+	if end_summary_new_players_button:
+		end_summary_new_players_button.pressed.connect(_on_end_summary_new_players_pressed)
 	if end_summary_envelope_tie_confirm_button:
 		end_summary_envelope_tie_confirm_button.pressed.connect(_on_end_summary_envelope_tie_confirm_pressed)
 	if end_summary_envelope_winner_pick_row:
@@ -345,6 +373,80 @@ func _ready() -> void:
 		_hide_mission_loading_overlay()
 	MusicManager.play_ambient()
 	_update_local_control_interface()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_on_app_focus_restored()
+
+
+func _poll_web_page_visibility() -> void:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return
+	var raw: Variant = JavaScriptBridge.eval(
+		"(function(){var p=window.GodotPageLifecycle&&window.GodotPageLifecycle.poll();"
+		+ "return p?JSON.stringify(p):'null';})()",
+		true
+	)
+	if raw == null or str(raw) == "null":
+		return
+	var parsed: Variant = JSON.parse_string(str(raw))
+	if not parsed is Dictionary:
+		return
+	if bool((parsed as Dictionary).get("justVisible", false)):
+		_on_app_focus_restored()
+
+
+func _on_app_focus_restored() -> void:
+	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
+		return
+	if _game_won or _game_failed:
+		return
+	_reset_mission_mobile_touch_state()
+	_refresh_local_level_visibility()
+	_refresh_player_visibility_for_local_client()
+	_refresh_npc_visibility_for_local_client()
+	if multiplayer.is_server():
+		_sync_all_npc_guard_rosters_to_clients()
+		_emit_npc_keyframe_sync()
+		_broadcast_player_position_keyframes()
+	else:
+		request_net_resync.rpc_id(1)
+	for child in players_container.get_children():
+		if not is_instance_valid(child) or not child.name.is_valid_int():
+			continue
+		if int(child.name) == multiplayer.get_unique_id() and child.has_method("send_position_keyframe_now"):
+			child.send_position_keyframe_now()
+
+
+func _reset_mission_mobile_touch_state() -> void:
+	if _virtual_joystick != null and is_instance_valid(_virtual_joystick):
+		if _virtual_joystick.has_method("reset_touch_state"):
+			_virtual_joystick.reset_touch_state()
+	if _virtual_mobile_actions != null and is_instance_valid(_virtual_mobile_actions):
+		if _virtual_mobile_actions.has_method("release_all"):
+			_virtual_mobile_actions.release_all()
+	_update_local_control_interface()
+
+
+func _broadcast_player_position_keyframes() -> void:
+	if not multiplayer.is_server():
+		return
+	for child in players_container.get_children():
+		if not is_instance_valid(child) or not child.name.is_valid_int():
+			continue
+		if not child.has_method("update_position_keyframe"):
+			continue
+		child.update_position_keyframe.rpc(child.position)
+
+
+@rpc("any_peer", "reliable")
+func request_net_resync() -> void:
+	if not multiplayer.is_server():
+		return
+	_sync_all_npc_guard_rosters_to_clients()
+	_emit_npc_keyframe_sync()
+	_broadcast_player_position_keyframes()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1001,16 +1103,18 @@ func sync_sidescroll_hunters_activation(items: Array) -> void:
 			if orb.has_method("apply_flight_state"):
 				orb.apply_flight_state()
 			orb.queue_redraw()
+		if orb.has_method("note_remote_sync"):
+			orb.note_remote_sync()
 	_refresh_npc_visibility_for_local_client()
 
 
 func _push_manhole_orb_npc_sync() -> void:
 	if not multiplayer.is_server() or not _uses_manhole_sidescroll():
 		return
-	var sync: Dictionary = _collect_npc_sync_state(false, "manhole")
-	if sync["orb_positions"].is_empty():
-		return
 	for peer_id in _manhole_sidescroll_remote_peer_ids():
+		var sync: Dictionary = _collect_npc_sync_state(false, "manhole", int(peer_id))
+		if sync["orb_positions"].is_empty() and sync["guard_positions"].is_empty():
+			continue
 		_emit_sync_npc_transforms_unreliable(sync, false, 1, int(peer_id))
 
 
@@ -1141,7 +1245,7 @@ func _send_manhole_guards_keyframe_to_peer(peer_id: int) -> void:
 	var side_spawn := _pack_sidescroll_side_guard_spawn()
 	if not side_spawn.is_empty():
 		sync_sidescroll_side_guards_spawn.rpc_id(peer_id, side_spawn)
-	var sync: Dictionary = _collect_npc_sync_state(true, "manhole")
+	var sync: Dictionary = _collect_npc_sync_state(true, "manhole", int(peer_id))
 	if sync["guard_positions"].is_empty() and sync["orb_positions"].is_empty():
 		return
 	_broadcast_npc_guard_roster("manhole", 1, int(peer_id))
@@ -1273,28 +1377,48 @@ func _setup_mission_level() -> void:
 	_refresh_npc_visibility_for_local_client()
 
 
+func _is_npc_origin_placeholder(node: Node2D) -> bool:
+	if _is_mission_sidescroll() or _local_player_in_manhole_sidescroll():
+		return false
+	return node.position.length_squared() <= NPC_ORIGIN_PLACEHOLDER_RADIUS_SQ
+
+
+func _npc_visible_for_local_client(node: Node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	if multiplayer.is_server():
+		return true
+	if node is Node2D and _is_npc_origin_placeholder(node as Node2D):
+		return false
+	if node.has_method("is_remote_sync_stale") and node.is_remote_sync_stale():
+		return false
+	return true
+
+
 func _refresh_npc_visibility_for_local_client() -> void:
 	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
 		return
 	if not _uses_manhole_sidescroll():
 		for child in guards_container.get_children():
 			if is_instance_valid(child):
-				child.visible = true
+				child.visible = _npc_visible_for_local_client(child)
 		for child in orbs_container.get_children():
 			if is_instance_valid(child):
-				child.visible = true
+				child.visible = _npc_visible_for_local_client(child)
 		return
 	var in_manhole := _local_player_in_manhole_sidescroll()
 	for child in guards_container.get_children():
 		if not is_instance_valid(child):
 			continue
 		var realm_guard := _is_sidescroll_realm_guard_node(child)
-		child.visible = realm_guard if in_manhole else not realm_guard
+		var realm_visible := realm_guard if in_manhole else not realm_guard
+		child.visible = realm_visible and _npc_visible_for_local_client(child)
 	for child in orbs_container.get_children():
 		if not is_instance_valid(child):
 			continue
 		var manhole_orb := _is_manhole_sidescroll_orb_node(child)
-		child.visible = manhole_orb if in_manhole else not manhole_orb
+		var realm_visible := manhole_orb if in_manhole else not manhole_orb
+		child.visible = realm_visible and _npc_visible_for_local_client(child)
 
 
 func _update_camera_limits_for_mission() -> void:
@@ -2456,7 +2580,7 @@ func _manhole_sidescroll_spawn_position() -> Vector2:
 func _manhole_sidescroll_finish_position() -> Vector2:
 	if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
 		return level_sidescroll.get_finish_position()
-	return Vector2(2620.0, 140.0)
+	return Vector2(2620.0 * LEVEL_LENGTH_MULT, 140.0)
 
 
 func _arm_manhole_portal_cooldown(peer_id: int) -> void:
@@ -2635,7 +2759,7 @@ func _spawn_cloak_bonus_flying_guards() -> void:
 func _finish_goal_center() -> Vector2:
 	if finish_zone and is_instance_valid(finish_zone):
 		return finish_zone.global_position
-	return Vector2(7336.004, 600.0)
+	return Vector2(7336.004 * LEVEL_LENGTH_MULT, 600.0)
 
 
 func _guard_grid_spawn_position(rng: RandomNumberGenerator, grid_index: int, grid_total: int, allow_obstacle_overlap: bool = false, min_start_dist: float = GUARD_MIN_DISTANCE_FROM_START) -> Vector2:
@@ -3286,7 +3410,7 @@ func _spawn_briefcase() -> void:
 	var carrier_node: Node = players_container.get_node_or_null(str(_briefcase_carrier_peer_id))
 	if carrier_node:
 		carrier_node.add_child(_briefcase)
-		_briefcase.z_index = 0
+		_briefcase.z_index = BRIEFCASE_CARRIED_Z_INDEX
 	else:
 		players_container.add_child(_briefcase)
 		_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
@@ -3306,13 +3430,15 @@ func spawn_briefcase_at_carrier(carrier_peer_id: int) -> void:
 	var carrier_node: Node = players_container.get_node_or_null(str(carrier_peer_id))
 	if carrier_node:
 		carrier_node.add_child(_briefcase)
-		_briefcase.z_index = 0
+		_briefcase.z_index = BRIEFCASE_CARRIED_Z_INDEX
 	else:
 		players_container.add_child(_briefcase)
 		_briefcase.z_index = BRIEFCASE_DROPPED_Z_INDEX
 
 
 func _process(_delta: float) -> void:
+	if OS.has_feature("web"):
+		_poll_web_page_visibility()
 	_update_local_control_interface()
 	if get_multiplayer() != null and multiplayer.multiplayer_peer != null and multiplayer.is_server():
 		_try_sync_mission_timer_to_clients()
@@ -3349,6 +3475,8 @@ func _physics_process(_delta: float) -> void:
 			if is_instance_valid(child):
 				active_players += 1
 		var sync_interval := NPC_SYNC_INTERVAL_TICKS_SMALL_LOBBY if active_players <= 4 else NPC_SYNC_INTERVAL_TICKS_LARGE_LOBBY
+		if OS.has_feature("web"):
+			sync_interval += WEB_HOST_NPC_SYNC_INTERVAL_EXTRA
 		if _npc_sync_tick % sync_interval == 0:
 			_sync_npcs_to_clients()
 	else:
@@ -3638,6 +3766,46 @@ func _client_guard_name_at(realm_batch: int, index: int) -> String:
 	return ""
 
 
+func _npc_sync_remote_peer_ids() -> Array:
+	var out: Array = []
+	if multiplayer.multiplayer_peer == null:
+		return out
+	for peer_id in multiplayer.get_peers():
+		out.append(int(peer_id))
+	return out
+
+
+func _npc_sync_near_radius(guard_filter: String) -> float:
+	if guard_filter == "manhole" or _is_mission_sidescroll():
+		return NPC_SYNC_NEAR_RADIUS_SIDESCROLL
+	return NPC_SYNC_NEAR_RADIUS_TOPDOWN
+
+
+func _npc_sync_anchor_positions(peer_id: int, guard_filter: String) -> Array:
+	var out: Array = []
+	if _player_eliminated.get(peer_id, false):
+		return out
+	var player := players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player == null or not is_instance_valid(player):
+		return out
+	match guard_filter:
+		"manhole":
+			if _player_realm_for_peer(peer_id) != PlayerRealm.MANHOLE_SIDESCROLL:
+				return out
+		"topdown":
+			if _player_realm_for_peer(peer_id) != PlayerRealm.TOPDOWN:
+				return out
+	out.append(player.position)
+	return out
+
+
+func _npc_node_near_anchors(node_pos: Vector2, anchors: Array, near_radius_sq: float) -> bool:
+	for anchor in anchors:
+		if node_pos.distance_squared_to(anchor as Vector2) <= near_radius_sq:
+			return true
+	return false
+
+
 @rpc("reliable")
 func sync_npc_guard_roster(guard_names: Array, realm_batch: int = 0) -> void:
 	if multiplayer.is_server():
@@ -3645,7 +3813,11 @@ func sync_npc_guard_roster(guard_names: Array, realm_batch: int = 0) -> void:
 	_client_npc_guard_rosters[realm_batch] = guard_names.duplicate()
 
 
-func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "all") -> Dictionary:
+func _collect_npc_sync_state(
+	include_view_cones: bool,
+	guard_filter: String = "all",
+	peer_id: int = 0
+) -> Dictionary:
 	var guard_positions := PackedVector2Array()
 	var guard_rotations: Array = []
 	var guard_is_elite: Array = []
@@ -3654,10 +3826,26 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 	var guard_cone_facing: Array = []
 	var guard_cone_half_angles: Array = []
 	var guard_cone_sight_ranges: Array = []
+	var guard_indices: Array = []
 	var orb_positions := PackedVector2Array()
 	var orb_rotations: Array = []
 	var orb_is_hunter: Array = []
-	for g in _filtered_guard_nodes(guard_filter):
+	var orb_indices: Array = []
+	var guard_nodes: Array = _filtered_guard_nodes(guard_filter)
+	var anchors: Array = _npc_sync_anchor_positions(peer_id, guard_filter) if peer_id > 0 else []
+	var filter_by_proximity := peer_id > 0 and not anchors.is_empty()
+	var near_radius_sq := _npc_sync_near_radius(guard_filter)
+	near_radius_sq *= near_radius_sq
+	for idx in guard_nodes.size():
+		var g: Node = guard_nodes[idx]
+		if filter_by_proximity:
+			var near := _npc_node_near_anchors(g.position, anchors, near_radius_sq)
+			if not near and g.has_method("is_flying_guard") and g.is_flying_guard():
+				# Flying guards patrol quickly; always stream them so clients never chase stale ghosts.
+				near = true
+			if not near:
+				continue
+		guard_indices.append(idx)
 		guard_positions.append(g.position)
 		guard_rotations.append(g.rotation)
 		if g.has_method("is_elite_orange_guard"):
@@ -3696,7 +3884,16 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 					continue
 		orb_nodes.append(p)
 	orb_nodes.sort_custom(func(a, b): return str(a.name) < str(b.name))
-	for p in orb_nodes:
+	for idx in orb_nodes.size():
+		var p: Node = orb_nodes[idx]
+		if filter_by_proximity:
+			var near := _npc_node_near_anchors(p.position, anchors, near_radius_sq)
+			if not near and bool(p.get("is_hunter")):
+				# Hunters chase players and move quickly; always stream them like flying guards.
+				near = true
+			if not near:
+				continue
+		orb_indices.append(idx)
 		orb_positions.append(p.position)
 		orb_rotations.append(p.rotation)
 		orb_is_hunter.append(p.get("is_hunter"))
@@ -3709,9 +3906,11 @@ func _collect_npc_sync_state(include_view_cones: bool, guard_filter: String = "a
 		"guard_cone_facing": guard_cone_facing,
 		"guard_cone_half_angles": guard_cone_half_angles,
 		"guard_cone_sight_ranges": guard_cone_sight_ranges,
+		"guard_indices": guard_indices,
 		"orb_positions": orb_positions,
 		"orb_rotations": orb_rotations,
 		"orb_is_hunter": orb_is_hunter,
+		"orb_indices": orb_indices,
 	}
 
 
@@ -3732,102 +3931,83 @@ func _emit_sync_npc_transforms_unreliable(
 	sync: Dictionary,
 	sync_view_cones: bool,
 	realm_batch: int,
-	peer_id: int = 0
+	peer_id: int
 ) -> void:
-	if peer_id == 0:
-		sync_npc_transforms.rpc(
-			sync["guard_positions"],
-			sync["guard_rotations"],
-			sync["guard_is_elite"],
-			sync["guard_is_flying"],
-			sync["guard_is_tower"],
-			sync["guard_cone_facing"],
-			sync["guard_cone_half_angles"],
-			sync["guard_cone_sight_ranges"],
-			sync["orb_positions"],
-			sync["orb_rotations"],
-			sync["orb_is_hunter"],
-			sync_view_cones,
-			realm_batch
-		)
-	else:
-		sync_npc_transforms.rpc_id(
-			peer_id,
-			sync["guard_positions"],
-			sync["guard_rotations"],
-			sync["guard_is_elite"],
-			sync["guard_is_flying"],
-			sync["guard_is_tower"],
-			sync["guard_cone_facing"],
-			sync["guard_cone_half_angles"],
-			sync["guard_cone_sight_ranges"],
-			sync["orb_positions"],
-			sync["orb_rotations"],
-			sync["orb_is_hunter"],
-			sync_view_cones,
-			realm_batch
-		)
+	var guard_indices: Array = sync.get("guard_indices", [])
+	var orb_indices: Array = sync.get("orb_indices", [])
+	sync_npc_transforms.rpc_id(
+		peer_id,
+		sync["guard_positions"],
+		sync["guard_rotations"],
+		sync["guard_is_elite"],
+		sync["guard_is_flying"],
+		sync["guard_is_tower"],
+		sync["guard_cone_facing"],
+		sync["guard_cone_half_angles"],
+		sync["guard_cone_sight_ranges"],
+		sync["orb_positions"],
+		sync["orb_rotations"],
+		sync["orb_is_hunter"],
+		sync_view_cones,
+		realm_batch,
+		guard_indices,
+		orb_indices
+	)
 
 
-func _emit_sync_npc_transforms_keyframe(sync: Dictionary, realm_batch: int, peer_id: int = 0) -> void:
-	if peer_id == 0:
-		sync_npc_transforms_keyframe.rpc(
-			sync["guard_positions"],
-			sync["guard_rotations"],
-			sync["guard_is_elite"],
-			sync["guard_is_flying"],
-			sync["guard_is_tower"],
-			sync["guard_cone_facing"],
-			sync["guard_cone_half_angles"],
-			sync["guard_cone_sight_ranges"],
-			sync["orb_positions"],
-			sync["orb_rotations"],
-			sync["orb_is_hunter"],
-			realm_batch
-		)
-	else:
-		sync_npc_transforms_keyframe.rpc_id(
-			peer_id,
-			sync["guard_positions"],
-			sync["guard_rotations"],
-			sync["guard_is_elite"],
-			sync["guard_is_flying"],
-			sync["guard_is_tower"],
-			sync["guard_cone_facing"],
-			sync["guard_cone_half_angles"],
-			sync["guard_cone_sight_ranges"],
-			sync["orb_positions"],
-			sync["orb_rotations"],
-			sync["orb_is_hunter"],
-			realm_batch
-		)
+func _emit_sync_npc_transforms_keyframe(sync: Dictionary, realm_batch: int, peer_id: int) -> void:
+	var guard_indices: Array = sync.get("guard_indices", [])
+	var orb_indices: Array = sync.get("orb_indices", [])
+	sync_npc_transforms_keyframe.rpc_id(
+		peer_id,
+		sync["guard_positions"],
+		sync["guard_rotations"],
+		sync["guard_is_elite"],
+		sync["guard_is_flying"],
+		sync["guard_is_tower"],
+		sync["guard_cone_facing"],
+		sync["guard_cone_half_angles"],
+		sync["guard_cone_sight_ranges"],
+		sync["orb_positions"],
+		sync["orb_rotations"],
+		sync["orb_is_hunter"],
+		realm_batch,
+		guard_indices,
+		orb_indices
+	)
+
+
+func _emit_npc_keyframe_sync() -> void:
+	if not multiplayer.is_server():
+		return
+	for peer_id in _npc_sync_remote_peer_ids():
+		if _uses_manhole_sidescroll() and not _is_mission_sidescroll():
+			if _player_realm_for_peer(int(peer_id)) == PlayerRealm.TOPDOWN:
+				var topdown_sync: Dictionary = _collect_npc_sync_state(true, "topdown", int(peer_id))
+				_emit_sync_npc_transforms_keyframe(topdown_sync, 0, int(peer_id))
+			if _player_realm_for_peer(int(peer_id)) == PlayerRealm.MANHOLE_SIDESCROLL:
+				var manhole_keyframe: Dictionary = _collect_npc_sync_state(true, "manhole", int(peer_id))
+				_emit_sync_npc_transforms_keyframe(manhole_keyframe, 1, int(peer_id))
+			continue
+		var npc_sync: Dictionary = _collect_npc_sync_state(true, "all", int(peer_id))
+		_emit_sync_npc_transforms_keyframe(npc_sync, 0, int(peer_id))
 
 
 func _sync_npcs_to_clients() -> void:
 	var sync_view_cones := _npc_sync_tick % NPC_VIEW_CONE_SYNC_INTERVAL_TICKS == 0
-	if _uses_manhole_sidescroll() and not _is_mission_sidescroll():
-		var topdown_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "topdown")
-		_emit_sync_npc_transforms_unreliable(topdown_sync, sync_view_cones, 0)
-		if _any_peer_in_manhole_sidescroll():
-			var manhole_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "manhole")
-			for peer_id in _manhole_sidescroll_remote_peer_ids():
+	for peer_id in _npc_sync_remote_peer_ids():
+		if _uses_manhole_sidescroll() and not _is_mission_sidescroll():
+			if _player_realm_for_peer(int(peer_id)) == PlayerRealm.TOPDOWN:
+				var topdown_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "topdown", int(peer_id))
+				_emit_sync_npc_transforms_unreliable(topdown_sync, sync_view_cones, 0, int(peer_id))
+			if _player_realm_for_peer(int(peer_id)) == PlayerRealm.MANHOLE_SIDESCROLL:
+				var manhole_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "manhole", int(peer_id))
 				_emit_sync_npc_transforms_unreliable(manhole_sync, sync_view_cones, 1, int(peer_id))
-		if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
-			if not sync_view_cones:
-				topdown_sync = _collect_npc_sync_state(true, "topdown")
-			_emit_sync_npc_transforms_keyframe(topdown_sync, 0)
-			if _any_peer_in_manhole_sidescroll():
-				var manhole_keyframe: Dictionary = _collect_npc_sync_state(true, "manhole")
-				for peer_id in _manhole_sidescroll_remote_peer_ids():
-					_emit_sync_npc_transforms_keyframe(manhole_keyframe, 1, int(peer_id))
-		return
-	var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "all")
-	_emit_sync_npc_transforms_unreliable(npc_sync, sync_view_cones, 0)
-	# Periodic reliable keyframe corrects drift after packet loss (always includes view cones).
+			continue
+		var npc_sync: Dictionary = _collect_npc_sync_state(sync_view_cones, "all", int(peer_id))
+		_emit_sync_npc_transforms_unreliable(npc_sync, sync_view_cones, 0, int(peer_id))
 	if _npc_sync_tick % NPC_KEYFRAME_INTERVAL_TICKS == 0:
-		if not sync_view_cones:
-			npc_sync = _collect_npc_sync_state(true, "all")
-		_emit_sync_npc_transforms_keyframe(npc_sync, 0)
+		_emit_npc_keyframe_sync()
 
 
 @rpc("unreliable_ordered")
@@ -3844,7 +4024,9 @@ func sync_npc_transforms(
 	orb_rotations: Array,
 	orb_is_hunter: Array,
 	sync_view_cones: bool = true,
-	realm_batch: int = 0
+	realm_batch: int = 0,
+	guard_indices: Array = [],
+	orb_indices: Array = []
 ) -> void:
 	if _should_ignore_npc_sync_batch(realm_batch):
 		return
@@ -3861,7 +4043,10 @@ func sync_npc_transforms(
 		orb_rotations,
 		orb_is_hunter,
 		sync_view_cones,
-		realm_batch
+		realm_batch,
+		false,
+		guard_indices,
+		orb_indices
 	)
 
 
@@ -3878,7 +4063,9 @@ func sync_npc_transforms_keyframe(
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
-	realm_batch: int = 0
+	realm_batch: int = 0,
+	guard_indices: Array = [],
+	orb_indices: Array = []
 ) -> void:
 	if _should_ignore_npc_sync_batch(realm_batch):
 		return
@@ -3895,7 +4082,10 @@ func sync_npc_transforms_keyframe(
 		orb_rotations,
 		orb_is_hunter,
 		true,
-		realm_batch
+		realm_batch,
+		true,
+		guard_indices,
+		orb_indices
 	)
 
 
@@ -3912,12 +4102,17 @@ func _apply_npc_transforms(
 	orb_rotations: Array,
 	orb_is_hunter: Array,
 	sync_view_cones: bool = true,
-	realm_batch: int = 0
+	realm_batch: int = 0,
+	snap_positions: bool = false,
+	guard_indices: Array = [],
+	orb_indices: Array = []
 ) -> void:
 	if multiplayer.is_server():
 		return
-	for i in guard_positions.size():
-		var guard_name := _client_guard_name_at(realm_batch, i)
+	var use_guard_indices := not guard_indices.is_empty()
+	for j in guard_positions.size():
+		var roster_idx := int(guard_indices[j]) if use_guard_indices else j
+		var guard_name := _client_guard_name_at(realm_batch, roster_idx)
 		if guard_name.is_empty():
 			continue
 		if (
@@ -3925,43 +4120,44 @@ func _apply_npc_transforms(
 			or str(guard_name).begins_with(MANHOLE_SIDESCROLL_GUARD_NAME_PREFIX)
 			or str(guard_name).begins_with(MANHOLE_TOWER_GUARD_NAME_PREFIX)
 		):
-			_ensure_client_manhole_sidescroll_guard(guard_name, guard_positions[i])
+			_ensure_client_manhole_sidescroll_guard(guard_name, guard_positions[j])
 		elif guard_name.begins_with(SIDE_GUARD_NAME_PREFIX):
 			_ensure_client_sidescroll_side_guard({
 				"name": guard_name,
-				"x": guard_positions[i].x,
-				"y": guard_positions[i].y,
+				"x": guard_positions[j].x,
+				"y": guard_positions[j].y,
 			})
 		var g: Node = guards_container.get_node_or_null(guard_name)
 		if g == null or not is_instance_valid(g):
 			continue
-		var elite := bool(guard_is_elite[i]) if i < guard_is_elite.size() else false
-		var flying := bool(guard_is_flying[i]) if i < guard_is_flying.size() else false
-		var tower := bool(guard_is_tower[i]) if i < guard_is_tower.size() else false
-		var cone_facing := float(guard_rotations[i]) if i < guard_rotations.size() else 0.0
+		var elite := bool(guard_is_elite[j]) if j < guard_is_elite.size() else false
+		var flying := bool(guard_is_flying[j]) if j < guard_is_flying.size() else false
+		var tower := bool(guard_is_tower[j]) if j < guard_is_tower.size() else false
+		var cone_facing := float(guard_rotations[j]) if j < guard_rotations.size() else 0.0
 		var cone_half := 0.0
 		var cone_range := 0.0
-		if sync_view_cones and i < guard_cone_facing.size():
-			cone_facing = float(guard_cone_facing[i])
-			if i < guard_cone_half_angles.size():
-				cone_half = float(guard_cone_half_angles[i])
-			if i < guard_cone_sight_ranges.size():
-				cone_range = float(guard_cone_sight_ranges[i])
+		if sync_view_cones and j < guard_cone_facing.size():
+			cone_facing = float(guard_cone_facing[j])
+			if j < guard_cone_half_angles.size():
+				cone_half = float(guard_cone_half_angles[j])
+			if j < guard_cone_sight_ranges.size():
+				cone_range = float(guard_cone_sight_ranges[j])
 		if g.has_method("apply_remote_state"):
 			g.apply_remote_state(
-				guard_positions[i],
-				float(guard_rotations[i]),
+				guard_positions[j],
+				float(guard_rotations[j]),
 				elite,
 				flying,
 				cone_facing,
 				cone_half,
 				cone_range,
 				tower,
-				sync_view_cones
+				sync_view_cones,
+				snap_positions
 			)
 		else:
-			g.position = guard_positions[i]
-			g.rotation = guard_rotations[i]
+			g.position = guard_positions[j]
+			g.rotation = guard_rotations[j]
 			if g.has_method("set_tower_guard"):
 				g.set_tower_guard(tower)
 			if not tower and g.has_method("set_elite_orange"):
@@ -3969,60 +4165,70 @@ func _apply_npc_transforms(
 			if not tower and g.has_method("set_flying_guard"):
 				g.set_flying_guard(flying)
 	if realm_batch == 1:
-		_apply_manhole_orb_sync(orb_positions, orb_rotations, orb_is_hunter)
-		_refresh_npc_visibility_for_local_client()
-		return
-	_apply_topdown_orb_sync(orb_positions, orb_rotations, orb_is_hunter)
+		_apply_manhole_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices)
+	else:
+		_apply_topdown_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices)
+	_refresh_npc_visibility_for_local_client()
 
 
 func _apply_topdown_orb_sync(
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
-	orb_is_hunter: Array
+	orb_is_hunter: Array,
+	orb_indices: Array = []
 ) -> void:
 	var orb_list: Array = []
 	for p in orbs_container.get_children():
 		if is_instance_valid(p) and not _is_manhole_sidescroll_orb_node(p):
 			orb_list.append(p)
 	orb_list.sort_custom(func(a, b): return str(a.name) < str(b.name))
-	for i in orb_list.size():
-		if i >= orb_positions.size():
-			break
-		var orb: Node = orb_list[i]
-		orb.position = orb_positions[i]
-		orb.rotation = orb_rotations[i] if i < orb_rotations.size() else orb.rotation
-		if i < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[i]:
-			orb.set("is_hunter", orb_is_hunter[i])
+	var use_orb_indices := not orb_indices.is_empty()
+	for j in orb_positions.size():
+		var roster_idx := int(orb_indices[j]) if use_orb_indices else j
+		if roster_idx >= orb_list.size():
+			continue
+		var orb: Node = orb_list[roster_idx]
+		orb.position = orb_positions[j]
+		orb.rotation = orb_rotations[j] if j < orb_rotations.size() else orb.rotation
+		if j < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[j]:
+			orb.set("is_hunter", orb_is_hunter[j])
 			if orb.has_method("apply_flight_state"):
 				orb.apply_flight_state()
 			orb.queue_redraw()
+		if orb.has_method("note_remote_sync"):
+			orb.note_remote_sync()
 
 
 func _apply_manhole_orb_sync(
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
-	orb_is_hunter: Array
+	orb_is_hunter: Array,
+	orb_indices: Array = []
 ) -> void:
 	var orb_list: Array = []
 	for p in orbs_container.get_children():
 		if is_instance_valid(p) and _is_manhole_sidescroll_orb_node(p):
 			orb_list.append(p)
 	orb_list.sort_custom(func(a, b): return str(a.name) < str(b.name))
-	for i in orb_list.size():
-		if i >= orb_positions.size():
-			break
-		var orb: Node = orb_list[i]
-		orb.position = orb_positions[i]
-		orb.rotation = orb_rotations[i] if i < orb_rotations.size() else orb.rotation
-		if i < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[i]:
-			orb.set("is_hunter", orb_is_hunter[i])
+	var use_orb_indices := not orb_indices.is_empty()
+	for j in orb_positions.size():
+		var roster_idx := int(orb_indices[j]) if use_orb_indices else j
+		if roster_idx >= orb_list.size():
+			continue
+		var orb: Node = orb_list[roster_idx]
+		orb.position = orb_positions[j]
+		orb.rotation = orb_rotations[j] if j < orb_rotations.size() else orb.rotation
+		if j < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[j]:
+			orb.set("is_hunter", orb_is_hunter[j])
 			if orb.has_method("apply_flight_state"):
 				orb.apply_flight_state()
 			if orb.has_method("apply_sidescroll_realm"):
 				orb.apply_sidescroll_realm(true)
-			if bool(orb_is_hunter[i]) and not orb.is_in_group(SIDESCROLL_HUNTER_GROUP):
+			if bool(orb_is_hunter[j]) and not orb.is_in_group(SIDESCROLL_HUNTER_GROUP):
 				orb.add_to_group(SIDESCROLL_HUNTER_GROUP)
 			orb.queue_redraw()
+		if orb.has_method("note_remote_sync"):
+			orb.note_remote_sync()
 
 
 func _npc_sight_exclude_rids_cached() -> Array[RID]:
@@ -4382,11 +4588,79 @@ func _end_game() -> void:
 
 
 func _return_to_lobby(show_round_lobby: bool = false) -> void:
-	Lobby.suppress_multiplayer_poll_for_msec()
-	if show_round_lobby:
-		get_tree().change_scene_to_file("res://full_game_lobby.tscn")
-	else:
-		get_tree().change_scene_to_file("res://main.tscn")
+	var path := "res://full_game_lobby.tscn" if show_round_lobby else "res://main.tscn"
+	begin_host_orchestrated_scene_exit(path, {"show_round_lobby": show_round_lobby})
+
+
+## Host-only: free spawner nodes while clients are still in-game, then change scene for everyone.
+func begin_host_orchestrated_scene_exit(target_path: String, exit_flags: Dictionary = {}) -> void:
+	var mp := get_multiplayer()
+	if mp == null or mp.multiplayer_peer == null:
+		_apply_game_scene_exit_flags(exit_flags)
+		Lobby.suppress_multiplayer_poll_for_msec(GAME_SCENE_EXIT_POLL_SUPPRESS_MSEC)
+		get_tree().change_scene_to_file(target_path)
+		if target_path != "res://game.tscn":
+			Lobby.call_deferred("_ensure_lobby_fonts_on_current_scene")
+		return
+	if not mp.is_server():
+		return
+	if _scene_exit_in_progress:
+		return
+	_scene_exit_in_progress = true
+	_pending_exit_path = target_path
+	_pending_exit_flags = exit_flags.duplicate()
+	prepare_game_scene_despawn.rpc()
+	_host_scene_exit_delay()
+
+
+func _host_scene_exit_delay() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().create_timer(GAME_SCENE_EXIT_DESPAWN_DELAY_SEC).timeout
+	if not is_instance_valid(self):
+		return
+	var cfg := _pending_exit_flags.duplicate()
+	cfg["path"] = _pending_exit_path
+	complete_game_scene_exit.rpc(cfg)
+	_scene_exit_in_progress = false
+
+
+@rpc("call_local", "reliable")
+func prepare_game_scene_despawn() -> void:
+	if multiplayer.is_server():
+		_release_all_spawner_nodes_on_host()
+
+
+func _release_all_spawner_nodes_on_host() -> void:
+	if not multiplayer.is_server():
+		return
+	for container in [players_container, guards_container, orbs_container]:
+		if container == null or not is_instance_valid(container):
+			continue
+		for child in container.get_children():
+			if is_instance_valid(child):
+				child.queue_free()
+
+
+@rpc("call_local", "reliable")
+func complete_game_scene_exit(exit_config: Dictionary) -> void:
+	_apply_game_scene_exit_flags(exit_config)
+	Lobby.suppress_multiplayer_poll_for_msec(GAME_SCENE_EXIT_POLL_SUPPRESS_MSEC)
+	var path: String = str(exit_config.get("path", "res://main.tscn"))
+	get_tree().change_scene_to_file(path)
+	if path != "res://game.tscn":
+		Lobby.call_deferred("_ensure_lobby_fonts_on_current_scene")
+
+
+func _apply_game_scene_exit_flags(exit_flags: Dictionary) -> void:
+	if exit_flags.has("restore_start_lobby"):
+		Lobby.restore_start_lobby_on_next_main_load = bool(exit_flags["restore_start_lobby"])
+	if exit_flags.has("show_round_lobby"):
+		Lobby.show_round_lobby_on_next_main_load = bool(exit_flags["show_round_lobby"])
+	if exit_flags.has("full_game_rounds_completed"):
+		Lobby.full_game_rounds_completed = maxi(0, int(exit_flags["full_game_rounds_completed"]))
+	if exit_flags.get("disconnect", false):
+		Lobby.remove_multiplayer_peer()
 
 
 func _show_end_summary() -> void:
@@ -4409,13 +4683,31 @@ func _show_end_summary() -> void:
 		else:
 			end_summary_winners_label.text = "%s\n\n%s" % [env_block, winners_text]
 	if end_summary_continue_button:
-		if Lobby.single_mission_mode:
-			end_summary_continue_button.visible = multiplayer.is_server()
-		else:
-			end_summary_continue_button.visible = Lobby.is_captain_peer(multiplayer.get_unique_id())
+		_refresh_end_summary_continue_button_visibility()
+	_refresh_end_summary_host_choice_ui()
 	_push_lobby_envelope_state_from_mission_results()
 	call_deferred("_refresh_end_summary_envelope_tie_ui")
+	call_deferred("_refresh_end_summary_continue_button_visibility")
 	call_deferred("_refresh_end_summary_continue_button_state")
+
+
+func _refresh_end_summary_host_choice_ui() -> void:
+	if not Lobby.single_mission_mode:
+		if end_summary_host_waiting_label:
+			end_summary_host_waiting_label.visible = false
+		if end_summary_same_group_button:
+			end_summary_same_group_button.visible = false
+		if end_summary_new_players_button:
+			end_summary_new_players_button.visible = false
+		return
+	var mp = get_multiplayer()
+	var is_host: bool = mp != null and mp.multiplayer_peer != null and mp.is_server()
+	if end_summary_same_group_button:
+		end_summary_same_group_button.visible = is_host
+	if end_summary_new_players_button:
+		end_summary_new_players_button.visible = is_host
+	if end_summary_host_waiting_label:
+		end_summary_host_waiting_label.visible = not is_host
 
 
 func _push_lobby_envelope_state_from_mission_results() -> void:
@@ -4428,6 +4720,32 @@ func _push_lobby_envelope_state_from_mission_results() -> void:
 		snap["envelope_counts"],
 		snap["tie_peer_ids"],
 		snap["winner_peer_id"]
+	)
+
+
+func _full_game_endgame_on_end_summary() -> bool:
+	if Lobby.single_mission_mode:
+		return false
+	if Lobby.missions_failed_count >= 3:
+		return true
+	if Lobby.missions_passed_count >= 3:
+		return true
+	if _game_won and Lobby.selected_mission == 3:
+		return true
+	if (
+		not _game_won
+		and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
+	):
+		return true
+	return false
+
+
+func _end_summary_envelope_tie_breaker_active() -> bool:
+	if Lobby.single_mission_mode or _full_game_endgame_on_end_summary():
+		return false
+	return (
+		Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
+		and Lobby.after_mission_envelope_tie_needs_captain_pick()
 	)
 
 
@@ -4445,7 +4763,12 @@ func _refresh_end_summary_envelope_tie_ui() -> void:
 	var mp = get_multiplayer()
 	if mp == null:
 		return
-	var show_tie_section: bool = not Lobby.single_mission_mode and Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
+	var endgame: bool = _full_game_endgame_on_end_summary()
+	var show_tie_section: bool = (
+		not endgame
+		and not Lobby.single_mission_mode
+		and Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
+	)
 	var tie_needs: bool = Lobby.after_mission_envelope_tie_needs_captain_pick()
 	var local_id: int = mp.get_unique_id() if mp.multiplayer_peer != null else 0
 	var local_captain: bool = Lobby.is_captain_peer(local_id)
@@ -4453,8 +4776,14 @@ func _refresh_end_summary_envelope_tie_ui() -> void:
 	end_summary_envelope_waiting_label.visible = show_tie_section and tie_needs and not local_captain
 	end_summary_envelope_winner_pick_row.visible = show_tie_section and tie_needs and local_captain
 	end_summary_envelope_tie_confirm_button.visible = show_tie_section and tie_needs and local_captain
+	if end_summary_envelope_tie_confirm_button.visible:
+		end_summary_envelope_tie_confirm_button.custom_minimum_size = Vector2(
+			0, ENVELOPE_TIE_CONFIRM_BUTTON_HEIGHT
+		)
 	if not show_tie_section or not tie_needs:
 		_last_end_summary_envelope_tie_sig = ""
+		_refresh_end_summary_continue_button_visibility()
+		_refresh_end_summary_continue_button_state()
 		return
 	if local_captain and end_summary_envelope_winner_pick_row.visible:
 		var sig: String = _end_summary_envelope_tie_signature()
@@ -4462,6 +4791,8 @@ func _refresh_end_summary_envelope_tie_ui() -> void:
 			_last_end_summary_envelope_tie_sig = sig
 			_populate_end_summary_envelope_tie_pick_row()
 		_refresh_end_summary_envelope_tie_confirm_state()
+	_refresh_end_summary_continue_button_visibility()
+	_refresh_end_summary_continue_button_state()
 
 
 func _populate_end_summary_envelope_tie_pick_row() -> void:
@@ -4488,10 +4819,27 @@ func _refresh_end_summary_envelope_tie_confirm_state() -> void:
 	)
 
 
+func _refresh_end_summary_continue_button_visibility() -> void:
+	if not end_summary_continue_button:
+		return
+	if Lobby.single_mission_mode:
+		end_summary_continue_button.visible = false
+		return
+	var mp = get_multiplayer()
+	if mp == null or mp.multiplayer_peer == null:
+		end_summary_continue_button.visible = false
+		return
+	var is_captain: bool = Lobby.is_captain_peer(mp.get_unique_id())
+	end_summary_continue_button.visible = is_captain and not _end_summary_envelope_tie_breaker_active()
+
+
 func _refresh_end_summary_continue_button_state() -> void:
 	if not end_summary_continue_button or not end_summary_continue_button.visible:
 		return
 	if Lobby.single_mission_mode:
+		end_summary_continue_button.disabled = false
+		return
+	if _full_game_endgame_on_end_summary():
 		end_summary_continue_button.disabled = false
 		return
 	end_summary_continue_button.disabled = not Lobby.after_mission_envelope_can_captain_continue()
@@ -4524,6 +4872,7 @@ func _on_lobby_after_mission_envelope_updated_for_end_summary() -> void:
 	if end_summary_panel == null or not end_summary_panel.visible:
 		return
 	call_deferred("_refresh_end_summary_envelope_tie_ui")
+	call_deferred("_refresh_end_summary_continue_button_visibility")
 	call_deferred("_refresh_end_summary_continue_button_state")
 
 
@@ -4699,6 +5048,25 @@ func _player_display_name(peer_id: int) -> String:
 	return player_name
 
 
+func _on_end_summary_same_group_pressed() -> void:
+	if not multiplayer.is_server() or not Lobby.single_mission_mode:
+		return
+	Lobby.prepare_same_group_rematch()
+	begin_host_orchestrated_scene_exit(
+		"res://main.tscn",
+		{"restore_start_lobby": true, "show_round_lobby": false}
+	)
+
+
+func _on_end_summary_new_players_pressed() -> void:
+	if not multiplayer.is_server() or not Lobby.single_mission_mode:
+		return
+	begin_host_orchestrated_scene_exit(
+		"res://main.tscn",
+		{"disconnect": true, "show_round_lobby": false, "restore_start_lobby": false}
+	)
+
+
 func _on_end_summary_continue_pressed() -> void:
 	var mp = get_multiplayer()
 	if mp == null or mp.multiplayer_peer == null:
@@ -4808,18 +5176,29 @@ func _should_use_after_mission_lobby() -> bool:
 
 @rpc("call_local", "reliable")
 func continue_to_lobby(show_round_lobby: bool = false, full_game_rounds_completed: int = 0) -> void:
+	Lobby.restore_start_lobby_on_next_main_load = false
 	Lobby.show_round_lobby_on_next_main_load = false
 	if show_round_lobby:
 		Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed)
-	_return_to_lobby(show_round_lobby)
+	if not multiplayer.is_server():
+		return
+	var path := "res://full_game_lobby.tscn" if show_round_lobby else "res://main.tscn"
+	var flags := {"show_round_lobby": show_round_lobby}
+	if show_round_lobby:
+		flags["full_game_rounds_completed"] = Lobby.full_game_rounds_completed
+	begin_host_orchestrated_scene_exit(path, flags)
 
 
 @rpc("call_local", "reliable")
 func continue_to_captain_chooses_lobby(full_game_rounds_completed_param: int) -> void:
 	Lobby.show_round_lobby_on_next_main_load = false
 	Lobby.full_game_rounds_completed = maxi(0, full_game_rounds_completed_param)
-	Lobby.suppress_multiplayer_poll_for_msec()
-	get_tree().change_scene_to_file("res://captain_chooses_lobby.tscn")
+	if not multiplayer.is_server():
+		return
+	begin_host_orchestrated_scene_exit(
+		"res://captain_chooses_lobby.tscn",
+		{"full_game_rounds_completed": Lobby.full_game_rounds_completed}
+	)
 
 
 func _build_after_mission_envelope_lobby_snapshot() -> Dictionary:
@@ -4904,8 +5283,12 @@ func continue_to_after_mission_lobby(
 	Lobby.reset_after_mission_no_confidence_for_current_lobby()
 	Lobby.reset_after_mission_mysterious_device_for_current_lobby()
 	Lobby.reset_after_mission_cloak_for_current_lobby()
-	Lobby.suppress_multiplayer_poll_for_msec()
-	get_tree().change_scene_to_file("res://after_mission_lobby.tscn")
+	if not multiplayer.is_server():
+		return
+	begin_host_orchestrated_scene_exit(
+		"res://after_mission_lobby.tscn",
+		{"full_game_rounds_completed": Lobby.full_game_rounds_completed}
+	)
 
 
 @rpc("any_peer", "reliable")
@@ -5037,7 +5420,7 @@ func _set_briefcase_carrier_internal(peer_id: int) -> void:
 			old_parent.remove_child(_briefcase)
 		new_carrier.add_child(_briefcase)
 	_briefcase.position = Vector2.ZERO
-	_briefcase.z_index = 0
+	_briefcase.z_index = BRIEFCASE_CARRIED_Z_INDEX
 
 
 @rpc("reliable", "call_local")

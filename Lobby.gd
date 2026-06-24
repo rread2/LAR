@@ -88,21 +88,22 @@ const FULL_GAME_MISSION_STATE_SUPPORT := "Support"
 
 # Must match player.gd PLAYER_COLORS / main lobby UI order
 const PLAYER_COLOR_NAMES: PackedStringArray = [
-	"Cyan", "Magenta", "Olive", "Black", "White",
+	"Cyan", "Magenta", "Olive", "Light Gray", "White",
 	"Blue", "Green", "Pink", "Brown", "Lavender",
 	"Orange", "Red",
 ]
 ## Subset of PLAYER_COLOR_NAMES shown in the lobby color picker (White/Magenta excluded).
 const PLAYER_CHOOSEABLE_COLOR_NAMES: PackedStringArray = [
 	"Cyan", "Olive", "Blue", "Green", "Pink",
-	"Brown", "Lavender", "Orange", "Red", "Black",
+	"Brown", "Lavender", "Orange", "Red", "Light Gray",
 ]
 ## Must match player.gd PLAYER_COLORS.
 const LOBBY_PLAYER_COLORS: Dictionary = {
 	"Cyan": Color(0.2, 0.85, 0.9),
 	"Magenta": Color(0.9, 0.2, 0.85),
 	"Olive": Color(0.34, 0.36, 0.09),
-	"Black": Color(0.05, 0.05, 0.05),
+	"Light Gray": Color(0.75, 0.75, 0.78),
+	"Black": Color(0.75, 0.75, 0.78),
 	"White": Color(0.95, 0.95, 0.95),
 	"Blue": Color(0.2, 0.45, 0.95),
 	"Green": Color(0.2, 0.75, 0.3),
@@ -179,6 +180,8 @@ var full_game_rounds_completed: int = 0
 var full_game_round_activity_history: Array = []
 ## True only when returning from a Full Game round to the between-round lobby.
 var show_round_lobby_on_next_main_load: bool = false
+## True when returning from a completed single-mission game to the Start Game lobby (same group).
+var restore_start_lobby_on_next_main_load: bool = false
 ## Server authoritative player order for full-game round lobbies.
 var full_game_player_order: Array = []
 ## Server authoritative captain assignment for full game.
@@ -402,53 +405,13 @@ func create_game() -> Error:
 	full_game_rounds_completed = 0
 	full_game_round_activity_history.clear()
 	show_round_lobby_on_next_main_load = false
-	primary_states_by_peer.clear()
-	local_primary_state = PRIMARY_STATE_HUMAN
-	hybrid_team_roster_lines_local.clear()
-	other_hybrid_roster_lines_local.clear()
+	restore_start_lobby_on_next_main_load = false
+	_clear_session_game_stats_for_rematch_local()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
 	full_game_captain_history.clear()
 	full_game_captain_term_served.clear()
-	full_game_mission_states_by_peer.clear()
-	full_game_vote_choice_by_peer.clear()
-	full_game_vote_submitted_by_peer.clear()
-	full_game_vote_results_transitioned = false
-	full_game_vote_history.clear()
-	full_game_consecutive_vote_failures = 0
-	full_game_last_chance_submitted_by_peer.clear()
-	full_game_last_chance_hybrid_picks_by_peer.clear()
-	full_game_last_chance_sealed = false
-	full_game_last_chance_session_active = false
-	revealed_primary_states_by_peer.clear()
-	missions_passed_count = 0
-	missions_failed_count = 0
-	full_game_suppressed_peer_id = 0
-	full_game_suppressor_first_pick_peer_id = 0
-	full_game_blackmail_holder_peer_id = 0
-	full_game_blackmail_unused = false
-	full_game_recount_holder_peer_id = 0
-	full_game_recount_unused = false
-	full_game_recount_overturn_used = false
-	full_game_no_confidence_first_pick_peer_id = 0
-	full_game_no_confidence_revealed_vote_choice = ""
-	full_game_mysterious_device_move_mult_by_peer.clear()
-	full_game_cloak_first_pick_peer_id = 0
-	full_game_cloak_reduce_strike_unused = false
-	full_game_used_after_mission_items.clear()
-	after_mission_lobby_selected_item = ""
-	full_game_last_mission_envelope_winner_peer_id = 0
-	_clear_after_mission_envelope_lobby_transient()
-	_clear_after_mission_lab_test_transient()
-	_clear_after_mission_interrogation_transient()
-	_clear_after_mission_confide_transient()
-	_clear_after_mission_suppressor_transient()
-	_clear_after_mission_blackmail_transient()
-	_clear_after_mission_recount_transient()
-	_clear_after_mission_no_confidence_transient()
-	_clear_after_mission_mysterious_device_transient()
-	_clear_after_mission_cloak_transient()
 	players[1] = player_info
 	var error: Error = await _webrtc_session.start_host(str(player_info.get("name", "Player")))
 	if error != OK:
@@ -465,15 +428,21 @@ func remove_multiplayer_peer() -> void:
 	_client_join_finalized = false
 	multiplayer.multiplayer_peer = null
 	players.clear()
-	primary_states_by_peer.clear()
-	local_primary_state = PRIMARY_STATE_HUMAN
-	hybrid_team_roster_lines_local.clear()
-	other_hybrid_roster_lines_local.clear()
+	restore_start_lobby_on_next_main_load = false
+	_clear_session_game_stats_for_rematch_local()
 	full_game_player_order.clear()
 	captain_peer_id = 0
 	initial_full_game_captain_peer_id = 0
 	full_game_captain_history.clear()
 	full_game_captain_term_served.clear()
+
+
+## Clears roles and session stats while keeping the WebRTC group connected (Same Group rematch).
+func _clear_session_game_stats_for_rematch_local() -> void:
+	primary_states_by_peer.clear()
+	local_primary_state = PRIMARY_STATE_HUMAN
+	hybrid_team_roster_lines_local.clear()
+	other_hybrid_roster_lines_local.clear()
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
@@ -487,6 +456,7 @@ func remove_multiplayer_peer() -> void:
 	revealed_primary_states_by_peer.clear()
 	missions_passed_count = 0
 	missions_failed_count = 0
+	briefcase_carrier_peer_id = 1
 	full_game_suppressed_peer_id = 0
 	full_game_suppressor_first_pick_peer_id = 0
 	full_game_blackmail_holder_peer_id = 0
@@ -500,6 +470,7 @@ func remove_multiplayer_peer() -> void:
 	full_game_cloak_first_pick_peer_id = 0
 	full_game_cloak_reduce_strike_unused = false
 	full_game_used_after_mission_items.clear()
+	full_game_rounds_completed = 0
 	full_game_round_activity_history.clear()
 	after_mission_lobby_selected_item = ""
 	full_game_last_mission_envelope_winner_peer_id = 0
@@ -513,6 +484,91 @@ func remove_multiplayer_peer() -> void:
 	_clear_after_mission_no_confidence_transient()
 	_clear_after_mission_mysterious_device_transient()
 	_clear_after_mission_cloak_transient()
+	player_info.erase("role")
+	for pid_v in players.keys():
+		var info: Variant = players[pid_v]
+		if info is Dictionary:
+			(info as Dictionary).erase("role")
+			players[pid_v] = info
+
+
+## Host-only: reset session stats/roles for a rematch with the same connected group.
+func prepare_same_group_rematch() -> void:
+	if not multiplayer.is_server():
+		return
+	_clear_session_game_stats_for_rematch_local()
+	apply_same_group_rematch_state.rpc()
+	broadcast_lobby_from_host()
+	_broadcast_mission_results()
+	_broadcast_revealed_primary_states()
+	_broadcast_briefcase_carrier()
+	_broadcast_full_game_mysterious_device_move_mults()
+
+
+@rpc("call_local", "reliable")
+func apply_same_group_rematch_state() -> void:
+	_clear_session_game_stats_for_rematch_local()
+	primary_state_updated.emit(local_primary_state)
+	mission_results_updated.emit(missions_passed_count, missions_failed_count)
+	revealed_primary_states_updated.emit()
+	briefcase_carrier_updated.emit()
+	lobby_players_updated.emit()
+
+
+func is_local_post_game_exit_chooser() -> bool:
+	if multiplayer.multiplayer_peer == null:
+		return true
+	if multiplayer.is_server():
+		return true
+	return is_local_party_first_client()
+
+
+@rpc("call_local", "reliable")
+func return_to_start_lobby_for_same_group() -> void:
+	restore_start_lobby_on_next_main_load = true
+	show_round_lobby_on_next_main_load = false
+	suppress_multiplayer_poll_for_msec(4000)
+	get_tree().change_scene_to_file("res://main.tscn")
+
+
+@rpc("call_local", "reliable")
+func return_to_join_host_lobby_for_all() -> void:
+	restore_start_lobby_on_next_main_load = false
+	show_round_lobby_on_next_main_load = false
+	remove_multiplayer_peer()
+	suppress_multiplayer_poll_for_msec(4000)
+	get_tree().change_scene_to_file("res://main.tscn")
+
+
+func server_same_group_rematch() -> void:
+	if not multiplayer.is_server():
+		return
+	prepare_same_group_rematch()
+	return_to_start_lobby_for_same_group.rpc()
+
+
+func server_new_players_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	return_to_join_host_lobby_for_all.rpc()
+
+
+@rpc("any_peer", "reliable")
+func request_party_same_group_rematch() -> void:
+	if not multiplayer.is_server():
+		return
+	if int(multiplayer.get_remote_sender_id()) != party_first_client_peer_id:
+		return
+	server_same_group_rematch()
+
+
+@rpc("any_peer", "reliable")
+func request_party_new_players_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	if int(multiplayer.get_remote_sender_id()) != party_first_client_peer_id:
+		return
+	server_new_players_lobby()
 
 
 func suppress_multiplayer_poll_for_msec(duration_msec: int = 500) -> void:
@@ -526,7 +582,17 @@ func should_poll_multiplayer() -> bool:
 
 @rpc("call_local", "reliable")
 func load_game(game_scene_path: String) -> void:
-	suppress_multiplayer_poll_for_msec()
+	if game_scene_path != "res://game.tscn":
+		var scene := get_tree().current_scene
+		if scene != null and scene.has_method("begin_host_orchestrated_scene_exit"):
+			if multiplayer.is_server():
+				scene.begin_host_orchestrated_scene_exit(game_scene_path)
+			return
+	_load_game_scene_immediate(game_scene_path)
+
+
+func _load_game_scene_immediate(game_scene_path: String) -> void:
+	suppress_multiplayer_poll_for_msec(4000)
 	get_tree().change_scene_to_file(game_scene_path)
 	if game_scene_path != "res://game.tscn":
 		call_deferred("_ensure_lobby_fonts_on_current_scene")
@@ -2036,6 +2102,37 @@ func request_submit_full_game_vote(vote_choice: String) -> void:
 	if sender == 0:
 		return
 	submit_full_game_vote_for_peer(sender, vote_choice)
+
+
+func undo_full_game_vote_for_peer(peer_id: int) -> bool:
+	if not multiplayer.is_server():
+		return false
+	if full_game_vote_results_transitioned:
+		return false
+	var pid: int = int(peer_id)
+	if not players.has(pid):
+		return false
+	if not bool(full_game_vote_submitted_by_peer.get(pid, false)):
+		return false
+	if _all_full_game_votes_submitted():
+		return false
+	full_game_vote_submitted_by_peer[pid] = false
+	var nc_fp: int = int(full_game_no_confidence_first_pick_peer_id)
+	if nc_fp != 0 and pid == nc_fp and not str(full_game_no_confidence_revealed_vote_choice).strip_edges().is_empty():
+		full_game_no_confidence_revealed_vote_choice = ""
+		_broadcast_full_game_no_confidence_state()
+	_broadcast_full_game_vote_submissions()
+	return true
+
+
+@rpc("any_peer", "reliable")
+func request_undo_full_game_vote() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender == 0:
+		return
+	undo_full_game_vote_for_peer(sender)
 
 
 @rpc("any_peer", "reliable")

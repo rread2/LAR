@@ -8,6 +8,10 @@ const PARTY_HOST_REVEAL_MESSAGE := "Look on your devices for your role. Keep it 
 @onready var other_hybrids_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection
 @onready var other_hybrids_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection/OtherHybridsBody
 @onready var countdown_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CountdownLabel
+@onready var reveal_top_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/RevealTopSpacer
+@onready var reveal_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/RevealBottomSpacer
+@onready var lobby_scroll: ScrollContainer = $CenterContainer/ScrollContainer
+@onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
 
 
 func _ready() -> void:
@@ -17,6 +21,9 @@ func _ready() -> void:
 	Lobby.hybrid_team_roster_updated.connect(_on_hybrid_team_roster_updated)
 	_request_reveal_data()
 	call_deferred("_refresh_ui")
+	call_deferred("_sync_reveal_vertical_layout")
+	if is_instance_valid(lobby_scroll):
+		lobby_scroll.resized.connect(_sync_reveal_vertical_layout)
 	_run_countdown_display()
 	if multiplayer.is_server() or not _has_multiplayer_peer():
 		_schedule_transition()
@@ -69,12 +76,14 @@ func _refresh_ui() -> void:
 		role_label.text = PARTY_HOST_REVEAL_MESSAGE
 		other_hybrids_section.visible = false
 		countdown_label.visible = false
+		call_deferred("_sync_reveal_vertical_layout")
 		return
 	title_label.visible = true
 	countdown_label.visible = true
 	title_label.text = "Your Role"
 	role_label.text = _local_role_display_text()
 	_refresh_other_hybrids_ui()
+	call_deferred("_sync_reveal_vertical_layout")
 
 
 func _refresh_other_hybrids_ui() -> void:
@@ -82,6 +91,7 @@ func _refresh_other_hybrids_ui() -> void:
 	other_hybrids_section.visible = show
 	if show:
 		other_hybrids_body.text = Lobby.get_other_hybrids_display_text()
+	call_deferred("_sync_reveal_vertical_layout")
 
 
 func _local_role_display_text() -> String:
@@ -97,6 +107,20 @@ func _on_primary_state_updated(_state_name: String) -> void:
 
 func _on_hybrid_team_roster_updated() -> void:
 	call_deferred("_refresh_other_hybrids_ui")
+	call_deferred("_sync_reveal_vertical_layout")
+
+
+func _sync_reveal_vertical_layout() -> void:
+	if lobby_vbox == null or lobby_scroll == null:
+		return
+	var viewport_h: float = lobby_scroll.size.y
+	if viewport_h < 1.0:
+		return
+	lobby_vbox.custom_minimum_size.y = viewport_h
+	if reveal_top_spacer != null:
+		reveal_top_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if reveal_bottom_spacer != null:
+		reveal_bottom_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 func _is_party_host_reveal_view() -> bool:

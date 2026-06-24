@@ -129,8 +129,12 @@ func _release() -> void:
 	queue_redraw()
 
 
-func reset_and_hide() -> void:
+func reset_touch_state() -> void:
 	_release()
+
+
+func reset_and_hide() -> void:
+	reset_touch_state()
 	visible = false
 	set_process_input(false)
 

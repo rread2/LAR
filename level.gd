@@ -4,9 +4,10 @@ extends Node2D
 
 const OBSTACLE_SCENE := preload("res://obstacle.tscn")
 
-# Level size (height doubled)
+# Level size (height doubled); play width extended 15% from original 7007.364
+const LEVEL_LENGTH_MULT := 1.15
 const LEVEL_HEIGHT := 1440.0
-const LEVEL_WIDTH := 7007.364
+const LEVEL_WIDTH := 7007.364 * LEVEL_LENGTH_MULT
 
 # Play area (avoid start left and finish right) — used for random obstacle positions
 const SPAWN_X_MIN := 520.0  # 400 * 1.3
@@ -694,15 +695,22 @@ func _generate_special_obstacle_entries(rng: RandomNumberGenerator, placed: Arra
 	var entries: Array = []
 	entries.append_array(
 		_generate_special_obstacle_entries_for_edge(
-			rng, placed, SPECIAL_OBSTACLE_SPAWN_X_TOP.duplicate(), true
+			rng, placed, _scale_special_obstacle_spawn_x(SPECIAL_OBSTACLE_SPAWN_X_TOP), true
 		)
 	)
 	entries.append_array(
 		_generate_special_obstacle_entries_for_edge(
-			rng, placed, SPECIAL_OBSTACLE_SPAWN_X_BOTTOM.duplicate(), false
+			rng, placed, _scale_special_obstacle_spawn_x(SPECIAL_OBSTACLE_SPAWN_X_BOTTOM), false
 		)
 	)
 	return entries
+
+
+func _scale_special_obstacle_spawn_x(source: Array) -> Array:
+	var out: Array = []
+	for x in source:
+		out.append(float(x) * LEVEL_LENGTH_MULT)
+	return out
 
 
 func _generate_special_obstacle_entries_for_edge(

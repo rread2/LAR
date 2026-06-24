@@ -293,6 +293,65 @@ window.GodotWebTextInput = (function () {
 	};
 })();
 
+window.GodotClipboard = {
+	copyText(text) {
+		const value = String(text ?? '');
+		if (!value) {
+			return false;
+		}
+		try {
+			const ta = document.createElement('textarea');
+			ta.value = value;
+			ta.setAttribute('readonly', '');
+			ta.style.position = 'fixed';
+			ta.style.left = '-9999px';
+			document.body.appendChild(ta);
+			ta.focus();
+			ta.select();
+			ta.setSelectionRange(0, value.length);
+			const ok = document.execCommand('copy');
+			document.body.removeChild(ta);
+			if (ok) {
+				return true;
+			}
+		} catch (err) {}
+		try {
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(value);
+				return true;
+			}
+		} catch (err) {}
+		return false;
+	},
+};
+
+window.GodotPageLifecycle = (function () {
+	let wasHidden = document.hidden;
+	let justVisible = false;
+
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden && wasHidden) {
+			justVisible = true;
+		}
+		wasHidden = document.hidden;
+	});
+
+	window.addEventListener('pageshow', (event) => {
+		if (event.persisted) {
+			justVisible = true;
+		}
+	});
+
+	return {
+		poll() {
+			const visible = !document.hidden;
+			const result = { visible, justVisible };
+			justVisible = false;
+			return result;
+		},
+	};
+})();
+
 const GODOT_CONFIG = $GODOT_CONFIG;
 const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
 const engine = new Engine(GODOT_CONFIG);

@@ -19,6 +19,9 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var connection_log_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogLabel
 @onready var connection_log_scroll: ScrollContainer = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll
 @onready var connection_log_text: TextEdit = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogScroll/ConnectionLogText
+@onready var connection_log_copy_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogCopyButton
+@onready var connection_log_copy_menu_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogCopyMenuButton
+@onready var connection_log_copy_host_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/ConnectionLogCopyHostButton
 @onready var name_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NameLabel
 @onready var name_edit: LineEdit = $CenterContainer/ScrollContainer/VBoxContainer/NameEdit
 @onready var game_mode_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/GameModeLabel
@@ -68,6 +71,13 @@ const MISSION_CHOICE_LABELS: PackedStringArray = [
 	"Mission 2 (briefcase to finish)",
 	"Mission 3 (briefcase + two Active to finish)",
 ]
+const JOIN_MENU_BTN_WIDTH_FRAC := 0.40
+const JOIN_MENU_BTN_HEIGHT_FRAC := 0.18
+const JOIN_MENU_CODE_WIDTH_FRAC := 0.40
+const JOIN_MENU_CODE_HEIGHT_FRAC := 0.15
+const JOIN_MENU_MODE_BTN_WIDTH_FRAC := 0.20
+const JOIN_MENU_MODE_BTN_HEIGHT_FRAC := 0.15
+const HOSTING_LOBBY_SCROLL_MIN_SIZE := Vector2(840.0, 680.0)
 
 
 func _ready() -> void:
@@ -105,6 +115,12 @@ func _ready() -> void:
 	Lobby.webrtc_client_join_ready.connect(_on_webrtc_client_join_ready)
 	Lobby.webrtc_connection_failed.connect(_on_webrtc_connection_failed)
 	Lobby.webrtc_debug_log.connect(_on_webrtc_debug_log)
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.pressed.connect(_on_connection_log_copy_pressed)
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.pressed.connect(_on_connection_log_copy_pressed)
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.pressed.connect(_on_connection_log_copy_pressed)
 	_setup_role_option()
 	_setup_game_mode_option()
 	_setup_mission_option()
@@ -114,7 +130,10 @@ func _ready() -> void:
 	_setup_join_mode_option()
 	_refresh_color_options()
 	_set_name_edit_text_safely(str(Lobby.player_info.get("name", "Player")))
-	if Lobby.show_round_lobby_on_next_main_load:
+	if Lobby.restore_start_lobby_on_next_main_load:
+		Lobby.restore_start_lobby_on_next_main_load = false
+		_restore_or_set_initial_lobby_state()
+	elif Lobby.show_round_lobby_on_next_main_load:
 		Lobby.show_round_lobby_on_next_main_load = false
 		_restore_or_set_initial_lobby_state()
 	else:
@@ -128,7 +147,7 @@ func _ready() -> void:
 
 
 func _on_main_resized() -> void:
-	_update_initial_vertical_layout(_lobby_state)
+	_sync_join_menu_viewport_layout()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -189,12 +208,69 @@ func _set_connection_log_visible(visible: bool) -> void:
 		connection_log_label.visible = visible
 	if is_instance_valid(connection_log_scroll):
 		connection_log_scroll.visible = visible
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.visible = visible
+	_refresh_connection_log_copy_button()
+	_refresh_connection_log_menu_copy_buttons()
+	if _lobby_state == LobbyState.NORMAL:
+		call_deferred("_sync_join_menu_viewport_layout")
+
+
+func _refresh_connection_log_menu_copy_buttons() -> void:
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.visible = _lobby_state == LobbyState.NORMAL
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.visible = (
+			_lobby_state == LobbyState.HOSTING or _lobby_state == LobbyState.CLIENT
+		)
+
+
+func _refresh_connection_log_copy_button() -> void:
+	var disabled := _connection_log_lines.is_empty()
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.disabled = disabled
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.disabled = disabled
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.disabled = disabled
 
 
 func _clear_connection_log() -> void:
 	_connection_log_lines = PackedStringArray()
 	if is_instance_valid(connection_log_text):
 		connection_log_text.text = ""
+	_refresh_connection_log_copy_button()
+
+
+func _connection_log_plain_text() -> String:
+	if is_instance_valid(connection_log_text) and not connection_log_text.text.is_empty():
+		return connection_log_text.text
+	return "\n".join(_connection_log_lines)
+
+
+func _copy_text_to_clipboard(text: String) -> bool:
+	if text.is_empty():
+		return false
+	# Web: DisplayServer only updates Godot's internal clipboard, not the browser's.
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var copied: Variant = JavaScriptBridge.eval(
+			"window.GodotClipboard && window.GodotClipboard.copyText(%s)" % JSON.stringify(text),
+			true
+		)
+		return copied == true
+	DisplayServer.clipboard_set(text)
+	return DisplayServer.clipboard_get() == text
+
+
+func _on_connection_log_copy_pressed() -> void:
+	var log_text := _connection_log_plain_text().strip_edges()
+	if log_text.is_empty():
+		status_label.text = "Nothing to copy in the connection log."
+		return
+	if _copy_text_to_clipboard(log_text):
+		status_label.text = "Connection log copied to clipboard."
+	else:
+		status_label.text = "Could not copy the connection log."
 
 
 func _append_connection_log(line: String) -> void:
@@ -204,6 +280,11 @@ func _append_connection_log(line: String) -> void:
 	if not is_instance_valid(connection_log_text):
 		return
 	connection_log_text.text = "\n".join(_connection_log_lines)
+	_refresh_connection_log_copy_button()
+	if _lobby_state == LobbyState.NORMAL and _connection_log_lines.size() > 0:
+		_set_connection_log_visible(true)
+	if _lobby_state == LobbyState.NORMAL:
+		call_deferred("_sync_join_menu_viewport_layout")
 	call_deferred("_scroll_connection_log_to_bottom")
 
 
@@ -335,6 +416,10 @@ func _set_lobby_state(state: LobbyState) -> void:
 	_update_mission_record_label()
 	_update_party_start_button_visibility()
 	_update_initial_vertical_layout(state)
+	if state == LobbyState.NORMAL:
+		call_deferred("_sync_join_menu_viewport_layout")
+	else:
+		_configure_join_menu_scroll(false)
 
 
 func _set_player_list_bottom_spacer_visible(visible: bool) -> void:
@@ -364,7 +449,7 @@ func _update_initial_vertical_layout(state: LobbyState) -> void:
 	if is_instance_valid(initial_layout_bottom_spacer):
 		initial_layout_bottom_spacer.visible = center_initial
 	if center_initial:
-		call_deferred("_sync_initial_scroll_layout")
+		call_deferred("_sync_join_menu_viewport_layout")
 	elif not pad_host_code:
 		if is_instance_valid(initial_layout_bottom_spacer):
 			initial_layout_bottom_spacer.custom_minimum_size = Vector2.ZERO
@@ -396,27 +481,101 @@ func _sum_visible_heights(controls: Array) -> float:
 
 
 func _measure_initial_menu_height() -> float:
-	return _sum_visible_heights([title_label, host_button, join_code_edit, join_button, join_mode_choice_row])
+	return _sum_visible_heights([title_label, host_button, join_code_edit, join_button, join_mode_choice_row, connection_log_copy_menu_button])
 
 
 func _measure_initial_tail_height() -> float:
-	return _sum_visible_heights([status_label, connection_log_label, connection_log_scroll])
+	return _sum_visible_heights([status_label, connection_log_label, connection_log_scroll, connection_log_copy_button])
 
 
-func _sync_initial_scroll_layout() -> void:
+func _sync_join_menu_viewport_layout() -> void:
+	if _lobby_state != LobbyState.NORMAL:
+		_configure_join_menu_scroll(false)
+		return
+	if not is_instance_valid(lobby_scroll):
+		return
+	var window_size := size
+	if window_size.y < 1.0:
+		return
+	_configure_join_menu_scroll(true)
+	var btn_w: float = window_size.x * JOIN_MENU_BTN_WIDTH_FRAC
+	var btn_h: float = window_size.y * JOIN_MENU_BTN_HEIGHT_FRAC
+	var code_w: float = window_size.x * JOIN_MENU_CODE_WIDTH_FRAC
+	var code_h: float = window_size.y * JOIN_MENU_CODE_HEIGHT_FRAC
+	_apply_join_menu_viewport_control(host_button, btn_w, btn_h)
+	_apply_join_menu_viewport_control(join_button, btn_w, btn_h)
+	_apply_join_menu_viewport_control(join_code_edit, code_w, code_h)
+	_apply_join_mode_viewport_controls(window_size)
+	_sync_join_menu_vertical_spacers()
+
+
+func _configure_join_menu_scroll(join_menu: bool) -> void:
+	if not is_instance_valid(lobby_scroll):
+		return
+	if join_menu:
+		lobby_scroll.custom_minimum_size = Vector2.ZERO
+		lobby_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		lobby_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lobby_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		lobby_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		lobby_scroll.scroll_vertical = 0
+	else:
+		lobby_scroll.custom_minimum_size = HOSTING_LOBBY_SCROLL_MIN_SIZE
+		lobby_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_set_join_menu_scroll_margins(join_menu)
+
+
+func _set_join_menu_scroll_margins(join_menu: bool) -> void:
+	if not is_instance_valid(lobby_scroll):
+		return
+	var pad := 0 if join_menu else int(round(LobbyUiStyle.scroll_edge_padding()))
+	for child in lobby_scroll.get_children():
+		if child is MarginContainer and child.name == "LobbyScrollMargin":
+			child.add_theme_constant_override("margin_top", pad)
+			child.add_theme_constant_override("margin_bottom", pad)
+			return
+
+
+func _apply_join_mode_viewport_controls(window_size: Vector2) -> void:
+	if not is_instance_valid(join_mode_choice_row) or not join_mode_choice_row.visible:
+		return
+	var mode_w: float = window_size.x * JOIN_MENU_MODE_BTN_WIDTH_FRAC
+	var mode_h: float = window_size.y * JOIN_MENU_MODE_BTN_HEIGHT_FRAC
+	join_mode_choice_row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	for child in join_mode_choice_row.get_children():
+		if child is Control:
+			_apply_join_menu_viewport_control(child as Control, mode_w, mode_h)
+
+
+func _apply_join_menu_viewport_control(control: Control, width: float, height: float) -> void:
+	if not is_instance_valid(control) or not control.visible:
+		return
+	control.set_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, true)
+	control.custom_minimum_size = Vector2(width, height)
+	control.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var font_px := int(clampf(height * 0.32, 14.0, 72.0))
+	if control is Button:
+		(control as Button).add_theme_font_size_override("font_size", font_px)
+		for sub in control.get_children():
+			if sub is Label:
+				(sub as Label).add_theme_font_size_override("font_size", font_px)
+	elif control is LineEdit:
+		(control as LineEdit).add_theme_font_size_override("font_size", font_px)
+
+
+func _sync_join_menu_vertical_spacers() -> void:
 	if _lobby_state != LobbyState.NORMAL:
 		return
 	if not is_instance_valid(lobby_scroll) or not is_instance_valid(initial_layout_top_spacer):
 		return
 	if not is_instance_valid(initial_layout_bottom_spacer):
 		return
-	var viewport_h: float = lobby_scroll.size.y
+	var viewport_h: float = size.y
 	if viewport_h < 1.0:
 		return
 	var menu_h: float = _measure_initial_menu_height()
 	var tail_h: float = _measure_initial_tail_height()
-	var edge_pad: float = LobbyUiStyle.scroll_edge_padding() * 2.0
-	var free_h: float = viewport_h - menu_h - tail_h - edge_pad
+	var free_h: float = viewport_h - menu_h - tail_h
 	var pad: float = maxf(0.0, free_h * 0.5)
 	initial_layout_top_spacer.custom_minimum_size = Vector2(0.0, pad)
 	initial_layout_bottom_spacer.custom_minimum_size = Vector2(0.0, pad)
@@ -808,10 +967,59 @@ func _reassert_valid_color_selection() -> void:
 	color_pick_rows.set_suppress_signals(false)
 
 
+func _selected_mission_id_for_lobby_ui() -> int:
+	if is_instance_valid(mission_choice_row):
+		return mission_choice_row.get_selected_index() + 1
+	return Lobby.selected_mission
+
+
+func _should_show_briefcase_carrier_picker(mission_id: int = -1) -> bool:
+	var mid: int = mission_id if mission_id > 0 else _selected_mission_id_for_lobby_ui()
+	if not Lobby.mission_id_uses_briefcase(mid):
+		return false
+	# Party host picks mission/roles; clients auto-get the briefcase at mission start.
+	return not (Lobby.party_lobby_mode and Lobby.single_mission_mode)
+
+
+func _eligible_briefcase_carrier_peer_ids() -> Array:
+	var eligible_peer_ids: Array = []
+	var peer_ids: Array = (
+		Lobby.get_session_participant_peer_ids()
+		if Lobby.party_lobby_mode
+		else Lobby.players.keys()
+	)
+	if not Lobby.party_lobby_mode:
+		peer_ids.sort()
+	for pid_v in peer_ids:
+		var pid: int = int(pid_v)
+		var info: Variant = Lobby.players.get(pid, null)
+		if info is Dictionary and _is_support_role_info(info):
+			continue
+		eligible_peer_ids.append(pid)
+	return eligible_peer_ids
+
+
+func _auto_assign_party_briefcase_carrier() -> void:
+	if not multiplayer.is_server():
+		return
+	if not Lobby.party_lobby_mode or not Lobby.single_mission_mode:
+		return
+	if not Lobby.mission_id_uses_briefcase(_selected_mission_id_for_lobby_ui()):
+		return
+	var eligible_peer_ids: Array = _eligible_briefcase_carrier_peer_ids()
+	var selected_pid: int = int(Lobby.briefcase_carrier_peer_id)
+	if selected_pid != 0 and eligible_peer_ids.has(selected_pid):
+		return
+	selected_pid = int(eligible_peer_ids[0]) if eligible_peer_ids.size() > 0 else 0
+	Lobby.briefcase_carrier_peer_id = selected_pid
+
+
 func _update_briefcase_ui_visibility() -> void:
-	var show_briefcase := Lobby.mission_id_uses_briefcase(mission_choice_row.get_selected_index() + 1)
+	var show_briefcase := _should_show_briefcase_carrier_picker()
 	briefcase_carrier_label.visible = show_briefcase
 	briefcase_carrier_pick_row.visible = show_briefcase
+	if not show_briefcase:
+		_auto_assign_party_briefcase_carrier()
 
 
 func _is_single_mission_mode() -> bool:
@@ -908,15 +1116,10 @@ func _update_full_game_status_ui_visibility() -> void:
 
 
 func _refresh_briefcase_carrier_option() -> void:
-	var eligible_peer_ids: Array = []
-	var peer_ids := Lobby.players.keys()
-	peer_ids.sort()
-	for i in peer_ids.size():
-		var pid: int = peer_ids[i]
-		var info: Dictionary = Lobby.players[pid]
-		if _is_support_role_info(info):
-			continue
-		eligible_peer_ids.append(pid)
+	if not _should_show_briefcase_carrier_picker():
+		_auto_assign_party_briefcase_carrier()
+		return
+	var eligible_peer_ids: Array = _eligible_briefcase_carrier_peer_ids()
 	var selected_pid: int = int(Lobby.briefcase_carrier_peer_id)
 	if selected_pid == 0 and eligible_peer_ids.size() > 0:
 		selected_pid = int(eligible_peer_ids[0])
@@ -942,11 +1145,14 @@ func _on_mission_selected(_index: int) -> void:
 		return
 	Lobby.set_selected_mission(clampi(mission_choice_row.get_selected_index() + 1, 1, SINGLE_MISSION_MAX_ID))
 	_update_briefcase_ui_visibility()
-	_refresh_briefcase_carrier_option()
-	if briefcase_carrier_pick_row.get_player_count() > 0:
-		Lobby.briefcase_carrier_peer_id = briefcase_carrier_pick_row.get_selected_peer_id()
+	if _should_show_briefcase_carrier_picker():
+		_refresh_briefcase_carrier_option()
+		if briefcase_carrier_pick_row.get_player_count() > 0:
+			Lobby.briefcase_carrier_peer_id = briefcase_carrier_pick_row.get_selected_peer_id()
+		else:
+			Lobby.briefcase_carrier_peer_id = 0
 	else:
-		Lobby.briefcase_carrier_peer_id = 0
+		_auto_assign_party_briefcase_carrier()
 
 
 func _on_briefcase_carrier_selected(peer_id: int) -> void:

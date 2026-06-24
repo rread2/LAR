@@ -1,7 +1,8 @@
 extends CharacterBody2D
 
-# Level play width 7007.364 (height 1440); move twice as fast as original 45s cross
-const MOVE_SPEED := (5040.0 / 45.0) * 2.0 * 0.9  # -10%
+# Level play width 8058.4686 (7007.364 × 1.15); height 1440; move twice as fast as original 45s cross
+const MISSION_SPEED_MULT := 0.85  # -15% mission movement speed
+const MOVE_SPEED := (5040.0 / 45.0) * 2.0 * 0.9 * MISSION_SPEED_MULT  # -10% then -15%
 const SPRINT_MULTIPLIER := 1.4
 const SPRINT_ENDURANCE_MAX := 100.0
 const SPRINT_DRAIN_PER_SEC := 55.0
@@ -19,7 +20,8 @@ const PLAYER_COLORS := {
 	"Cyan": Color(0.2, 0.85, 0.9),
 	"Magenta": Color(0.9, 0.2, 0.85),
 	"Olive": Color(0.34, 0.36, 0.09),
-	"Black": Color(0.05, 0.05, 0.05),
+	"Light Gray": Color(0.75, 0.75, 0.78),
+	"Black": Color(0.75, 0.75, 0.78),
 	"White": Color(0.95, 0.95, 0.95),
 	"Blue": Color(0.2, 0.45, 0.95),
 	"Green": Color(0.2, 0.75, 0.3),
@@ -36,8 +38,8 @@ const SIDESCROLL_GRAVITY := 2000.0
 const SIDESCROLL_JUMP_VELOCITY := -626.1  # +25% jump height (sqrt(1.25) × 560)
 const MANHOLE_SIDESCROLL_JUMP_HEIGHT_MULT := 1.2
 const SIDESCROLL_SPEED_MULT := 0.85
-const SIDESCROLL_RUN_SPEED := 340.0
-const SIDESCROLL_LADDER_SPEED := 260.0
+const SIDESCROLL_RUN_SPEED := 340.0 * MISSION_SPEED_MULT
+const SIDESCROLL_LADDER_SPEED := 260.0 * MISSION_SPEED_MULT
 const ROLE_HUMAN_MISSION := "Human - Active"
 const ROLE_HUMAN_SUPPORT := "Human - Support"
 const ROLE_HYBRID_MISSION := "Hybrid - Active"
@@ -79,6 +81,7 @@ var full_game_primary_state_name: String = ""
 var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
 var _pos_sync_frame: int = 0
+const POS_KEYFRAME_INTERVAL_FRAMES := 30
 var _play_realm_sidescroll: bool = false
 
 @onready var _hit_sound: AudioStreamPlayer2D = $HitSound
@@ -424,7 +427,11 @@ func _physics_process_sidescroll(delta: float) -> void:
 	_try_activate_hunters_input()
 	_sync_position = position
 	queue_redraw()
-	update_position.rpc(position)
+	_pos_sync_frame += 1
+	if _pos_sync_frame % 2 == 0:
+		update_position.rpc(position)
+	if _pos_sync_frame % POS_KEYFRAME_INTERVAL_FRAMES == 0:
+		update_position_keyframe.rpc(position)
 
 
 func _ready() -> void:
@@ -503,6 +510,8 @@ func _physics_process(delta: float) -> void:
 		_pos_sync_frame += 1
 		if _pos_sync_frame % 2 == 0:
 			update_position.rpc(position)
+		if _pos_sync_frame % POS_KEYFRAME_INTERVAL_FRAMES == 0:
+			update_position_keyframe.rpc(position)
 
 		# Briefcase drop (F / mobile DROP). Server validates current carrier.
 		if _action_just_pressed("transfer_briefcase"):
@@ -559,6 +568,28 @@ func update_position(pos: Vector2) -> void:
 	if sender_id != int(name):
 		return
 	_sync_position = pos
+
+
+@rpc("any_peer", "reliable")
+func update_position_keyframe(pos: Vector2) -> void:
+	if not _multiplayer_active():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = multiplayer.get_unique_id()
+	if sender_id != int(name):
+		return
+	_sync_position = pos
+	if _is_local_owned_player():
+		return
+	position = pos
+
+
+func send_position_keyframe_now() -> void:
+	if not _multiplayer_active() or not _is_local_owned_player():
+		return
+	_sync_position = position
+	update_position_keyframe.rpc(position)
 
 
 func _resolve_obstacle_penetration(max_tries: int = 4) -> void:

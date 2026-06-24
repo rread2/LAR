@@ -34,9 +34,10 @@ const FLYING_ACTIVE_STATE_SPEED_BOOST_MULT := 1.33
 const FLYING_SIGHT_RANGE_MULT := 0.8
 const DEFAULT_GUARD_Z_INDEX := 25
 const FLYING_GUARD_Z_INDEX := 30
-const LEVEL_WIDTH := 7466.004
+const LEVEL_LENGTH_MULT := 1.15
+const LEVEL_WIDTH := 7466.004 * LEVEL_LENGTH_MULT
 const LEVEL_HEIGHT := 1440.0
-const SIDESCROLL_LEVEL_WIDTH := 2800.0
+const SIDESCROLL_LEVEL_WIDTH := 2800.0 * LEVEL_LENGTH_MULT
 const SIDESCROLL_LEVEL_HEIGHT := 1600.0
 const FLYING_BORDER_IDLE_DURATION_SEC := 3.0
 const CONE_SEGMENTS := 12
@@ -97,6 +98,19 @@ var _tower_rotation_dir := 1
 var _swivel_radians_remaining: float = 0.0
 var _view_cone_update_phase: int = 0
 var _flying_border_idle_until_msec: int = 0
+## Client-only: smooth host guard snapshots instead of hard-snapping every unreliable packet.
+const REMOTE_INTERP_SPEED := 14.0
+const REMOTE_SNAP_DISTANCE := 240.0
+## Hide on clients when no host update received (prevents chasing frozen out-of-range ghosts).
+const REMOTE_STALE_HIDE_MSEC := 1200
+var _remote_interp_active := false
+var _remote_last_sync_msec: int = 0
+var _remote_target_pos := Vector2.ZERO
+var _remote_target_rot := 0.0
+var _remote_target_cone_facing := 0.0
+var _remote_pending_view_cone := false
+var _remote_pending_cone_half := 0.0
+var _remote_pending_cone_range := 0.0
 
 @onready var nav_agent: NavigationAgent2D = $NavigationAgent2D
 @onready var view_cone: Polygon2D = $ViewCone
@@ -288,6 +302,9 @@ func _ready() -> void:
 	nav_agent.path_max_distance = 120.0  # stay on path when routing around obstacles
 	if not waypoints.is_empty():
 		call_deferred("_set_initial_target")
+	if _is_network_client():
+		visible = false
+		_clear_client_remote_display()
 	if _tower_guard:
 		_update_view_cone(true)
 		return
@@ -760,6 +777,53 @@ func apply_view_cone_params(facing_rad: float, half_angle: float, sight_range: f
 	_build_and_assign_view_cone_polygon(facing_rad, half, sight_limit)
 
 
+func _clear_client_remote_display() -> void:
+	if view_cone != null:
+		view_cone.polygon = PackedVector2Array()
+
+
+func _is_network_client() -> bool:
+	var mp := get_multiplayer()
+	return mp != null and mp.multiplayer_peer != null and not mp.is_server()
+
+
+func is_remote_sync_stale() -> bool:
+	if not _is_network_client():
+		return false
+	if _remote_last_sync_msec <= 0:
+		return true
+	return Time.get_ticks_msec() - _remote_last_sync_msec > REMOTE_STALE_HIDE_MSEC
+
+
+func _process(delta: float) -> void:
+	if _is_network_client() and is_remote_sync_stale():
+		if visible:
+			visible = false
+		_remote_interp_active = false
+		_clear_client_remote_display()
+		return
+	if not _remote_interp_active or not _is_network_client():
+		return
+	var dist := position.distance_to(_remote_target_pos)
+	if dist > REMOTE_SNAP_DISTANCE:
+		position = _remote_target_pos
+		rotation = _remote_target_rot
+		_last_facing_rad = _remote_target_cone_facing
+	elif dist > 0.5:
+		position = position.lerp(_remote_target_pos, REMOTE_INTERP_SPEED * delta)
+		rotation = lerp_angle(rotation, _remote_target_rot, REMOTE_INTERP_SPEED * delta)
+		_last_facing_rad = lerp_angle(_last_facing_rad, _remote_target_cone_facing, REMOTE_INTERP_SPEED * delta)
+	else:
+		position = _remote_target_pos
+		rotation = _remote_target_rot
+		_last_facing_rad = _remote_target_cone_facing
+	if _remote_pending_view_cone:
+		apply_view_cone_params(_last_facing_rad, _remote_pending_cone_half, _remote_pending_cone_range)
+	else:
+		_update_view_cone(false, true)
+	queue_redraw()
+
+
 func apply_remote_state(
 	pos: Vector2,
 	rot: float,
@@ -769,20 +833,41 @@ func apply_remote_state(
 	cone_half_angle: float = 0.0,
 	cone_sight_range: float = 0.0,
 	tower: bool = false,
-	apply_view_cone: bool = true
+	apply_view_cone: bool = true,
+	snap: bool = false
 ) -> void:
-	position = pos
-	rotation = rot
 	set_tower_guard(tower)
 	if not tower:
 		set_elite_orange(elite)
 		if not _side_guard:
 			set_flying_guard(flying)
-	if apply_view_cone:
-		apply_view_cone_params(cone_facing_rad, cone_half_angle, cone_sight_range)
-	else:
-		_last_facing_rad = rot
-		_update_view_cone(false, true)
+	var cone_facing := cone_facing_rad if apply_view_cone else rot
+	if snap or not _is_network_client():
+		_remote_interp_active = false
+		_remote_last_sync_msec = Time.get_ticks_msec()
+		position = pos
+		rotation = rot
+		visible = true
+		if apply_view_cone:
+			apply_view_cone_params(cone_facing_rad, cone_half_angle, cone_sight_range)
+		else:
+			_last_facing_rad = rot
+			_update_view_cone(false, true)
+		return
+	if not _remote_interp_active:
+		position = pos
+		rotation = rot
+		_last_facing_rad = cone_facing
+	_remote_last_sync_msec = Time.get_ticks_msec()
+	visible = true
+	_remote_target_pos = pos
+	_remote_target_rot = rot
+	_remote_target_cone_facing = cone_facing
+	_remote_pending_view_cone = apply_view_cone
+	_remote_pending_cone_half = cone_half_angle
+	_remote_pending_cone_range = cone_sight_range
+	_remote_interp_active = true
+	set_process(true)
 
 
 func set_waypoints(points: Array) -> void:

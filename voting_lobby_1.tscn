@@ -116,6 +116,11 @@ custom_minimum_size = Vector2(0, 93)
 layout_mode = 2
 text = "Submit Vote"
 
+[node name="UndoVoteButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(0, 93)
+layout_mode = 2
+text = "Undo"
+
 [node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = ""

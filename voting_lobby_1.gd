@@ -12,6 +12,7 @@ extends Control
 @onready var approve_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceRow/ApproveVoteButton
 @onready var reject_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/VoteChoiceRow/RejectVoteButton
 @onready var submit_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/SubmitVoteButton
+@onready var undo_vote_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/UndoVoteButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
 
 var _local_vote_choice: String = "Approve"
@@ -20,6 +21,7 @@ var _local_vote_choice: String = "Approve"
 func _ready() -> void:
 	LobbyUiStyle.apply_fonts(self)
 	submit_vote_button.pressed.connect(_on_submit_vote_pressed)
+	undo_vote_button.pressed.connect(_on_undo_vote_pressed)
 	approve_vote_button.pressed.connect(_on_approve_vote_pressed)
 	reject_vote_button.pressed.connect(_on_reject_vote_pressed)
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
@@ -81,11 +83,18 @@ func _refresh_ui() -> void:
 		and not Lobby.is_full_game_vote_submitted(nc_fp)
 	)
 	var must_wait: bool = nc_waiting and local_id != nc_fp
+	var all_votes_in: bool = (
+		Lobby.get_full_game_vote_submitted_count() >= Lobby.get_full_game_vote_total_count()
+		and Lobby.get_full_game_vote_total_count() > 0
+	)
 	submit_vote_button.disabled = local_submitted or must_wait
+	undo_vote_button.disabled = not local_submitted or all_votes_in
 	approve_vote_button.disabled = local_submitted or must_wait
 	reject_vote_button.disabled = local_submitted or must_wait
 	_update_vote_choice_buttons()
-	if local_submitted:
+	if local_submitted and not all_votes_in:
+		status_label.text = "Vote submitted. You can undo before all votes are in."
+	elif local_submitted:
 		status_label.text = "Vote submitted. Waiting for other players."
 	elif must_wait:
 		var fp_name: String = Lobby.get_lobby_player_display_name(nc_fp)
@@ -150,6 +159,15 @@ func _on_submit_vote_pressed() -> void:
 		Lobby.submit_full_game_vote_for_peer(multiplayer.get_unique_id(), _local_vote_choice)
 	else:
 		Lobby.request_submit_full_game_vote.rpc_id(1, _local_vote_choice)
+
+
+func _on_undo_vote_pressed() -> void:
+	if not _has_multiplayer_peer():
+		return
+	if multiplayer.is_server():
+		Lobby.undo_full_game_vote_for_peer(multiplayer.get_unique_id())
+	else:
+		Lobby.request_undo_full_game_vote.rpc_id(1)
 
 
 func _has_multiplayer_peer() -> bool:

@@ -1,7 +1,8 @@
 extends Node2D
 ## Sidescroller (Mission 4 + manhole tunnel): procedural platforms, ladders, spawn, and finish zones.
 
-const WORLD_WIDTH := 2800.0
+const LEVEL_LENGTH_MULT := 1.15
+const WORLD_WIDTH := 2800.0 * LEVEL_LENGTH_MULT
 const WORLD_HEIGHT := 1600.0
 const TERRAIN_Z_INDEX := 20
 const LADDER_Z_INDEX := 21
@@ -34,7 +35,7 @@ const LADDER_SCRIPT := preload("res://ladder.gd")
 var _platform_specs: Array = []
 var _ladder_specs: Array = []
 var _spawn_position := Vector2(160.0, 1320.0)
-var _finish_position := Vector2(2620.0, 140.0)
+var _finish_position := Vector2(2620.0 * LEVEL_LENGTH_MULT, 140.0)
 var _layout_ready := false
 var _geometry_rebuild_in_progress := false
 var _envelope_positions: Array[Vector2] = []
@@ -243,7 +244,7 @@ func _pack_layout() -> Dictionary:
 
 func _unpack_layout(data: Dictionary) -> void:
 	_spawn_position = Vector2(float(data.get("spawn_x", 160.0)), float(data.get("spawn_y", 1320.0)))
-	_finish_position = Vector2(float(data.get("finish_x", 2620.0)), float(data.get("finish_y", 140.0)))
+	_finish_position = Vector2(float(data.get("finish_x", 2620.0 * LEVEL_LENGTH_MULT)), float(data.get("finish_y", 140.0)))
 	_platform_specs.clear()
 	_ladder_specs.clear()
 	for item in data.get("platforms", []):

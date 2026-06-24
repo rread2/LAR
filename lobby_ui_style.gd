@@ -4,6 +4,7 @@ extends RefCounted
 const FONT_SCALE := 1.33
 const SCROLL_EDGE_PADDING := 80.0
 const META_FONT_APPLIED := "lobby_ui_font_applied"
+const META_JOIN_MENU_VIEWPORT_SIZED := "join_menu_viewport_sized"
 
 
 static func scaled(value: float) -> float:

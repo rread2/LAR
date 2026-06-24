@@ -127,6 +127,8 @@ func _center_container_children(container: Container) -> void:
 
 
 func _ensure_button_width(node: Control) -> void:
+	if node.get_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, false):
+		return
 	var min_size := node.custom_minimum_size
 	if min_size.x >= 1.0:
 		return
@@ -134,6 +136,9 @@ func _ensure_button_width(node: Control) -> void:
 
 
 func _center_control(node: Control) -> void:
+	if node.get_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, false):
+		node.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		return
 	if node.name.ends_with("Spacer"):
 		return
 	if node is Label:

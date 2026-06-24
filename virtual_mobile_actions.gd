@@ -58,6 +58,13 @@ func consume_just_pressed(action: String) -> bool:
 	return true
 
 
+func release_all() -> void:
+	_active_touches.clear()
+	_held.clear()
+	_just_pressed.clear()
+	_sync_button_press_visuals()
+
+
 func _add_button(spec: Dictionary) -> void:
 	var action: String = str(spec.get("action", ""))
 	var label: String = str(spec.get("label", action))

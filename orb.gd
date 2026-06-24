@@ -17,11 +17,12 @@ const HUNTER_ORB_CORE := Color(0.94, 0.82, 1.0, 0.92)
 const HUNTER_ORB_HIGHLIGHT := Color(1.0, 1.0, 1.0, 0.55)
 
 # Match level.gd playfield
+const LEVEL_LENGTH_MULT := 1.15
 const LEVEL_HEIGHT := 1440.0
-const LEVEL_WIDTH := 7466.004
+const LEVEL_WIDTH := 7466.004 * LEVEL_LENGTH_MULT
 const MAP_EDGE_MARGIN := 40.0
 const ORB_FLY_Z_INDEX := 30
-const SIDESCROLL_WORLD_WIDTH := 2800.0
+const SIDESCROLL_WORLD_WIDTH := 2800.0 * LEVEL_LENGTH_MULT
 const SIDESCROLL_WORLD_HEIGHT := 1600.0
 const SIDESCROLL_HUNTER_GROUP := "sidescroll_hunter"
 const HUNTER_BASE_SPEED_MULT := 0.93
@@ -32,6 +33,8 @@ var _chase_target: Node2D = null  # Set by game when hunter
 var _sidescroll_realm: bool = false
 
 var _last_rotation := 0.0  # For sync: facing direction
+var _remote_last_sync_msec: int = 0
+const REMOTE_STALE_HIDE_MSEC := 1200
 
 
 func _draw() -> void:
@@ -76,6 +79,32 @@ func _ready() -> void:
 	platform_wall_layers = 0
 	apply_flight_state()
 	_pick_new_target()
+	var mp := get_multiplayer()
+	if mp != null and mp.multiplayer_peer != null and not mp.is_server():
+		visible = false
+
+
+func _is_network_client() -> bool:
+	var mp := get_multiplayer()
+	return mp != null and mp.multiplayer_peer != null and not mp.is_server()
+
+
+func is_remote_sync_stale() -> bool:
+	if not _is_network_client():
+		return false
+	if _remote_last_sync_msec <= 0:
+		return true
+	return Time.get_ticks_msec() - _remote_last_sync_msec > REMOTE_STALE_HIDE_MSEC
+
+
+func note_remote_sync() -> void:
+	_remote_last_sync_msec = Time.get_ticks_msec()
+	visible = true
+
+
+func _process(_delta: float) -> void:
+	if _is_network_client() and is_remote_sync_stale() and visible:
+		visible = false
 
 
 func _physics_process(delta: float) -> void:
@@ -151,6 +180,8 @@ func become_hunter() -> void:
 	is_hunter = true
 	apply_flight_state()
 	queue_redraw()
+	if _is_network_client():
+		note_remote_sync()
 
 
 func apply_sidescroll_realm(enabled: bool) -> void:

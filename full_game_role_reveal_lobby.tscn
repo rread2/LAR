@@ -28,7 +28,13 @@ script = ExtResource("2_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
 layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
 theme_override_constants/separation = 16
+
+[node name="RevealTopSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_vertical = 3
 
 [node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -60,3 +66,7 @@ autowrap_mode = 3
 layout_mode = 2
 text = "Round lobby in 8..."
 horizontal_alignment = 1
+
+[node name="RevealBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_vertical = 3

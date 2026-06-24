@@ -7,7 +7,7 @@ const GAME_ID := "lar"
 
 const SIGNAL_POLL_SEC := 0.5
 const ROSTER_POLL_SEC := 0.5
-const CLIENT_CONNECT_TIMEOUT_SEC := 120.0
+const CLIENT_CONNECT_TIMEOUT_SEC := 60.0
 const MAX_SIGNAL_BATCH := 50
 const MAX_PEERS := 8
 const JOIN_CODE_LENGTH := 4

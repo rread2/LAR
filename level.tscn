@@ -10,10 +10,10 @@ size = Vector2(200, 150)
 size = Vector2(200, 150)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_top"]
-size = Vector2(7518.004, 40)
+size = Vector2(8645.7046, 40)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_bottom"]
-size = Vector2(7518.004, 40)
+size = Vector2(8645.7046, 40)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall_left"]
 size = Vector2(40, 1520)
@@ -34,18 +34,18 @@ script = ExtResource("1_level")
 
 [node name="BoundaryFill" type="Polygon2D" parent="AreaBoundary"]
 position = Vector2(0, 0)
-polygon = PackedVector2Array(0, 0, 7466.004, 0, 7466.004, 1440, 0, 1440)
+polygon = PackedVector2Array(0, 0, 8585.9046, 0, 8585.9046, 1440, 0, 1440)
 color = Color(0.22, 0.22, 0.25, 1)
 
 [node name="BoundaryLine" type="Line2D" parent="AreaBoundary"]
 width = 6.0
 default_color = Color(0.4, 0.4, 0.45, 1)
-points = PackedVector2Array(0, 0, 7466.004, 0, 7466.004, 1440, 0, 1440, 0, 0)
+points = PackedVector2Array(0, 0, 8585.9046, 0, 8585.9046, 1440, 0, 1440, 0, 0)
 
 [node name="RightBoundary" type="Line2D" parent="AreaBoundary"]
 width = 12.0
 default_color = Color(0.5, 0.35, 0.35, 1)
-points = PackedVector2Array(7466.004, 0, 7466.004, 1440)
+points = PackedVector2Array(8585.9046, 0, 8585.9046, 1440)
 
 [node name="StartZone" type="Area2D" parent="."]
 position = Vector2(195, 120)
@@ -56,7 +56,7 @@ collision_mask = 2
 shape = SubResource("RectangleShape2D_start")
 
 [node name="FinishZone" type="Area2D" parent="."]
-position = Vector2(7336.004, 600)
+position = Vector2(8436.4046, 600)
 collision_layer = 4
 collision_mask = 2
 
@@ -71,11 +71,11 @@ bar_count = 8
 [node name="Walls" type="StaticBody2D" parent="."]
 
 [node name="Top" type="CollisionShape2D" parent="Walls"]
-position = Vector2(3733.002, -20)
+position = Vector2(4292.9523, -20)
 shape = SubResource("RectangleShape2D_wall_top")
 
 [node name="Bottom" type="CollisionShape2D" parent="Walls"]
-position = Vector2(3733.002, 1460)
+position = Vector2(4292.9523, 1460)
 shape = SubResource("RectangleShape2D_wall_bottom")
 
 [node name="Left" type="CollisionShape2D" parent="Walls"]
@@ -83,5 +83,5 @@ position = Vector2(-20, 720)
 shape = SubResource("RectangleShape2D_wall_left")
 
 [node name="Right" type="CollisionShape2D" parent="Walls"]
-position = Vector2(7486.004, 720)
+position = Vector2(8608.9046, 720)
 shape = SubResource("RectangleShape2D_wall_right")

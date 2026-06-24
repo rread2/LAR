@@ -372,8 +372,27 @@ script = ExtResource("8_pick_row")
 
 [node name="EndSummaryEnvelopeTieConfirmButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
 visible = false
+custom_minimum_size = Vector2(0, 93)
 layout_mode = 2
 text = "Confirm envelope winner"
+
+[node name="EndSummaryHostWaitingLabel" type="Label" parent="EndSummaryLayer/Panel/VBox"]
+visible = false
+layout_mode = 2
+text = "Waiting for host to choose..."
+horizontal_alignment = 1
+
+[node name="SameGroupButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
+visible = false
+custom_minimum_size = Vector2(0, 93)
+layout_mode = 2
+text = "Same Group"
+
+[node name="NewPlayersButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
+visible = false
+custom_minimum_size = Vector2(0, 93)
+layout_mode = 2
+text = "New Players"
 
 [node name="ContinueButton" type="Button" parent="EndSummaryLayer/Panel/VBox"]
 custom_minimum_size = Vector2(0, 93)
