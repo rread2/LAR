@@ -17,17 +17,21 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_main")
 
-[node name="CenterContainer" type="CenterContainer" parent="."]
+[node name="CenterContainer" type="MarginContainer" parent="."]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 0
 
 [node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
-custom_minimum_size = Vector2(840, 680)
 layout_mode = 2
+size_flags_horizontal = 3
 size_flags_vertical = 3
 scroll_horizontal_enabled = false
 scroll_vertical_enabled = true
@@ -44,20 +48,47 @@ layout_mode = 2
 [node name="JoinCodeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Share join code: ----"
+text = "Join Code: ----"
 horizontal_alignment = 1
 visible = false
 
 [node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Multiplayer Lobby"
+text = ""
 horizontal_alignment = 1
+visible = false
+
+[node name="LobbySessionRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+visible = false
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 24
+
+[node name="LobbyLeftColumn" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LobbySessionRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.0
+theme_override_constants/separation = 10
+
+[node name="LobbyRightColumn" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LobbySessionRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.0
+theme_override_constants/separation = 10
+
+[node name="LobbySessionStartSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+visible = false
+layout_mode = 2
+
+[node name="LobbySessionBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+visible = false
+layout_mode = 2
 
 [node name="GameModeLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Game mode:"
+text = "Game Mode:"
 horizontal_alignment = 1
 visible = false
 
@@ -98,6 +129,10 @@ theme_override_constants/separation = 12
 visible = false
 script = ExtResource("4_pick_row")
 
+[node name="BriefcaseDifficultySpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+visible = false
+
 [node name="DifficultyLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -129,6 +164,7 @@ custom_minimum_size = Vector2(480, 62)
 layout_mode = 2
 size_flags_horizontal = 4
 placeholder_text = "Enter your name"
+max_length = 12
 visible = false
 script = ExtResource("5_line_edit")
 
@@ -150,7 +186,7 @@ script = ExtResource("2_choice_row")
 [node name="SkillLevelLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Skill level:"
+text = "Skill Level:"
 horizontal_alignment = 1
 visible = false
 
@@ -202,7 +238,7 @@ visible = false
 [node name="ColorPickRows" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 4
-theme_override_constants/separation = 10
+theme_override_constants/separation = 0
 visible = false
 script = ExtResource("7_color_pick")
 
@@ -228,6 +264,9 @@ visible = false
 [node name="PartyStartBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 visible = false
+
+[node name="JoinMenuHostTopSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
 
 [node name="HostButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 custom_minimum_size = Vector2(480, 93)
@@ -274,7 +313,7 @@ custom_minimum_size = Vector2(480, 62)
 layout_mode = 2
 size_flags_horizontal = 4
 text = "Copy connection log"
-visible = true
+visible = false
 
 [node name="InitialLayoutBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -336,3 +375,6 @@ layout_mode = 2
 size_flags_horizontal = 4
 text = "Copy connection log"
 visible = false
+
+[node name="JoinMenuBottomSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2

@@ -592,28 +592,123 @@ func send_position_keyframe_now() -> void:
 	update_position_keyframe.rpc(position)
 
 
+func _player_collision_half_extents() -> Vector2:
+	var shape_node: CollisionShape2D = get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if shape_node != null and shape_node.shape is RectangleShape2D:
+		return (shape_node.shape as RectangleShape2D).size * 0.5
+	return Vector2(16.0, 16.0)
+
+
+func _topdown_overlap_hits() -> Array:
+	var space := get_world_2d().direct_space_state
+	if space == null:
+		return []
+	var shape_node: CollisionShape2D = get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if shape_node == null or shape_node.shape == null:
+		return []
+	var q := PhysicsShapeQueryParameters2D.new()
+	q.shape = shape_node.shape
+	q.transform = shape_node.global_transform
+	q.collision_mask = PhysicsLayers.TOPDOWN_WORLD
+	q.exclude = [get_rid()]
+	return space.intersect_shape(q, 16)
+
+
+func _collision_shape_node_at_index(body: CollisionObject2D, shape_idx: int) -> CollisionShape2D:
+	var idx := 0
+	for child in body.get_children():
+		if child is CollisionShape2D and (child as CollisionShape2D).shape != null:
+			if idx == shape_idx:
+				return child as CollisionShape2D
+			idx += 1
+	return null
+
+
+func _shape_world_aabb(shape_node: CollisionShape2D) -> Dictionary:
+	var sh := shape_node.shape
+	var xf := shape_node.global_transform
+	if sh is RectangleShape2D:
+		var half: Vector2 = (sh as RectangleShape2D).size * 0.5
+		var mn := Vector2(INF, INF)
+		var mx := Vector2(-INF, -INF)
+		for corner in [
+			Vector2(-half.x, -half.y),
+			Vector2(half.x, -half.y),
+			Vector2(half.x, half.y),
+			Vector2(-half.x, half.y),
+		]:
+			var wp: Vector2 = xf * corner
+			mn.x = minf(mn.x, wp.x)
+			mn.y = minf(mn.y, wp.y)
+			mx.x = maxf(mx.x, wp.x)
+			mx.y = maxf(mx.y, wp.y)
+		return {"center": (mn + mx) * 0.5, "half": (mx - mn) * 0.5}
+	if sh is ConvexPolygonShape2D:
+		var poly: PackedVector2Array = (sh as ConvexPolygonShape2D).points
+		if poly.is_empty():
+			return {"center": xf.origin, "half": Vector2.ZERO}
+		var mn := Vector2(INF, INF)
+		var mx := Vector2(-INF, -INF)
+		for p in poly:
+			var wp: Vector2 = xf * p
+			mn.x = minf(mn.x, wp.x)
+			mn.y = minf(mn.y, wp.y)
+			mx.x = maxf(mx.x, wp.x)
+			mx.y = maxf(mx.y, wp.y)
+		return {"center": (mn + mx) * 0.5, "half": (mx - mn) * 0.5}
+	return {"center": xf.origin, "half": Vector2.ZERO}
+
+
+func _aabb_minimum_separation(
+	player_pos: Vector2,
+	player_half: Vector2,
+	rect_center: Vector2,
+	rect_half: Vector2
+) -> Vector2:
+	var overlap_x := player_half.x + rect_half.x - absf(player_pos.x - rect_center.x)
+	var overlap_y := player_half.y + rect_half.y - absf(player_pos.y - rect_center.y)
+	if overlap_x <= 0.0 or overlap_y <= 0.0:
+		return Vector2.ZERO
+	if overlap_x < overlap_y:
+		var dir_x := signf(player_pos.x - rect_center.x)
+		if dir_x == 0.0:
+			dir_x = signf(velocity.x) if absf(velocity.x) > 0.01 else 1.0
+		return Vector2(overlap_x * dir_x, 0.0)
+	var dir_y := signf(player_pos.y - rect_center.y)
+	if dir_y == 0.0:
+		dir_y = signf(velocity.y) if absf(velocity.y) > 0.01 else 1.0
+	return Vector2(0.0, overlap_y * dir_y)
+
+
 func _resolve_obstacle_penetration(max_tries: int = 4) -> void:
 	if _play_realm_sidescroll or _uses_sidescroll_physics():
 		return
-	var space := get_world_2d().direct_space_state
-	if space == null:
+	var player_half := _player_collision_half_extents()
+	if player_half.x < 0.5 or player_half.y < 0.5:
 		return
 	for _try_i in max_tries:
-		var q := PhysicsPointQueryParameters2D.new()
-		q.position = global_position
-		q.collision_mask = PhysicsLayers.TOPDOWN_WORLD
-		q.exclude = [get_rid()]
-		var hits: Array[Dictionary] = space.intersect_point(q, 8)
+		var hits: Array = _topdown_overlap_hits()
 		var pushed := false
 		for h in hits:
 			var col: Object = h.get("collider", null)
 			if col == null or not col.has_method("get_obstacle_size_for_network"):
 				continue
-			var center: Vector2 = (col as Node2D).global_position
-			var away: Vector2 = global_position - center
-			if away.length_squared() < 0.01:
-				away = Vector2.RIGHT
-			global_position += away.normalized() * 5.0
+			var shape_node := _collision_shape_node_at_index(col as CollisionObject2D, int(h.get("shape", 0)))
+			if shape_node == null:
+				continue
+			var aabb: Dictionary = _shape_world_aabb(shape_node)
+			var rect_half: Vector2 = aabb.get("half", Vector2.ZERO)
+			if rect_half.x < 0.5 or rect_half.y < 0.5:
+				continue
+			var mtv := _aabb_minimum_separation(
+				global_position,
+				player_half,
+				aabb.get("center", Vector2.ZERO),
+				rect_half
+			)
+			if mtv.length_squared() < 0.0001:
+				continue
+			global_position += mtv * 1.02
 			pushed = true
 			break
 		if not pushed:
@@ -628,12 +723,14 @@ func apply_play_realm(use_sidescroll: bool) -> void:
 		platform_floor_layers = PhysicsLayers.SIDESCROLL_WORLD
 		platform_wall_layers = PhysicsLayers.SIDESCROLL_WORLD
 		motion_mode = MOTION_MODE_GROUNDED
+		safe_margin = 0.08
 	else:
 		collision_mask = PhysicsLayers.TOPDOWN_WORLD
 		platform_floor_layers = 0
 		platform_wall_layers = 0
 		# Top-down: floating avoids GROUNDED wall/floor corner bugs that zero velocity against buildings.
 		motion_mode = MOTION_MODE_FLOATING
+		safe_margin = 2.0
 	velocity = Vector2.ZERO
 	_sync_position = position
 	queue_redraw()

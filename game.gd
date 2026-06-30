@@ -373,6 +373,9 @@ func _ready() -> void:
 		_hide_mission_loading_overlay()
 	MusicManager.play_ambient()
 	_update_local_control_interface()
+	var vp := get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_viewport_size_changed):
+		vp.size_changed.connect(_on_viewport_size_changed)
 
 
 func _notification(what: int) -> void:
@@ -1290,17 +1293,41 @@ func _on_sidescroll_layout_ready() -> void:
 	_update_camera_follow_local_player()
 
 
-func _sidescroll_camera_half_view() -> Vector2:
+func _viewport_world_size(include_camera_zoom: bool = false) -> Vector2:
 	var vp := get_viewport()
 	if vp == null:
-		return DESIGN_VIEWPORT_SIZE * 0.5
+		return DESIGN_VIEWPORT_SIZE
 	var view_size := vp.get_visible_rect().size
-	# Web exports can resize the viewport to the full canvas (HiDPI). Convert back to world units.
 	var canvas_scale := vp.get_canvas_transform().get_scale().abs()
 	if canvas_scale.x > 0.0001 and canvas_scale.y > 0.0001:
 		view_size = Vector2(view_size.x / canvas_scale.x, view_size.y / canvas_scale.y)
-	if camera != null and camera.zoom.x > 0.001 and camera.zoom.y > 0.001:
+	if (
+		include_camera_zoom
+		and camera != null
+		and camera.zoom.x > 0.001
+		and camera.zoom.y > 0.001
+	):
 		view_size = Vector2(view_size.x / camera.zoom.x, view_size.y / camera.zoom.y)
+	return view_size
+
+
+func _design_letterbox_camera_zoom() -> Vector2:
+	var view_size := _viewport_world_size(false)
+	if view_size.x < 1.0 or view_size.y < 1.0:
+		return Vector2.ONE
+	var design_aspect := DESIGN_VIEWPORT_SIZE.x / DESIGN_VIEWPORT_SIZE.y
+	var view_aspect := view_size.x / view_size.y
+	if absf(view_aspect - design_aspect) < 0.001:
+		return Vector2.ONE
+	if view_aspect > design_aspect:
+		var target_w := view_size.y * design_aspect
+		return Vector2(view_size.x / target_w, 1.0)
+	var target_h := view_size.x / design_aspect
+	return Vector2(1.0, view_size.y / target_h)
+
+
+func _sidescroll_camera_half_view() -> Vector2:
+	var view_size := _viewport_world_size(true)
 	# Oversized reports collapse manual clamp to world center (1400, 800); cap to design/world size.
 	view_size.x = minf(view_size.x, DESIGN_VIEWPORT_SIZE.x)
 	view_size.x = minf(view_size.x, SIDESCROLL_WORLD_SIZE.x)
@@ -3504,6 +3531,10 @@ func _refresh_controls_hint() -> void:
 		controls_list_label.text = "\n".join(lines)
 
 
+func _on_viewport_size_changed() -> void:
+	_update_camera_follow_local_player()
+
+
 func _update_camera_follow_local_player() -> void:
 	if camera == null:
 		return
@@ -3515,6 +3546,7 @@ func _update_camera_follow_local_player() -> void:
 	if local_player == null or not is_instance_valid(local_player):
 		return
 	if _local_player_views_sidescroll():
+		camera.zoom = Vector2.ONE
 		camera.limit_enabled = false
 		camera.position_smoothing_enabled = false
 		var half := _sidescroll_camera_half_view()
@@ -3522,6 +3554,7 @@ func _update_camera_follow_local_player() -> void:
 		camera.global_position = target
 	else:
 		camera.global_position = local_player.global_position
+		camera.zoom = _design_letterbox_camera_zoom()
 	if not camera.is_current():
 		camera.make_current()
 

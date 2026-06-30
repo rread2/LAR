@@ -4,6 +4,7 @@ extends Control
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var failed_votes_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/FailedVotesLabel
 @onready var no_confidence_reveal_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceRevealLabel
 @onready var hybrid_team_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection
 @onready var hybrid_team_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection/HybridTeamBody
@@ -14,6 +15,10 @@ extends Control
 @onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
+@onready var lobby_scroll: ScrollContainer = $CenterContainer/ScrollContainer
+@onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
+
+var _column_layout: FullGameLobbyColumnLayout
 
 
 func _ready() -> void:
@@ -32,6 +37,9 @@ func _ready() -> void:
 	Lobby.hybrid_team_roster_updated.connect(_on_hybrid_team_roster_updated)
 	Lobby.primary_state_updated.connect(_on_primary_state_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
+	Lobby.full_game_round_activity_history_updated.connect(_on_full_game_round_activity_history_updated)
+	Lobby.briefcase_carrier_updated.connect(_on_briefcase_carrier_updated)
+	Lobby.full_game_consecutive_vote_failures_updated.connect(_on_full_game_consecutive_vote_failures_updated)
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_primary_state_snapshot.rpc_id(1)
@@ -43,7 +51,19 @@ func _ready() -> void:
 		Lobby.request_full_game_vote_submissions_snapshot.rpc_id(1)
 		Lobby.request_mission_results_snapshot.rpc_id(1)
 		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
+		Lobby.request_briefcase_carrier_snapshot.rpc_id(1)
+		Lobby.request_full_game_consecutive_vote_failures_snapshot.rpc_id(1)
+	_column_layout = FullGameLobbyColumnLayout.new()
+	_column_layout.setup_vote_results_three_column(self, lobby_scroll, lobby_vbox)
+	resized.connect(_sync_column_layout)
+	if is_instance_valid(lobby_scroll):
+		lobby_scroll.resized.connect(_sync_column_layout)
 	_refresh_ui()
+
+
+func _sync_column_layout() -> void:
+	if _column_layout != null:
+		_column_layout.sync_viewport()
 
 
 func _exit_tree() -> void:
@@ -73,27 +93,27 @@ func _disconnect_lobby_signals() -> void:
 		Lobby.primary_state_updated.disconnect(_on_primary_state_updated)
 	if Lobby.mission_results_updated.is_connected(_on_mission_results_updated):
 		Lobby.mission_results_updated.disconnect(_on_mission_results_updated)
+	if Lobby.full_game_round_activity_history_updated.is_connected(_on_full_game_round_activity_history_updated):
+		Lobby.full_game_round_activity_history_updated.disconnect(_on_full_game_round_activity_history_updated)
+	if Lobby.briefcase_carrier_updated.is_connected(_on_briefcase_carrier_updated):
+		Lobby.briefcase_carrier_updated.disconnect(_on_briefcase_carrier_updated)
+	if Lobby.full_game_consecutive_vote_failures_updated.is_connected(_on_full_game_consecutive_vote_failures_updated):
+		Lobby.full_game_consecutive_vote_failures_updated.disconnect(_on_full_game_consecutive_vote_failures_updated)
 
 
 func _refresh_ui() -> void:
 	if not is_inside_tree():
 		return
-	title_label.text = "Vote Results"
+	title_label.text = Lobby.get_full_game_round_title()
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
 	var show_duty_stars: bool = not Lobby.single_mission_mode
-	players_label.text = (
-		"Player order (gold ring = captain, ★ = Active duty):"
-		if show_duty_stars
-		else "Player order (gold ring = captain):"
-	)
-	var captain_name: String = "Unassigned"
-	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
-		var captain_info: Dictionary = Lobby.players[Lobby.captain_peer_id] if Lobby.players[Lobby.captain_peer_id] is Dictionary else {}
-		captain_name = str(captain_info.get("name", "")).strip_edges()
-		if captain_name.is_empty():
-			captain_name = "Player %d" % Lobby.captain_peer_id
-	captain_label.text = "Captain: %s" % captain_name
+	players_label.text = ""
+	players_label.visible = false
+	if is_instance_valid(captain_label):
+		captain_label.visible = false
+	failed_votes_label.text = "Failed Votes: %d" % Lobby.full_game_consecutive_vote_failures
+	failed_votes_label.visible = show_duty_stars
 	var reveal_line: String = Lobby.get_full_game_no_confidence_first_vote_reveal_line()
 	no_confidence_reveal_label.text = reveal_line
 	no_confidence_reveal_label.visible = not reveal_line.is_empty()
@@ -109,7 +129,8 @@ func _refresh_ui() -> void:
 		else:
 			reject_count += 1
 	var vote_passes: bool = approve_count > reject_count
-	vote_outcome_label.text = "Vote Passes" if vote_passes else "Vote Fails"
+	vote_outcome_label.text = "VOTE SUCCEEDS" if vote_passes else "VOTE FAILS"
+	vote_outcome_label.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var show_overturn: bool = vote_passes and Lobby.full_game_recount_overturn_available_for_peer(local_id)
 	overturn_vote_button.visible = show_overturn
@@ -127,6 +148,7 @@ func _refresh_ui() -> void:
 			status_label.text = "Vote failed. Captain can acknowledge and return to round lobby."
 		else:
 			status_label.text = "Vote failed. Waiting for Captain to acknowledge."
+	call_deferred("_sync_column_layout")
 
 
 func _on_lobby_players_updated() -> void:
@@ -183,6 +205,18 @@ func _refresh_hybrid_team_roster_ui() -> void:
 
 
 func _on_mission_results_updated(_passed_count: int, _failed_count: int) -> void:
+	_refresh_ui()
+
+
+func _on_full_game_round_activity_history_updated(_unused: Variant = null) -> void:
+	call_deferred("_sync_column_layout")
+
+
+func _on_briefcase_carrier_updated() -> void:
+	_refresh_ui()
+
+
+func _on_full_game_consecutive_vote_failures_updated(_unused: Variant = null) -> void:
 	_refresh_ui()
 
 

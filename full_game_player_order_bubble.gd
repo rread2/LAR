@@ -67,7 +67,7 @@ func setup(
 	var envelope_line_h: float = 0.0
 	if envelope_count >= 0:
 		envelope_line_h = ENVELOPE_LABEL_HEIGHT * label_font_scale_mult
-	var label_w: float = diameter + 32.0 * _size_mult
+	var label_w: float = diameter + 18.0 * _size_mult
 	name_label.custom_minimum_size = Vector2(label_w, label_height)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var circle_top: float = ring_width + ring_pad

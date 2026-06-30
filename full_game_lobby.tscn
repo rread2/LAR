@@ -15,7 +15,7 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_full_game_lobby")
 
-[node name="CenterContainer" type="CenterContainer" parent="."]
+[node name="CenterContainer" type="MarginContainer" parent="."]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -25,8 +25,10 @@ grow_vertical = 2
 
 [node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
 layout_mode = 2
-custom_minimum_size = Vector2(840, 700)
+size_flags_horizontal = 3
+size_flags_vertical = 3
 scroll_horizontal_enabled = false
+scroll_vertical_enabled = false
 script = ExtResource("5_scroll_center")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
@@ -37,6 +39,12 @@ theme_override_constants/separation = 10
 layout_mode = 2
 text = "Round 1"
 horizontal_alignment = 1
+
+[node name="ActiveRolesLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "2 Active Roles"
+horizontal_alignment = 1
+visible = false
 
 [node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -57,10 +65,12 @@ horizontal_alignment = 1
 layout_mode = 2
 text = "Player order (gold ring = captain):"
 horizontal_alignment = 1
+autowrap_mode = 3
 
 [node name="PlayerOrderRing" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("3_ring")]
 custom_minimum_size = Vector2(380, 380)
 layout_mode = 2
+size_flags_horizontal = 4
 
 [node name="PrimaryStateLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -74,7 +84,7 @@ theme_override_constants/separation = 4
 
 [node name="HybridTeamTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection"]
 layout_mode = 2
-text = "Hybrid team"
+text = "Hybrid Team:"
 horizontal_alignment = 1
 
 [node name="HybridTeamBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer/HybridTeamSection"]
@@ -86,6 +96,12 @@ autowrap_mode = 3
 layout_mode = 2
 text = "Captain: Unassigned"
 horizontal_alignment = 1
+
+[node name="FailedVotesLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Failed Votes: 0"
+horizontal_alignment = 1
+autowrap_mode = 0
 
 [node name="CaptainHistoryLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
@@ -129,14 +145,16 @@ custom_minimum_size = Vector2(0, 14)
 layout_mode = 2
 
 [node name="StartMissionButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(0, 93)
+custom_minimum_size = Vector2(96, 96)
 layout_mode = 2
+size_flags_horizontal = 4
 text = "Start Vote"
 
 [node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 text = ""
 horizontal_alignment = 1
+autowrap_mode = 3
 
 [node name="RoundActivityChart" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("2_round_chart")]
 layout_mode = 2

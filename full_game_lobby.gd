@@ -1,12 +1,22 @@
 extends Control
 
+const FULL_GAME_LOBBY_RING_INSTRUCTIONS_BASE := (
+	"The captain (gold ring) may tap players to assign active roles (marked with a star).\n"
+	+ "Mission success depends on active players reaching the end goal. However, active hybrid players may sabotage the mission."
+)
+const FULL_GAME_LOBBY_RING_REORDER_INSTRUCTION := (
+	"\nThe captain may drag player circles around to match the room order if playing in person."
+)
+
 @onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var active_roles_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ActiveRolesLabel
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var assignment_rule_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/AssignmentRuleLabel
 @onready var players_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/PlayersLabel
 @onready var player_order_ring: FullGamePlayerOrderRing = $CenterContainer/ScrollContainer/VBoxContainer/PlayerOrderRing
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
+@onready var failed_votes_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/FailedVotesLabel
 @onready var captain_history_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainHistoryLabel
 @onready var briefcase_carrier_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierLabel
 @onready var briefcase_carrier_pick_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/BriefcaseCarrierPickRow
@@ -18,6 +28,10 @@ extends Control
 @onready var blackmail_take_captain_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/BlackmailTakeCaptainButton
 @onready var start_mission_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/StartMissionButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
+@onready var lobby_scroll: ScrollContainer = $CenterContainer/ScrollContainer
+@onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
+
+var _column_layout: FullGameLobbyColumnLayout
 
 
 func _ready() -> void:
@@ -40,6 +54,8 @@ func _ready() -> void:
 	Lobby.full_game_suppressed_player_updated.connect(_on_full_game_suppressed_player_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	Lobby.full_game_blackmail_state_updated.connect(_on_full_game_blackmail_state_updated)
+	Lobby.full_game_round_activity_history_updated.connect(_on_full_game_round_activity_history_updated)
+	Lobby.full_game_consecutive_vote_failures_updated.connect(_on_full_game_consecutive_vote_failures_updated)
 	briefcase_carrier_pick_row.player_selected.connect(_on_briefcase_carrier_selected)
 	suppressed_player_pick_row.player_selected.connect(_on_suppressed_player_selected)
 	if multiplayer.is_server() and Lobby.full_game_rounds_completed == 0:
@@ -66,26 +82,35 @@ func _ready() -> void:
 		Lobby.request_full_game_suppressed_player_snapshot.rpc_id(1)
 		Lobby.request_mission_results_snapshot.rpc_id(1)
 		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
+		Lobby.request_full_game_consecutive_vote_failures_snapshot.rpc_id(1)
+	_column_layout = FullGameLobbyColumnLayout.new()
+	_column_layout.setup_full_game_three_column(self, lobby_scroll, lobby_vbox)
+	resized.connect(_sync_column_layout)
+	if is_instance_valid(lobby_scroll):
+		lobby_scroll.resized.connect(_sync_column_layout)
 	_refresh_ui()
 
 
+func _sync_column_layout() -> void:
+	if _column_layout != null:
+		_column_layout.sync_viewport()
+
+
 func _refresh_ui() -> void:
-	title_label.text = "Round %d" % (Lobby.full_game_rounds_completed + 1)
+	title_label.text = Lobby.get_full_game_round_title()
+	_update_active_roles_label()
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	_update_assignment_rule_label()
-	primary_state_label.text = "Role: %s" % Lobby.get_local_primary_state()
+	assignment_rule_label.visible = false
+	assignment_rule_label.text = ""
+	if is_instance_valid(primary_state_label):
+		primary_state_label.visible = false
 	_refresh_hybrid_team_roster_ui()
-	var captain_name: String = "Unassigned"
-	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
-		var captain_info: Dictionary = Lobby.players[Lobby.captain_peer_id] if Lobby.players[Lobby.captain_peer_id] is Dictionary else {}
-		captain_name = str(captain_info.get("name", "")).strip_edges()
-		if captain_name.is_empty():
-			captain_name = "Player %d" % Lobby.captain_peer_id
-	captain_label.text = "Captain: %s" % captain_name
+	if is_instance_valid(captain_label):
+		captain_label.visible = false
+	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	captain_history_label.visible = _is_four_player_full_game()
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
-	var local_pid: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var show_blackmail_take: bool = (
 		not Lobby.single_mission_mode
 		and Lobby.get_session_participant_count() >= 5
@@ -100,6 +125,8 @@ func _refresh_ui() -> void:
 	_refresh_briefcase_carrier_ui(local_pid)
 	_refresh_suppressed_player_ui(local_pid)
 	var show_duty_stars: bool = not Lobby.single_mission_mode
+	failed_votes_label.text = "Failed Votes: %d" % Lobby.full_game_consecutive_vote_failures
+	failed_votes_label.visible = show_duty_stars
 	var can_reorder_order: bool = (
 		Lobby.can_captain_reorder_full_game_player_order()
 		and Lobby.is_captain_peer(local_pid)
@@ -112,37 +139,25 @@ func _refresh_ui() -> void:
 			FullGamePlayerOrderRing.VOTE_LABEL_NONE,
 			true
 		)
-	if Lobby.is_captain_peer(local_pid):
-		if can_reorder_order:
-			players_label.text = (
-				"Player order (gold ring = captain). Drag players to reorder once. Tap to toggle Active ★ / Support."
-				if show_duty_stars
-				else "Player order (gold ring = captain). Drag players to reorder once."
-			)
-		else:
-			players_label.text = (
-				"Player order (gold ring = captain). Tap a player to toggle Active ★ / Support."
-				if show_duty_stars
-				else "Player order (gold ring = captain):"
-			)
+	if _is_four_player_full_game():
+		players_label.text = "Captain: choose who is Suppressed this mission (Active duty only)."
+	elif show_duty_stars:
+		players_label.text = _full_game_ring_instructions()
 	else:
-		players_label.text = (
-			"Player order (gold ring = captain, ★ = Active duty):"
-			if show_duty_stars
-			else "Player order (gold ring = captain):"
-		)
+		players_label.text = "Player order (gold ring = captain):"
 	if Lobby.is_captain_peer(local_pid):
 		status_label.text = (
 			"Choose who is Suppressed this mission, then start."
 			if _is_four_player_full_game()
-			else "Tap players to set Active ★ or Support, then start the vote."
+			else "Tap players to set Active or Support, then start the vote."
 		)
 	else:
 		status_label.text = (
 			"Waiting for the captain to choose the Suppressed player and start the mission."
 			if _is_four_player_full_game()
-			else "Waiting for the captain to assign Active ★ / Support and start the vote."
+			else "Waiting for the captain to assign Active / Support and start the vote."
 		)
+	call_deferred("_sync_column_layout")
 
 
 func _on_lobby_players_updated() -> void:
@@ -215,6 +230,14 @@ func _on_blackmail_take_captain_pressed() -> void:
 
 
 func _on_briefcase_carrier_updated() -> void:
+	_refresh_ui()
+
+
+func _on_full_game_round_activity_history_updated(_unused: Variant = null) -> void:
+	call_deferred("_sync_column_layout")
+
+
+func _on_full_game_consecutive_vote_failures_updated(_unused: Variant = null) -> void:
 	_refresh_ui()
 
 
@@ -301,6 +324,13 @@ func request_start_mission_from_full_game_lobby() -> void:
 	Lobby.load_game.rpc("res://game.tscn")
 
 
+func _full_game_ring_instructions() -> String:
+	var text := FULL_GAME_LOBBY_RING_INSTRUCTIONS_BASE
+	if Lobby.can_captain_reorder_full_game_player_order():
+		text += FULL_GAME_LOBBY_RING_REORDER_INSTRUCTION
+	return text
+
+
 func _is_four_player_full_game() -> bool:
 	return not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4
 
@@ -317,22 +347,16 @@ func _has_multiplayer_peer() -> bool:
 	return mp.multiplayer_peer != null
 
 
-func _update_assignment_rule_label() -> void:
-	if not Lobby.is_five_player_round_duty_rule_required():
-		assignment_rule_label.text = ""
+func _update_active_roles_label() -> void:
+	if not is_instance_valid(active_roles_label):
 		return
-	var counts: Dictionary = Lobby.get_full_game_duty_state_counts()
-	var active_count: int = int(counts.get("active", 0))
-	var support_count: int = int(counts.get("support", 0))
+	if not Lobby.is_five_player_round_duty_rule_required():
+		active_roles_label.visible = false
+		active_roles_label.text = ""
+		return
 	var required: Dictionary = Lobby.get_five_player_required_active_support_counts_for_current_round()
-	assignment_rule_label.text = "Round %d (%d players): Captain must assign exactly %d Active and %d Support. Current: %d Active / %d Support" % [
-		Lobby.full_game_rounds_completed + 1,
-		Lobby.get_session_participant_count(),
-		int(required.get("active", 0)),
-		int(required.get("support", 0)),
-		active_count,
-		support_count
-	]
+	active_roles_label.text = "%d Active Roles" % int(required.get("active", 0))
+	active_roles_label.visible = true
 
 
 func _refresh_suppressed_player_ui(local_pid: int) -> void:

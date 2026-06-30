@@ -50,6 +50,18 @@ func set_choice_selected(selected: bool) -> void:
 	queue_redraw()
 
 
+func apply_viewport_size(width: float, height: float) -> void:
+	custom_minimum_size = Vector2(width, height)
+	size = custom_minimum_size
+	set_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, true)
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var font_px := int(clampf(height * 0.36, 11.0, 22.0))
+	for child in get_children():
+		if child is Label:
+			(child as Label).add_theme_font_size_override("font_size", font_px)
+	queue_redraw()
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_MOUSE_ENTER or what == NOTIFICATION_MOUSE_EXIT:
 		queue_redraw()

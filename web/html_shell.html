@@ -2,9 +2,15 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
-		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 		<title>$GODOT_PROJECT_NAME</title>
 		<style>
+html {
+	width: 100%;
+	height: 100%;
+	height: 100dvh;
+}
+
 html, body, #canvas {
 	margin: 0;
 	padding: 0;
@@ -12,14 +18,28 @@ html, body, #canvas {
 }
 
 body {
+	width: 100%;
+	height: 100%;
+	height: 100dvh;
+	min-height: 100%;
+	min-height: 100dvh;
+	box-sizing: border-box;
+	padding:
+		env(safe-area-inset-top, 0px)
+		env(safe-area-inset-right, 0px)
+		env(safe-area-inset-bottom, 0px)
+		env(safe-area-inset-left, 0px);
 	color: white;
 	background-color: black;
 	overflow: hidden;
 	touch-action: none;
+	-webkit-text-size-adjust: 100%;
 }
 
 #canvas {
 	display: block;
+	width: 100%;
+	height: 100%;
 }
 
 #canvas:focus {
@@ -27,7 +47,7 @@ body {
 }
 
 #status, #status-splash, #status-progress {
-	position: absolute;
+	position: fixed;
 	left: 0;
 	right: 0;
 }
@@ -352,6 +372,84 @@ window.GodotPageLifecycle = (function () {
 	};
 })();
 
+window.GodotMobileViewport = (function () {
+	let lastWidth = 0;
+	let lastHeight = 0;
+	let rafPending = false;
+
+	function viewportSize() {
+		const vv = window.visualViewport;
+		if (vv) {
+			return {
+				width: Math.max(1, Math.round(vv.width)),
+				height: Math.max(1, Math.round(vv.height)),
+			};
+		}
+		return {
+			width: Math.max(1, window.innerWidth),
+			height: Math.max(1, window.innerHeight),
+		};
+	}
+
+	function applyLayout() {
+		const size = viewportSize();
+		const heightPx = size.height + 'px';
+		document.documentElement.style.width = '100%';
+		document.documentElement.style.height = heightPx;
+		document.body.style.width = '100%';
+		document.body.style.height = heightPx;
+		const canvas = document.getElementById('canvas');
+		if (canvas) {
+			canvas.style.width = '100%';
+			canvas.style.height = '100%';
+		}
+		const status = document.getElementById('status');
+		if (status) {
+			status.style.width = '100%';
+			status.style.height = heightPx;
+		}
+	}
+
+	function notifyResize() {
+		if (rafPending) {
+			return;
+		}
+		rafPending = true;
+		window.requestAnimationFrame(() => {
+			rafPending = false;
+			applyLayout();
+			const size = viewportSize();
+			if (size.width === lastWidth && size.height === lastHeight) {
+				return;
+			}
+			lastWidth = size.width;
+			lastHeight = size.height;
+			window.dispatchEvent(new Event('resize'));
+		});
+	}
+
+	function install() {
+		applyLayout();
+		const size = viewportSize();
+		lastWidth = size.width;
+		lastHeight = size.height;
+		window.addEventListener('resize', notifyResize);
+		window.addEventListener('orientationchange', notifyResize);
+		if (window.visualViewport) {
+			window.visualViewport.addEventListener('resize', notifyResize);
+			window.visualViewport.addEventListener('scroll', notifyResize);
+		}
+	}
+
+	return {
+		install,
+		notifyResize,
+		viewportSize,
+	};
+})();
+
+window.GodotMobileViewport.install();
+
 const GODOT_CONFIG = $GODOT_CONFIG;
 const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
 const engine = new Engine(GODOT_CONFIG);
@@ -448,6 +546,7 @@ const engine = new Engine(GODOT_CONFIG);
 			},
 		}).then(() => {
 			setStatusMode('hidden');
+			window.GodotMobileViewport.notifyResize();
 		}, displayFailureNotice);
 	}
 }());

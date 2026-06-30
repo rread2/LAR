@@ -24,6 +24,9 @@ func _apply_layout_pass() -> void:
 
 
 func _edge_padding_y() -> float:
+	var scene_root := _scene_root()
+	if scene_root != null and scene_root.has_method("get_lobby_scroll_edge_padding_y"):
+		return float(scene_root.call("get_lobby_scroll_edge_padding_y"))
 	return LobbyUiStyle.scroll_edge_padding()
 
 
@@ -100,13 +103,33 @@ func _watch_container_tree(node: Node) -> void:
 
 
 func _on_child_entered_tree(node: Node) -> void:
+	if not is_instance_valid(node):
+		return
+	if _is_round_activity_chart_grid_label(node):
+		return
 	call_deferred("_apply_centered_layout")
-	call_deferred("_apply_lobby_ui_fonts_to_node", node)
+	call_deferred("_apply_lobby_ui_fonts_to_instance_id", node.get_instance_id())
 
 
-func _apply_lobby_ui_fonts_to_node(node: Node) -> void:
-	if node != null:
-		LobbyUiStyle.apply_fonts_tree(node)
+func _apply_lobby_ui_fonts_to_instance_id(instance_id: int) -> void:
+	var node: Node = instance_from_id(instance_id)
+	if not is_instance_valid(node):
+		return
+	LobbyUiStyle.apply_fonts_tree(node)
+
+
+func _is_round_activity_chart_grid_label(node: Node) -> bool:
+	if not (node is Label):
+		return false
+	var parent := node.get_parent()
+	if parent == null or parent.name != "Grid":
+		return false
+	var current: Node = parent
+	while current != null:
+		if current.name == "FullGameRoundActivityChart" or current.name == "RoundActivityChart":
+			return true
+		current = current.get_parent()
+	return false
 
 
 func _apply_centered_layout() -> void:
@@ -116,13 +139,102 @@ func _apply_centered_layout() -> void:
 		return
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_center_container_children(vbox)
+	if vbox.get_node_or_null("LobbySessionRow") != null:
+		_apply_lobby_session_row_layout(vbox.get_node("LobbySessionRow") as HBoxContainer)
+
+
+func _apply_lobby_session_row_layout(row: HBoxContainer) -> void:
+	if row == null:
+		return
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var left_col := row.get_node_or_null("LobbyLeftColumn") as VBoxContainer
+	var center_col := row.get_node_or_null("LobbyCenterColumn") as VBoxContainer
+	var right_col := row.get_node_or_null("LobbyRightColumn") as VBoxContainer
+	if center_col != null and left_col != null and right_col != null:
+		left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left_col.size_flags_stretch_ratio = FullGameLobbyColumnLayout.FULL_GAME_LOBBY_SIDE_COL_FRAC
+		center_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		center_col.size_flags_stretch_ratio = FullGameLobbyColumnLayout.FULL_GAME_LOBBY_CENTER_COL_FRAC
+		right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		right_col.size_flags_stretch_ratio = FullGameLobbyColumnLayout.FULL_GAME_LOBBY_SIDE_COL_FRAC
+		_expand_column_children(left_col)
+		_expand_column_children(center_col)
+		_expand_column_children(right_col)
+		return
+	for child in row.get_children():
+		if child is VBoxContainer:
+			var col := child as VBoxContainer
+			col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			col.size_flags_stretch_ratio = 1.0
+			_expand_column_children(col)
+
+
+func _is_lobby_column_container(node: Control) -> bool:
+	var current: Node = node.get_parent()
+	while current != null:
+		if current.name == "LobbyLeftColumn" or current.name == "LobbyLeftContent" or current.name == "LobbyCenterColumn" or current.name == "LobbyRightColumn":
+			return true
+		current = current.get_parent()
+	return false
+
+
+func _expand_column_children(container: Container) -> void:
+	for child in container.get_children():
+		if child is Control:
+			_expand_control_in_column(child as Control)
+		if child is Container:
+			_expand_column_children(child as Container)
+
+
+func _expand_control_in_column(node: Control) -> void:
+	if node.get_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, false):
+		return
+	if node.name.ends_with("Spacer"):
+		return
+	if node.name == "PlayerOrderRing" or node.name == "PlayerOrderRingHost":
+		if node.name == "PlayerOrderRing":
+			node.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			node.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		return
+	if node is Label:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	elif node is Button:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node is LineEdit:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node is CheckBox:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node is ItemList:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node is HBoxContainer:
+		var row := node as HBoxContainer
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+	elif node is VBoxContainer:
+		(node as VBoxContainer).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node is ScrollContainer or node is MarginContainer or node is CenterContainer:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif node.custom_minimum_size.x > 0.0 or node.custom_minimum_size.y > 0.0:
+		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+
+func _is_lobby_session_layout_node(node: Control) -> bool:
+	if node.name == "LobbySessionRow" or node.name == "LobbyLeftColumn" or node.name == "LobbyLeftContent" or node.name == "LobbyLeftTopSpacer" or node.name == "LobbyLeftBottomSpacer" or node.name == "LobbyCenterColumn" or node.name == "PlayerOrderRingHost" or node.name == "LobbyRightColumn" or node.name == "RoundTitleBottomSpacer":
+		return true
+	return _is_lobby_column_container(node)
 
 
 func _center_container_children(container: Container) -> void:
 	for child in container.get_children():
 		if child is Control:
-			_center_control(child as Control)
+			var control := child as Control
+			if not _is_lobby_session_layout_node(control):
+				_center_control(control)
 		if child is Container:
+			if child is Control and _is_lobby_session_layout_node(child as Control):
+				continue
 			_center_container_children(child as Container)
 
 
@@ -136,6 +248,11 @@ func _ensure_button_width(node: Control) -> void:
 
 
 func _center_control(node: Control) -> void:
+	if _is_lobby_session_layout_node(node):
+		return
+	if _is_lobby_column_container(node):
+		_expand_control_in_column(node)
+		return
 	if node.get_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, false):
 		node.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		return

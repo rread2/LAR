@@ -6,8 +6,11 @@ const SELECT_RING_PAD := 4.0 * FONT_SCALE
 const SELECT_RING_WIDTH := 4.0 * FONT_SCALE
 const SELECT_YELLOW := Color(1.0, 0.9, 0.15, 1.0)
 const HOVER_OUTLINE := Color(1.0, 1.0, 1.0, 0.55)
-const LABEL_HEIGHT := 20.0 * FONT_SCALE
-const SKILL_LABEL_HEIGHT := 16.0 * FONT_SCALE
+const TEXT_LINE_HEIGHT := 12.0 * FONT_SCALE
+const TEXT_LINE_GAP := 0.0 * FONT_SCALE
+const CIRCLE_TEXT_GAP := 0.5 * FONT_SCALE
+const TEXT_LINE_COUNT := 2
+const OWNER_TEXT_SCALE := 1.12
 
 var color_index: int = -1
 var color_name: String = ""
@@ -20,6 +23,7 @@ var is_host_occupant: bool = false
 
 var _owner_label: Label = null
 var _skill_label: Label = null
+var _layout_scale := 1.0
 
 
 func setup(index: int, cname: String, fill: Color) -> void:
@@ -29,7 +33,7 @@ func setup(index: int, cname: String, fill: Color) -> void:
 	flat = true
 	focus_mode = Control.FOCUS_NONE
 	tooltip_text = cname
-	_ensure_owner_label()
+	_ensure_owner_labels()
 	_apply_fixed_layout()
 	queue_redraw()
 
@@ -52,37 +56,68 @@ func set_color_taken(
 	disabled = taken
 	modulate = Color.WHITE
 	_ensure_owner_labels()
-	if _owner_label != null:
-		_owner_label.text = owner_display_name
-	if _skill_label != null:
-		_skill_label.text = owner_skill_level
-		_skill_label.visible = not owner_skill_level.is_empty()
+	_apply_fixed_layout()
+	queue_redraw()
+
+
+func apply_viewport_scale(scale: float) -> void:
+	_layout_scale = clampf(scale, 0.45, 1.0)
+	set_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, true)
+	_apply_fixed_layout()
 	queue_redraw()
 
 
 func _circle_block_size() -> float:
-	var pad := SELECT_RING_PAD + SELECT_RING_WIDTH
-	return DIAMETER + pad * 2.0
+	var pad := (SELECT_RING_PAD + SELECT_RING_WIDTH) * _layout_scale
+	return DIAMETER * _layout_scale + pad * 2.0
+
+
+func _line_height() -> float:
+	return TEXT_LINE_HEIGHT * _layout_scale * OWNER_TEXT_SCALE
+
+
+func _line_gap() -> float:
+	return TEXT_LINE_GAP * _layout_scale
+
+
+func _circle_text_gap() -> float:
+	return CIRCLE_TEXT_GAP * _layout_scale
 
 
 func _text_block_height() -> float:
-	return LABEL_HEIGHT + SKILL_LABEL_HEIGHT
+	var line_h := _line_height()
+	var gap := _line_gap()
+	return _circle_text_gap() + float(TEXT_LINE_COUNT) * line_h + float(TEXT_LINE_COUNT - 1) * gap
+
+
+func _text_line_y(line_index: int) -> float:
+	var block := _circle_block_size()
+	var line_h := _line_height()
+	var gap := _line_gap()
+	return block + _circle_text_gap() + float(line_index) * (line_h + gap)
 
 
 func _apply_fixed_layout() -> void:
 	var block := _circle_block_size()
-	var text_h := _text_block_height()
-	custom_minimum_size = Vector2(block, block + text_h)
+	var width := block
+	custom_minimum_size = Vector2(block, block + _text_block_height())
 	size = custom_minimum_size
-	var width := _circle_block_size()
+	var line_h := _line_height()
+	var owner_font_size := maxi(7, int(roundi(10.0 * _layout_scale * OWNER_TEXT_SCALE)))
+	var skill_font_size := maxi(6, int(roundi(8.0 * _layout_scale * OWNER_TEXT_SCALE)))
 	if _owner_label != null:
-		_owner_label.position = Vector2(0.0, block)
-		_owner_label.custom_minimum_size = Vector2(width, LABEL_HEIGHT)
+		_owner_label.position = Vector2(0.0, _text_line_y(0))
+		_owner_label.custom_minimum_size = Vector2(width, line_h)
 		_owner_label.size = _owner_label.custom_minimum_size
+		_owner_label.add_theme_font_size_override("font_size", owner_font_size)
+		_owner_label.text = _format_owner_label_text(width, owner_font_size)
 	if _skill_label != null:
-		_skill_label.position = Vector2(0.0, block + LABEL_HEIGHT)
-		_skill_label.custom_minimum_size = Vector2(width, SKILL_LABEL_HEIGHT)
+		_skill_label.position = Vector2(0.0, _text_line_y(1))
+		_skill_label.custom_minimum_size = Vector2(width, line_h)
 		_skill_label.size = _skill_label.custom_minimum_size
+		_skill_label.add_theme_font_size_override("font_size", skill_font_size)
+		_skill_label.text = owner_skill_level
+		_skill_label.visible = not owner_skill_level.is_empty()
 
 
 func _ensure_owner_labels() -> void:
@@ -90,9 +125,8 @@ func _ensure_owner_labels() -> void:
 		_owner_label = Label.new()
 		_owner_label.text = ""
 		_owner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_owner_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-		_owner_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_owner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_owner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_configure_single_line_label(_owner_label)
 		LobbyUiStyle.stamp_label(_owner_label)
 		var font_size: int = _owner_label.get_theme_font_size("font_size")
 		_owner_label.add_theme_font_size_override("font_size", maxi(8, int(roundi(float(font_size) * 0.85))))
@@ -102,9 +136,8 @@ func _ensure_owner_labels() -> void:
 		_skill_label = Label.new()
 		_skill_label.text = ""
 		_skill_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_skill_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-		_skill_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_skill_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_skill_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_configure_single_line_label(_skill_label)
 		LobbyUiStyle.stamp_label(_skill_label)
 		var skill_font_size: int = _skill_label.get_theme_font_size("font_size")
 		_skill_label.add_theme_font_size_override(
@@ -113,11 +146,34 @@ func _ensure_owner_labels() -> void:
 		_skill_label.add_theme_color_override("font_color", Color(0.78, 0.82, 0.9))
 		_skill_label.set_meta(LobbyUiStyle.META_FONT_APPLIED, true)
 		add_child(_skill_label)
-	_apply_fixed_layout()
 
 
-func _ensure_owner_label() -> void:
-	_ensure_owner_labels()
+func _configure_single_line_label(label: Label) -> void:
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.clip_text = true
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _format_owner_label_text(label_width: float, font_size: int) -> String:
+	var text := owner_display_name.strip_edges()
+	if text.is_empty() or label_width <= 0.0:
+		return text
+	var font := ThemeDB.fallback_font
+	if _owner_label != null:
+		var themed := _owner_label.get_theme_font("font")
+		if themed != null:
+			font = themed
+	if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= label_width:
+		return text
+	var ellipsis := "..."
+	var base := text
+	while base.length() > 0:
+		var candidate := base + ellipsis
+		if font.get_string_size(candidate, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= label_width:
+			return candidate
+		base = base.left(base.length() - 1)
+	return ellipsis
 
 
 func _circle_center() -> Vector2:
@@ -134,7 +190,7 @@ func _draw() -> void:
 	if color_index < 0:
 		return
 	var center := _circle_center()
-	var radius := DIAMETER * 0.5
+	var radius := DIAMETER * 0.5 * _layout_scale
 	draw_circle(center, radius, fill_color)
 	var outline := (
 		Color(0.92, 0.92, 0.92, 0.85)
@@ -145,16 +201,16 @@ func _draw() -> void:
 	if is_color_selected and not is_color_taken:
 		draw_arc(
 			center,
-			radius + SELECT_RING_PAD,
+			radius + SELECT_RING_PAD * _layout_scale,
 			0.0,
 			TAU,
 			56,
 			SELECT_YELLOW,
-			SELECT_RING_WIDTH,
+			SELECT_RING_WIDTH * _layout_scale,
 			true
 		)
 	elif not disabled and is_hovered():
-		draw_arc(center, radius + 2.0, 0.0, TAU, 48, HOVER_OUTLINE, 2.0, true)
+		draw_arc(center, radius + 2.0 * _layout_scale, 0.0, TAU, 48, HOVER_OUTLINE, 2.0, true)
 	if is_host_occupant and not owner_display_name.is_empty():
 		_draw_host_star(center, radius * 0.42)
 

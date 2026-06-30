@@ -3,7 +3,6 @@ extends Control
 const REVEAL_DURATION_SEC := 8.0
 const PARTY_HOST_REVEAL_MESSAGE := "Look on your devices for your role. Keep it a secret."
 
-@onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
 @onready var role_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/RoleLabel
 @onready var other_hybrids_section: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection
 @onready var other_hybrids_body: Label = $CenterContainer/ScrollContainer/VBoxContainer/OtherHybridsSection/OtherHybridsBody
@@ -12,6 +11,7 @@ const PARTY_HOST_REVEAL_MESSAGE := "Look on your devices for your role. Keep it 
 @onready var reveal_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/RevealBottomSpacer
 @onready var lobby_scroll: ScrollContainer = $CenterContainer/ScrollContainer
 @onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
+@onready var center_root: MarginContainer = $CenterContainer
 
 
 func _ready() -> void:
@@ -22,8 +22,7 @@ func _ready() -> void:
 	_request_reveal_data()
 	call_deferred("_refresh_ui")
 	call_deferred("_sync_reveal_vertical_layout")
-	if is_instance_valid(lobby_scroll):
-		lobby_scroll.resized.connect(_sync_reveal_vertical_layout)
+	resized.connect(_sync_reveal_vertical_layout)
 	_run_countdown_display()
 	if multiplayer.is_server() or not _has_multiplayer_peer():
 		_schedule_transition()
@@ -70,17 +69,18 @@ func _schedule_transition() -> void:
 	Lobby.load_game.rpc("res://full_game_lobby.tscn")
 
 
+func get_lobby_scroll_edge_padding_y() -> float:
+	return 0.0
+
+
 func _refresh_ui() -> void:
 	if _is_party_host_reveal_view():
-		title_label.visible = false
 		role_label.text = PARTY_HOST_REVEAL_MESSAGE
 		other_hybrids_section.visible = false
 		countdown_label.visible = false
 		call_deferred("_sync_reveal_vertical_layout")
 		return
-	title_label.visible = true
 	countdown_label.visible = true
-	title_label.text = "Your Role"
 	role_label.text = _local_role_display_text()
 	_refresh_other_hybrids_ui()
 	call_deferred("_sync_reveal_vertical_layout")
@@ -113,14 +113,26 @@ func _on_hybrid_team_roster_updated() -> void:
 func _sync_reveal_vertical_layout() -> void:
 	if lobby_vbox == null or lobby_scroll == null:
 		return
-	var viewport_h: float = lobby_scroll.size.y
+	lobby_scroll.custom_minimum_size = Vector2.ZERO
+	lobby_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lobby_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lobby_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lobby_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lobby_scroll.scroll_vertical = 0
+	if is_instance_valid(center_root):
+		center_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		center_root.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var viewport_h: float = size.y
 	if viewport_h < 1.0:
 		return
-	lobby_vbox.custom_minimum_size.y = viewport_h
+	lobby_vbox.custom_minimum_size = Vector2(0.0, viewport_h)
 	if reveal_top_spacer != null:
 		reveal_top_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		reveal_top_spacer.custom_minimum_size = Vector2.ZERO
 	if reveal_bottom_spacer != null:
 		reveal_bottom_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		reveal_bottom_spacer.custom_minimum_size = Vector2.ZERO
+	lobby_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 func _is_party_host_reveal_view() -> bool:

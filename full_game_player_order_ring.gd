@@ -8,14 +8,54 @@ const PLAYER_ORDER_BUBBLE := preload("res://full_game_player_order_bubble.gd")
 const VIEW_DIAL := preload("res://full_game_player_order_ring_dial.gd")
 const FONT_SCALE := 1.33
 const BUBBLE_LABEL_HEIGHT := 24.0 * FONT_SCALE
-const RING_MARGIN := 40.0
+const RING_MARGIN := 16.0
 const VOTE_LABEL_NONE := ""
 const VOTE_LABEL_VOTED := "voted"
 const VOTE_LABEL_CHOICE := "choice"
-const COMPACT_BUBBLE_LABEL_FONT_MULT := 0.7
-const ROUND_LOBBY_RING_DIAMETER_MULT := 1.5
-const ROUND_LOBBY_DIAL_SIZE_MULT := 1.8
-const BUBBLE_VISUAL_HALF_EXTENT := 56.0
+const COMPACT_BUBBLE_LABEL_FONT_MULT := 0.65
+const COMPACT_BUBBLE_LABEL_FONT_MULT_HIGH_COUNT := 0.58
+const ROUND_LOBBY_DIAL_SIZE_MULT := 1.45
+const RING_RADIUS_PER_PLAYER := 18.0
+const RING_RADIUS_BASE := 10.0
+const RING_RADIUS_MIN := 50.0
+const DIAL_SIZE := 56.0
+const BUBBLE_VISUAL_HALF_EXTENT := 40.0
+const VIEW_DIAL_RING_RADIUS_BY_COUNT := {
+	1: 72.0,
+	2: 88.0,
+	3: 96.0,
+	4: 104.0,
+	5: 98.0,
+	6: 100.0,
+	7: 108.0,
+	8: 116.0,
+	9: 126.0,
+	10: 136.0,
+}
+const VIEW_DIAL_BUBBLE_MULT_BY_COUNT := {
+	1: 1.0,
+	2: 1.12,
+	3: 1.16,
+	4: 1.20,
+	5: 1.20,
+	6: 1.14,
+	7: 1.10,
+	8: 1.06,
+	9: 1.02,
+	10: 0.98,
+}
+const VIEW_DIAL_GAP_BY_COUNT := {
+	1: 6.0,
+	2: 5.0,
+	3: 4.0,
+	4: 8.0,
+	5: 4.0,
+	6: 5.0,
+	7: 6.0,
+	8: 7.0,
+	9: 8.0,
+	10: 8.0,
+}
 
 var _show_duty_stars: bool = false
 var _duty_editable: bool = false
@@ -73,13 +113,13 @@ func refresh(
 		custom_minimum_size = Vector2(220.0, 220.0)
 		_ensure_view_dial()
 		return
-	var layout_mult: float = _round_lobby_layout_mult()
-	_ring_radius = maxf(88.0, 30.0 * float(count) + 28.0) * layout_mult
-	var label_height: float = BUBBLE_LABEL_HEIGHT * _bubble_label_font_mult()
+	var bubble_mult: float = _round_lobby_bubble_mult(count)
+	_ring_radius = _compute_ring_radius(count, bubble_mult)
+	var label_height: float = BUBBLE_LABEL_HEIGHT * _bubble_label_font_mult(count)
 	var envelope_line_h: float = 0.0
 	if not _envelope_counts_by_peer.is_empty():
-		envelope_line_h = 16.0 * FONT_SCALE * _bubble_label_font_mult()
-	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * layout_mult + label_height + envelope_line_h
+		envelope_line_h = 16.0 * FONT_SCALE * _bubble_label_font_mult(count)
+	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * bubble_mult + label_height + envelope_line_h
 	custom_minimum_size = Vector2(half_extent * 2.0 + RING_MARGIN, half_extent * 2.0 + RING_MARGIN)
 	size = custom_minimum_size
 	_ring_center = custom_minimum_size * 0.5
@@ -101,8 +141,8 @@ func refresh(
 			order_editable,
 			i,
 			_vote_status_line_for_peer(pid),
-			_bubble_label_font_mult(),
-			layout_mult,
+			_bubble_label_font_mult(count),
+			bubble_mult,
 			envelope_count
 		)
 		bubble.duty_pressed.connect(_on_bubble_duty_pressed)
@@ -116,19 +156,79 @@ func refresh(
 	_ensure_view_dial()
 
 
-func _bubble_label_font_mult() -> float:
-	return COMPACT_BUBBLE_LABEL_FONT_MULT if _show_view_dial else 1.0
+func _bubble_label_font_mult(count: int) -> float:
+	if not _show_view_dial:
+		return 1.0
+	if count >= 9:
+		return COMPACT_BUBBLE_LABEL_FONT_MULT_HIGH_COUNT
+	return COMPACT_BUBBLE_LABEL_FONT_MULT
 
 
-func _round_lobby_layout_mult() -> float:
-	return ROUND_LOBBY_RING_DIAMETER_MULT if _show_view_dial else 1.0
+func _round_lobby_bubble_mult(count: int) -> float:
+	if not _show_view_dial:
+		return 1.0
+	return float(VIEW_DIAL_BUBBLE_MULT_BY_COUNT.get(count, _interpolate_count_table(VIEW_DIAL_BUBBLE_MULT_BY_COUNT, count)))
 
 
 func _round_lobby_dial_mult() -> float:
 	return ROUND_LOBBY_DIAL_SIZE_MULT if _show_view_dial else 1.0
 
 
+func _dial_to_bubble_gap_for_count(count: int) -> float:
+	if not _show_view_dial:
+		return 0.0
+	return float(VIEW_DIAL_GAP_BY_COUNT.get(count, _interpolate_count_table(VIEW_DIAL_GAP_BY_COUNT, count)))
+
+
+func _target_view_dial_ring_radius(count: int) -> float:
+	if VIEW_DIAL_RING_RADIUS_BY_COUNT.has(count):
+		return float(VIEW_DIAL_RING_RADIUS_BY_COUNT[count])
+	return _interpolate_count_table(VIEW_DIAL_RING_RADIUS_BY_COUNT, count)
+
+
+func _interpolate_count_table(table: Dictionary, count: int) -> float:
+	var keys: Array = table.keys()
+	keys.sort()
+	if keys.is_empty():
+		return 1.0
+	if count <= int(keys[0]):
+		return float(table[keys[0]])
+	if count >= int(keys[keys.size() - 1]):
+		return float(table[keys[keys.size() - 1]])
+	for i in range(keys.size() - 1):
+		var lo: int = int(keys[i])
+		var hi: int = int(keys[i + 1])
+		if count >= lo and count <= hi:
+			var t := float(count - lo) / float(hi - lo)
+			return lerpf(float(table[lo]), float(table[hi]), t)
+	return float(table[keys[keys.size() - 1]])
+
+
+func _compute_ring_radius(count: int, bubble_mult: float) -> float:
+	if count <= 0:
+		return 0.0
+	var bubble_span := (64.0 + 18.0) * bubble_mult
+	var min_spacing_r := 0.0
+	if count > 1:
+		var angle_step := TAU / float(count)
+		min_spacing_r = bubble_span / (2.0 * sin(angle_step * 0.5))
+	var radius := maxf(RING_RADIUS_MIN, RING_RADIUS_PER_PLAYER * float(count) + RING_RADIUS_BASE)
+	if _show_view_dial:
+		radius = _target_view_dial_ring_radius(count)
+		var dial_outer_r := (DIAL_SIZE * _round_lobby_dial_mult()) * 0.5
+		var bubble_body_r := 42.0 * bubble_mult
+		var min_from_dial := dial_outer_r + _dial_to_bubble_gap_for_count(count) + bubble_body_r
+		radius = maxf(maxf(radius, min_from_dial), min_spacing_r)
+	else:
+		radius = maxf(radius, min_spacing_r)
+	return radius
+
+
 func _vote_status_line_for_peer(peer_id: int) -> String:
+	if Lobby.selected_mission_uses_briefcase():
+		var carrier_id: int = int(Lobby.briefcase_carrier_peer_id)
+		if carrier_id != 0 and int(peer_id) == carrier_id:
+			return "CARRIER"
 	match _vote_label_mode:
 		VOTE_LABEL_VOTED:
 			return "VOTED" if Lobby.is_full_game_vote_submitted(peer_id) else ""
@@ -156,6 +256,16 @@ func _apply_bubble_layout() -> void:
 			continue
 		var slot: Vector2 = _slot_position_for_index(i)
 		bubble.position = slot - bubble.size * 0.5
+
+
+func apply_layout_box(layout_size: Vector2) -> void:
+	custom_minimum_size = layout_size
+	size = layout_size
+	scale = Vector2.ONE
+	pivot_offset = Vector2.ZERO
+	_ring_center = layout_size * 0.5
+	_apply_bubble_layout()
+	_ensure_view_dial()
 
 
 func _ensure_view_dial() -> void:

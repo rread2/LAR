@@ -4,29 +4,27 @@
 
 [node name="FullGameRoundActivityChart" type="MarginContainer"]
 layout_mode = 2
-theme_override_constants/margin_left = 4
-theme_override_constants/margin_top = 12
-theme_override_constants/margin_right = 4
-theme_override_constants/margin_bottom = 8
+theme_override_constants/margin_left = 0
+theme_override_constants/margin_top = 2
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 2
 script = ExtResource("1_chart")
 
 [node name="VBox" type="VBoxContainer" parent="."]
 layout_mode = 2
-theme_override_constants/separation = 8
+theme_override_constants/separation = 2
 
 [node name="HintLabel" type="Label" parent="VBox"]
 layout_mode = 2
-text = "Rows: players · Columns: completed rounds — Active duty only: ✓ passed, ✗ failed"
+text = "Round History"
 horizontal_alignment = 1
-autowrap_mode = 2
 
 [node name="Scroll" type="ScrollContainer" parent="VBox"]
 layout_mode = 2
-custom_minimum_size = Vector2(400, 140)
-horizontal_scroll_enabled = true
-vertical_scroll_enabled = true
+horizontal_scroll_enabled = false
+vertical_scroll_enabled = false
 
 [node name="Grid" type="GridContainer" parent="VBox/Scroll"]
 layout_mode = 2
-theme_override_constants/h_separation = 6
-theme_override_constants/v_separation = 2
+theme_override_constants/h_separation = 2
+theme_override_constants/v_separation = 1

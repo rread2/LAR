@@ -39,6 +39,7 @@ signal full_game_last_chance_submissions_updated
 signal revealed_primary_states_updated
 ## Emitted when per-round Active-duty mission outcomes history is synced.
 signal full_game_round_activity_history_updated
+signal full_game_consecutive_vote_failures_updated
 ## After-mission lobby: envelope counts / tie-break / winner display changed.
 signal after_mission_envelope_lobby_updated
 ## After-mission "Lab Test" event: picker phase or private reveal line changed.
@@ -448,7 +449,7 @@ func _clear_session_game_stats_for_rematch_local() -> void:
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
-	full_game_consecutive_vote_failures = 0
+	_set_full_game_consecutive_vote_failures(0)
 	full_game_last_chance_submitted_by_peer.clear()
 	full_game_last_chance_hybrid_picks_by_peer.clear()
 	full_game_last_chance_sealed = false
@@ -1109,16 +1110,57 @@ func _purge_party_host_from_session_rosters() -> void:
 		initial_full_game_captain_peer_id = 0
 
 
+func _is_party_first_client_sender() -> bool:
+	if not party_lobby_mode or party_first_client_peer_id == 0:
+		return false
+	return int(multiplayer.get_remote_sender_id()) == party_first_client_peer_id
+
+
 @rpc("any_peer", "reliable")
 func request_party_start_game() -> void:
 	if not multiplayer.is_server():
 		return
 	if not party_lobby_mode:
 		return
-	var sender_id: int = multiplayer.get_remote_sender_id()
-	if sender_id != party_first_client_peer_id:
+	if not _is_party_first_client_sender():
 		return
 	start_game_from_host()
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_single_mission_mode(enabled: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_single_mission_mode(enabled)
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_lobby_difficulty(difficulty_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_lobby_difficulty(difficulty_name)
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_selected_mission(mission_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_selected_mission(mission_id)
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_briefcase_carrier(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_briefcase_carrier_for_peer(peer_id)
 
 
 func start_game_from_host() -> void:
@@ -1178,7 +1220,7 @@ func _on_server_disconnected() -> void:
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
-	full_game_consecutive_vote_failures = 0
+	_set_full_game_consecutive_vote_failures(0)
 	full_game_last_chance_submitted_by_peer.clear()
 	full_game_last_chance_hybrid_picks_by_peer.clear()
 	full_game_last_chance_sealed = false
@@ -2055,6 +2097,29 @@ func request_full_game_round_activity_history_snapshot() -> void:
 	relay_full_game_round_activity_history.rpc_id(requester, _full_game_round_activity_history_snapshot_for_network())
 
 
+func _set_full_game_consecutive_vote_failures(count: int) -> void:
+	full_game_consecutive_vote_failures = maxi(0, int(count))
+	full_game_consecutive_vote_failures_updated.emit()
+	if multiplayer.is_server() and multiplayer.multiplayer_peer != null:
+		relay_full_game_consecutive_vote_failures.rpc(full_game_consecutive_vote_failures)
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_consecutive_vote_failures(count: int) -> void:
+	full_game_consecutive_vote_failures = maxi(0, int(count))
+	full_game_consecutive_vote_failures_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_consecutive_vote_failures_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_consecutive_vote_failures.rpc_id(requester, full_game_consecutive_vote_failures)
+
+
 func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 	if not multiplayer.is_server():
 		return
@@ -2083,9 +2148,9 @@ func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 			else:
 				reject_count += 1
 		if approve_count > reject_count:
-			full_game_consecutive_vote_failures = 0
+			_set_full_game_consecutive_vote_failures(0)
 		else:
-			full_game_consecutive_vote_failures += 1
+			_set_full_game_consecutive_vote_failures(full_game_consecutive_vote_failures + 1)
 		full_game_vote_results_transitioned = true
 		if full_game_consecutive_vote_failures >= 5:
 			_reveal_primary_states_for_final_results()
@@ -2147,6 +2212,17 @@ func request_set_full_game_mission_state(peer_id: int, mission_state_name: Strin
 
 func is_captain_peer(peer_id: int) -> bool:
 	return captain_peer_id != 0 and int(peer_id) == captain_peer_id
+
+
+func get_full_game_round_title() -> String:
+	var round_num := full_game_rounds_completed + 1
+	var title := "Round %d" % round_num
+	var local_pid := 0
+	if multiplayer.multiplayer_peer != null:
+		local_pid = multiplayer.get_unique_id()
+	if local_pid != 0 and is_captain_peer(local_pid):
+		return "%s - You are Captain" % title
+	return title
 
 
 func get_full_game_captain_history_summary() -> String:
@@ -2806,7 +2882,7 @@ func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
 	full_game_recount_unused = false
 	_broadcast_full_game_recount_state()
 	_send_after_mission_recount_private_info_if_active()
-	full_game_consecutive_vote_failures += 1
+	_set_full_game_consecutive_vote_failures(full_game_consecutive_vote_failures + 1)
 	full_game_vote_results_transitioned = false
 	if full_game_consecutive_vote_failures >= 5:
 		_reveal_primary_states_for_final_results()
@@ -4174,7 +4250,11 @@ func rpc_finalize_after_mission_envelope_lobby(last_mission_envelope_winner_peer
 
 
 func can_captain_reorder_full_game_player_order() -> bool:
-	return not single_mission_mode and full_game_rounds_completed == 0
+	return (
+		not single_mission_mode
+		and full_game_rounds_completed == 0
+		and full_game_consecutive_vote_failures < 1
+	)
 
 
 func reorder_full_game_player_order(from_index: int, to_index: int) -> void:
@@ -4780,5 +4860,5 @@ func advance_full_game_round(mission_passed: bool = true) -> void:
 		advance_full_game_captain_rotation()
 	if mission_passed:
 		set_selected_mission((selected_mission % 4) + 1)
-	full_game_consecutive_vote_failures = 0
+	_set_full_game_consecutive_vote_failures(0)
 	reset_full_game_vote_progress()
