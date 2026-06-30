@@ -56,12 +56,15 @@ const VIEW_DIAL_GAP_BY_COUNT := {
 	9: 8.0,
 	10: 8.0,
 }
+const VIEW_DIAL_RING_RADIUS_EXTRA := 12.0
+const VIEW_DIAL_GAP_EXTRA := 8.0
 
 var _show_duty_stars: bool = false
 var _duty_editable: bool = false
 var _order_editable: bool = false
 var _vote_label_mode: String = VOTE_LABEL_NONE
 var _show_view_dial: bool = false
+var _show_briefcase_carrier_label: bool = true
 var _envelope_counts_by_peer: Dictionary = {}
 var _view_rotation_offset: float = 0.0
 var _peer_ids: Array = []
@@ -89,7 +92,8 @@ func refresh(
 	order_editable: bool = false,
 	vote_label_mode: String = VOTE_LABEL_NONE,
 	show_view_dial: bool = false,
-	envelope_counts_by_peer: Dictionary = {}
+	envelope_counts_by_peer: Dictionary = {},
+	show_briefcase_carrier_label: bool = true
 ) -> void:
 	if _drag_bubble != null:
 		_cancel_order_drag()
@@ -98,6 +102,7 @@ func refresh(
 	_order_editable = order_editable
 	_vote_label_mode = vote_label_mode
 	_show_view_dial = show_view_dial
+	_show_briefcase_carrier_label = show_briefcase_carrier_label
 	_envelope_counts_by_peer = envelope_counts_by_peer.duplicate()
 	_view_rotation_offset = Lobby.local_player_order_ring_view_rotation
 	if not _show_view_dial and Lobby.should_show_party_host_ring():
@@ -177,13 +182,16 @@ func _round_lobby_dial_mult() -> float:
 func _dial_to_bubble_gap_for_count(count: int) -> float:
 	if not _show_view_dial:
 		return 0.0
-	return float(VIEW_DIAL_GAP_BY_COUNT.get(count, _interpolate_count_table(VIEW_DIAL_GAP_BY_COUNT, count)))
+	return float(VIEW_DIAL_GAP_BY_COUNT.get(count, _interpolate_count_table(VIEW_DIAL_GAP_BY_COUNT, count))) + VIEW_DIAL_GAP_EXTRA
 
 
 func _target_view_dial_ring_radius(count: int) -> float:
+	var base: float
 	if VIEW_DIAL_RING_RADIUS_BY_COUNT.has(count):
-		return float(VIEW_DIAL_RING_RADIUS_BY_COUNT[count])
-	return _interpolate_count_table(VIEW_DIAL_RING_RADIUS_BY_COUNT, count)
+		base = float(VIEW_DIAL_RING_RADIUS_BY_COUNT[count])
+	else:
+		base = _interpolate_count_table(VIEW_DIAL_RING_RADIUS_BY_COUNT, count)
+	return base + VIEW_DIAL_RING_RADIUS_EXTRA
 
 
 func _interpolate_count_table(table: Dictionary, count: int) -> float:
@@ -225,7 +233,7 @@ func _compute_ring_radius(count: int, bubble_mult: float) -> float:
 
 
 func _vote_status_line_for_peer(peer_id: int) -> String:
-	if Lobby.selected_mission_uses_briefcase():
+	if _show_briefcase_carrier_label and Lobby.selected_mission_uses_briefcase():
 		var carrier_id: int = int(Lobby.briefcase_carrier_peer_id)
 		if carrier_id != 0 and int(peer_id) == carrier_id:
 			return "CARRIER"

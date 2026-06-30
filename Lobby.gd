@@ -181,6 +181,7 @@ var full_game_rounds_completed: int = 0
 var full_game_round_activity_history: Array = []
 ## True only when returning from a Full Game round to the between-round lobby.
 var show_round_lobby_on_next_main_load: bool = false
+## Temporary dev preview from host LAN start menu; restored when leaving mock after-mission lobby.
 ## True when returning from a completed single-mission game to the Start Game lobby (same group).
 var restore_start_lobby_on_next_main_load: bool = false
 ## Server authoritative player order for full-game round lobbies.
@@ -228,6 +229,8 @@ var after_mission_lobby_envelope_effective_by_peer: Dictionary = {}
 var after_mission_lobby_envelope_tie_peer_ids: Array = []
 ## Resolved envelope winner for the ended mission (`0` while a tie is unresolved).
 var after_mission_lobby_envelope_winner_peer_id: int = 0
+## Skip envelope recap on After Mission lobby when captain already resolved a tie on the end summary.
+var after_mission_skip_envelope_recap: bool = false
 ## After leaving After Mission: envelope winner for the last completed mission (session bookkeeping).
 var full_game_last_mission_envelope_winner_peer_id: int = 0
 ## Lab Test (Events): 0 inactive, 1 envelope winner picks first player, 2 first player picks second, 3 chain done.
@@ -269,40 +272,39 @@ var after_mission_recount_private_info_local: String = ""
 const AFTER_MISSION_ITEM_OVERVIEW_TEXTS: Dictionary = {
 	"Suppressor": (
 		"The Envelope Winner chooses a player who cannot fail the mission during the first 30 seconds "
-		+ "of each mission (hunter activation has no effect on them until 30 seconds have passed). "
-		+ "This lasts for the rest of the full game."
+		+ "of each future mission."
 	),
 	"Blackmail": (
 		"The Envelope Winner gains a one-time ability to take the Captain title in a future round lobby "
-		+ "before a mission starts. Additional instructions are shown only to them."
+		+ "before a mission starts."
 	),
 	"No Confidence": (
-		"The Envelope Winner chooses First Pick, who must vote before anyone else for the rest of this full game. "
-		+ "Their first vote in each voting round is revealed to all players."
+		"The Envelope Winner chooses another player who must submit their vote first, which is "
+		+ "immediately revealed before other players vote."
 	),
 	"Recount": (
-		"The Envelope Winner gains a one-time ability to overturn a passed crew vote from Vote Results, "
-		+ "sending everyone back to the round lobby and counting it as a failed vote. "
-		+ "Additional instructions are shown only to them."
+		"The Envelope Winner gains a one-time ability to overturn a successful vote. "
+		+ "This counts as a failed vote."
 	),
 	"Cloak": (
-		"The Envelope Winner assigns the Cloak to another player. That player may press K once during a mission "
-		+ "to reduce their strikes by 1; five extra flying guards spawn and the Cloak is spent for the rest of the full game."
+		"The Envelope Winner assigns the Cloak to another player. That player may activate the cloak "
+		+ "once during a mission to reduce their strikes by 1. If they do this, five extra flying guards "
+		+ "immediately spawn throughout the level."
 	),
 	"Mysterious Device": (
 		"The Envelope Winner chooses another player, then chooses whether to increase or decrease "
-		+ "that player's movement speed by 15% for the rest of the full game."
+		+ "that player's movement speed by 15% for the rest of the game."
 	),
 	"Lab Test": (
-		"The Envelope Winner picks a player, who picks another player. "
-		+ "The second pick privately learns whether the first pick is Human or Hybrid."
+		"The Envelope Winner chooses a player. That player must choose another player to reveal "
+		+ "their role to in secret."
 	),
 	"Interrogation": (
-		"The Envelope Winner picks First Pick, who chooses Second Pick from two candidates. "
-		+ "First Pick privately learns whether Second Pick is Human or Hybrid."
+		"The Envelope Winner chooses a player. That player chooses a neighbor and discovers "
+		+ "their role in secret."
 	),
 	"Confide": (
-		"The Envelope Winner picks First Pick, who privately learns whether the Envelope Winner is Human or Hybrid."
+		"The Envelope Winner chooses a player to reveal their role to in secret."
 	),
 }
 ## No Confidence: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for voting order this session).
@@ -475,6 +477,7 @@ func _clear_session_game_stats_for_rematch_local() -> void:
 	full_game_round_activity_history.clear()
 	after_mission_lobby_selected_item = ""
 	full_game_last_mission_envelope_winner_peer_id = 0
+	after_mission_skip_envelope_recap = false
 	_clear_after_mission_envelope_lobby_transient()
 	_clear_after_mission_lab_test_transient()
 	_clear_after_mission_interrogation_transient()
@@ -2584,8 +2587,8 @@ func reset_after_mission_blackmail_for_current_lobby() -> void:
 
 func _blackmail_after_mission_private_message() -> String:
 	return (
-		"Blackmail: You may become Captain before a mission starts. In a future round lobby, use "
-		+ "\"Take the Captain Title\" once — then you are Captain for that round. This ability is then spent."
+		"Blackmail: You may become Captain before a mission starts. "
+		+ "You may only use this ability once."
 	)
 
 
@@ -2746,11 +2749,8 @@ func _grant_full_game_recount_overturn_if_available(holder_peer_id: int) -> void
 
 func _recount_after_mission_private_message() -> String:
 	if full_game_recount_overturn_used:
-		return "Recount: You have already used Overturn Vote. This ability is spent for the rest of the game."
-	return (
-		"Recount: If the crew vote passes, you may overturn it once from Vote Results using "
-		+ "\"Overturn Vote\". Everyone returns to the round lobby and that counts as a failed vote. This ability is then spent."
-	)
+		return "You have already used your one-time ability to overturn a successful vote."
+	return "You gain a one-time ability to overturn a successful vote."
 
 
 func _send_after_mission_recount_private_info_if_active() -> void:
@@ -3105,7 +3105,14 @@ func get_after_mission_item_overview_text(item_name: String) -> String:
 
 
 func get_after_mission_selected_item_overview_text() -> String:
-	return get_after_mission_item_overview_text(after_mission_lobby_selected_item)
+	var overview: String = get_after_mission_item_overview_text(after_mission_lobby_selected_item)
+	if overview.is_empty():
+		return ""
+	var winner_id: int = int(after_mission_lobby_envelope_winner_peer_id)
+	if winner_id == 0:
+		return overview
+	var winner_name: String = get_lobby_player_display_name(winner_id)
+	return overview.replace("The Envelope Winner", winner_name).replace("Envelope Winner", winner_name)
 
 
 func get_after_mission_no_confidence_overview_text() -> String:
@@ -3136,9 +3143,8 @@ func reset_after_mission_mysterious_device_for_current_lobby() -> void:
 
 func _mysterious_device_after_mission_private_message() -> String:
 	return (
-		"Mysterious Device: Choose one other player as First Pick, then choose whether to increase or decrease "
-		+ "their movement speed by 15% for the rest of this full game session. "
-		+ "The Captain cannot continue until both choices are locked in."
+		"Choose another player to receive an increase or decrease to their movement speed "
+		+ "by 15% for the rest of the game."
 	)
 
 
@@ -3377,11 +3383,7 @@ func reset_after_mission_cloak_for_current_lobby() -> void:
 
 
 func _cloak_after_mission_private_message() -> String:
-	return (
-		"Cloak: Choose another player to receive the Cloak. They may press K during a mission once to reduce "
-		+ "their strike count by 1; when they do, five extra flying guards spawn immediately and the Cloak "
-		+ "power is spent for the rest of this full game session. The Captain cannot continue until you choose."
-	)
+	return "Choose another player to receive the Cloak."
 
 
 func _send_after_mission_cloak_private_info_if_active() -> void:
@@ -3646,17 +3648,21 @@ func _sync_after_mission_lab_test_state_to_peer(peer_id: int) -> void:
 func _interrogation_assign_two_distinct_options_excluding(first_peer_id: int) -> bool:
 	after_mission_interrogation_option_a_peer_id = 0
 	after_mission_interrogation_option_b_peer_id = 0
-	var candidates: Array = []
-	for peer_id in get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if pid == int(first_peer_id):
-			continue
-		candidates.append(pid)
-	if candidates.size() < 2:
+	var ordered: Array = get_full_game_ordered_peer_ids()
+	var count: int = ordered.size()
+	if count < 3:
 		return false
-	candidates.shuffle()
-	after_mission_interrogation_option_a_peer_id = int(candidates[0])
-	after_mission_interrogation_option_b_peer_id = int(candidates[1])
+	var index: int = -1
+	for i in count:
+		if int(ordered[i]) == int(first_peer_id):
+			index = i
+			break
+	if index < 0:
+		return false
+	var prev_index: int = (index - 1 + count) % count
+	var next_index: int = (index + 1) % count
+	after_mission_interrogation_option_a_peer_id = int(ordered[prev_index])
+	after_mission_interrogation_option_b_peer_id = int(ordered[next_index])
 	return after_mission_interrogation_option_a_peer_id != after_mission_interrogation_option_b_peer_id
 
 
@@ -3763,7 +3769,7 @@ func _confide_build_reveal_line_for_envelope_winner() -> String:
 	var nm: String = get_lobby_player_display_name(wid)
 	var st: String = get_primary_state_for_peer(wid)
 	var kind: String = "Hybrid" if is_hybrid_primary_state(st) else "Human"
-	return "Confide: the Envelope Winner (%s) is a %s." % [nm, kind]
+	return "Confide: %s is a %s." % [nm, kind]
 
 
 func _broadcast_after_mission_confide_public_state() -> void:
@@ -3961,6 +3967,7 @@ func _submit_after_mission_envelope_winner_as_server(chosen_peer_id: int) -> voi
 			break
 	if not ok:
 		return
+	after_mission_skip_envelope_recap = true
 	after_mission_lobby_envelope_winner_peer_id = int(chosen_peer_id)
 	_broadcast_after_mission_envelope_winner_pick()
 	_try_activate_blackmail_after_envelope_winner_resolved()
@@ -4237,6 +4244,7 @@ func request_after_mission_suppressor_first_pick(chosen_peer_id: int) -> void:
 @rpc("call_local", "reliable")
 func rpc_finalize_after_mission_envelope_lobby(last_mission_envelope_winner_peer_id: int) -> void:
 	full_game_last_mission_envelope_winner_peer_id = int(last_mission_envelope_winner_peer_id)
+	after_mission_skip_envelope_recap = false
 	_clear_after_mission_envelope_lobby_transient()
 	_clear_after_mission_lab_test_transient()
 	_clear_after_mission_interrogation_transient()

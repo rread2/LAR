@@ -1,6 +1,7 @@
 extends Control
 
 @onready var title_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/TitleLabel
+@onready var event_subtitle_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/EventSubtitleLabel
 @onready var mission_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionLabel
 @onready var mission_record_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/MissionRecordLabel
 @onready var captain_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CaptainLabel
@@ -63,11 +64,25 @@ extends Control
 @onready var cloak_confirm_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow/CloakConfirmButton
 @onready var acknowledge_button: Button = $CenterContainer/ScrollContainer/VBoxContainer/AcknowledgeButton
 @onready var status_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/StatusLabel
+@onready var lobby_scroll: ScrollContainer = $CenterContainer/ScrollContainer
+@onready var lobby_vbox: VBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer
+
+var _column_layout: FullGameLobbyColumnLayout
+var _event_actions_section: VBoxContainer
+var _phase_instructions: String = ""
+var _status_instructions: String = ""
 
 
 func _ready() -> void:
 	LobbyUiStyle.apply_fonts(self)
 	MusicManager.stop_ambient()
+	_setup_event_actions_container()
+	_hide_removed_ui_nodes()
+	_column_layout = FullGameLobbyColumnLayout.new()
+	_column_layout.setup_after_mission_three_column(self, lobby_scroll, lobby_vbox)
+	resized.connect(_sync_column_layout)
+	if lobby_scroll != null:
+		lobby_scroll.resized.connect(_sync_column_layout)
 	acknowledge_button.pressed.connect(_on_acknowledge_pressed)
 	lab_test_confirm_button.pressed.connect(_on_lab_test_confirm_pressed)
 	lab_test_player_pick_row.player_selected.connect(_on_lab_test_player_pick_row_player_selected)
@@ -111,6 +126,81 @@ func _ready() -> void:
 		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
 		call_deferred("_maybe_request_envelope_snapshot_if_missing")
 	_refresh_ui()
+	call_deferred("_sync_column_layout")
+
+
+func _sync_column_layout() -> void:
+	if _column_layout != null:
+		_column_layout.sync_viewport()
+
+
+func _setup_event_actions_container() -> void:
+	_event_actions_section = lobby_vbox.get_node_or_null("AfterMissionEventActions") as VBoxContainer
+	if _event_actions_section == null:
+		_event_actions_section = VBoxContainer.new()
+		_event_actions_section.name = "AfterMissionEventActions"
+		lobby_vbox.add_child(_event_actions_section)
+	_event_actions_section.add_theme_constant_override("separation", 8)
+	var sections: Array[VBoxContainer] = [
+		lab_test_section,
+		interrogation_section,
+		confide_section,
+		suppressor_section,
+		no_confidence_section,
+		recount_section,
+		blackmail_section,
+		mysterious_device_section,
+		cloak_section,
+	]
+	for section in sections:
+		if section.get_parent() != _event_actions_section:
+			section.get_parent().remove_child(section)
+			_event_actions_section.add_child(section)
+
+
+func _hide_removed_ui_nodes() -> void:
+	captain_label.visible = false
+	players_label.visible = false
+	envelope_mission_title.visible = false
+	envelope_mission_body.visible = false
+	envelope_winner_line.visible = false
+	after_mission_items_title.visible = false
+	after_mission_selected_label.visible = false
+	after_mission_pool_title.visible = false
+	after_mission_items_body.visible = false
+	for section in _event_actions_section.get_children() if _event_actions_section != null else []:
+		if not (section is VBoxContainer):
+			continue
+		for child in (section as VBoxContainer).get_children():
+			if child is Label and str(child.name).ends_with("Title"):
+				child.visible = false
+
+
+func _set_center_event_overview(text: String) -> void:
+	var parts: PackedStringArray = []
+	for part in [text, _status_instructions, _phase_instructions]:
+		var stripped := str(part).strip_edges()
+		if not stripped.is_empty():
+			parts.append(stripped)
+	var combined := "\n\n".join(parts)
+	after_mission_instructions_label.text = combined
+	after_mission_instructions_label.visible = not combined.is_empty()
+
+
+func _set_center_status(label: Label, text: String) -> void:
+	label.text = ""
+	label.visible = false
+	var trimmed := text.strip_edges()
+	if not trimmed.is_empty():
+		_status_instructions = trimmed
+
+
+func _set_section_instructions(label: Label, text: String) -> void:
+	label.text = ""
+	label.visible = false
+	var trimmed := text.strip_edges()
+	if not trimmed.is_empty():
+		_phase_instructions = trimmed
 
 
 func _on_after_mission_lab_test_updated() -> void:
@@ -162,6 +252,7 @@ func _populate_lab_test_player_pick(exclude_peer_id: int) -> void:
 func _refresh_lab_test_section() -> void:
 	if not _lab_test_section_should_show():
 		lab_test_section.visible = false
+		_set_section_instructions(lab_test_instructions, "")
 		return
 	lab_test_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -173,34 +264,44 @@ func _refresh_lab_test_section() -> void:
 	lab_test_confirm_button.visible = true
 	lab_test_reveal_label.visible = false
 	if phase < 3:
-		lab_test_reveal_label.text = ""
+		_set_center_status(lab_test_reveal_label, "")
 	match phase:
 		1:
 			if local_id == env_w:
-				lab_test_instructions.text = "You are the Envelope Winner. Choose one player, then Confirm."
+				_set_section_instructions(lab_test_instructions,
+					"Choose a player who will reveal their role to someone."
+				)
 				lab_test_pick_row.visible = true
 				_populate_lab_test_player_pick(local_id)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
-				lab_test_instructions.text = "Waiting for %s (Envelope Winner) to choose one player for Lab Test." % wn
+				_set_section_instructions(lab_test_instructions,
+					"Waiting for %s to choose another player for the lab test." % wn
+				)
 		2:
 			if local_id == p1:
-				lab_test_instructions.text = "You were selected. Choose another player, then Confirm."
+				_set_section_instructions(lab_test_instructions,
+					"You were selected. Choose another player to reveal your role to in secret."
+				)
 				lab_test_pick_row.visible = true
 				_populate_lab_test_player_pick(local_id)
 			else:
 				var p1n: String = Lobby.get_lobby_player_display_name(p1)
-				lab_test_instructions.text = "Waiting for %s to choose another player for Lab Test." % p1n
+				_set_section_instructions(lab_test_instructions,
+					"Waiting for %s to choose another player to reveal their role to in secret." % p1n
+				)
 		3:
 			if local_id == p2:
-				lab_test_reveal_label.visible = true
-				var msg: String = Lobby.after_mission_lab_test_reveal_message_local
-				lab_test_reveal_label.text = msg
-				lab_test_instructions.text = "You were chosen as the final subject. The line below is shown only to you."
+				_set_center_status(lab_test_reveal_label, Lobby.after_mission_lab_test_reveal_message_local)
+				_set_section_instructions(lab_test_instructions,
+					"You may say what the lab result is (and lie about it), but may not show your screen to other players."
+				)
 			else:
-				lab_test_instructions.text = "Lab Test is complete. Waiting for the Captain to continue."
+				_set_section_instructions(lab_test_instructions,
+					"The lab test is complete. Waiting for the Captain to continue."
+				)
 		_:
-			lab_test_instructions.text = ""
+			_set_section_instructions(lab_test_instructions,"")
 
 
 func _on_lab_test_confirm_pressed() -> void:
@@ -252,6 +353,7 @@ func _populate_interrogation_two_options() -> void:
 func _refresh_interrogation_section() -> void:
 	if not _interrogation_section_should_show():
 		interrogation_section.visible = false
+		_set_section_instructions(interrogation_instructions, "")
 		return
 	interrogation_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -263,36 +365,46 @@ func _refresh_interrogation_section() -> void:
 	interrogation_confirm_button.visible = true
 	interrogation_reveal_label.visible = false
 	if phase < 3:
-		interrogation_reveal_label.text = ""
+		_set_center_status(interrogation_reveal_label, "")
 	match phase:
 		1:
 			if local_id == env_w:
-				interrogation_instructions.text = "You are the Envelope Winner. Choose First Pick, then Confirm."
+				_set_section_instructions(interrogation_instructions,
+					"You are the Envelope Winner. Choose another player who will see one of their neighbor's roles."
+				)
 				interrogation_pick_row.visible = true
 				_populate_interrogation_all_except(local_id)
 				_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
-				interrogation_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick for Interrogation." % wn
+				_set_section_instructions(interrogation_instructions,
+					"Waiting for %s to choose another player." % wn
+				)
 		2:
 			if local_id == p1:
-				interrogation_instructions.text = "You are First Pick. Choose Second Pick from the two players below, then Confirm."
+				_set_section_instructions(interrogation_instructions,
+					"Choose which neighbor whose role will be secretly revealed to you."
+				)
 				interrogation_pick_row.visible = true
 				_populate_interrogation_two_options()
 				_update_pick_confirm_button(interrogation_player_pick_row, interrogation_confirm_button)
 			else:
 				var p1n: String = Lobby.get_lobby_player_display_name(p1)
-				interrogation_instructions.text = "Waiting for %s (First Pick) to choose Second Pick for Interrogation." % p1n
+				_set_section_instructions(interrogation_instructions,
+					"Waiting for %s to select a neighbor." % p1n
+				)
 		3:
 			if local_id == p1:
-				interrogation_reveal_label.visible = true
-				var msg: String = Lobby.after_mission_interrogation_reveal_message_local
-				interrogation_reveal_label.text = msg
-				interrogation_instructions.text = "You were First Pick. The line below is shown only to you."
+				_set_center_status(interrogation_reveal_label, Lobby.after_mission_interrogation_reveal_message_local)
+				_set_section_instructions(interrogation_instructions,
+					"You may say what the interrogation revealed (and lie about it), but may not show your screen to other players."
+				)
 			else:
-				interrogation_instructions.text = "Interrogation is complete. Waiting for the Captain to continue."
+				_set_section_instructions(interrogation_instructions,
+					"The interrogation is complete. Waiting for the Captain to continue."
+				)
 		_:
-			interrogation_instructions.text = ""
+			_set_section_instructions(interrogation_instructions, "")
 
 
 func _on_interrogation_confirm_pressed() -> void:
@@ -332,6 +444,7 @@ func _populate_confide_all_except(exclude_peer_id: int) -> void:
 func _refresh_confide_section() -> void:
 	if not _confide_section_should_show():
 		confide_section.visible = false
+		_set_section_instructions(confide_instructions, "")
 		return
 	confide_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -342,27 +455,33 @@ func _refresh_confide_section() -> void:
 	confide_confirm_button.visible = true
 	confide_reveal_label.visible = false
 	if phase < 2:
-		confide_reveal_label.text = ""
+		_set_center_status(confide_reveal_label, "")
 	match phase:
 		1:
 			if local_id == env_w:
-				confide_instructions.text = "You are the Envelope Winner. Choose First Pick, then Confirm."
+				_set_section_instructions(confide_instructions,
+					"You are the Envelope Winner. Choose another player to reveal your role to."
+				)
 				confide_pick_row.visible = true
 				_populate_confide_all_except(local_id)
 				_update_pick_confirm_button(confide_player_pick_row, confide_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
-				confide_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick for Confide." % wn
+				_set_section_instructions(confide_instructions,
+					"Waiting for %s to choose another player." % wn
+				)
 		2:
 			if local_id == p1:
-				confide_reveal_label.visible = true
-				var msg: String = Lobby.after_mission_confide_reveal_message_local
-				confide_reveal_label.text = msg
-				confide_instructions.text = "You are First Pick. The line below is shown only to you."
+				_set_center_status(confide_reveal_label, Lobby.after_mission_confide_reveal_message_local)
+				_set_section_instructions(confide_instructions,
+					"You may say what was confided to you (and lie about it), but may not show your screen to other players."
+				)
 			else:
-				confide_instructions.text = "Confide is complete. Waiting for the Captain to continue."
+				_set_section_instructions(confide_instructions,
+					"This event is complete. Waiting for the Captain to continue."
+				)
 		_:
-			confide_instructions.text = ""
+			_set_section_instructions(confide_instructions, "")
 
 
 func _on_confide_confirm_pressed() -> void:
@@ -397,6 +516,7 @@ func _populate_suppressor_all_except(exclude_peer_id: int) -> void:
 func _refresh_suppressor_section() -> void:
 	if not _suppressor_section_should_show():
 		suppressor_section.visible = false
+		_set_section_instructions(suppressor_instructions, "")
 		return
 	suppressor_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -407,22 +527,30 @@ func _refresh_suppressor_section() -> void:
 	match phase:
 		1:
 			if local_id == env_w:
-				suppressor_instructions.text = "You are the Envelope Winner. Choose a player, then Confirm."
+				_set_section_instructions(suppressor_instructions,
+					"You are the Envelope Winner. Choose a player, then Confirm."
+				)
 				suppressor_pick_row.visible = true
 				_populate_suppressor_all_except(local_id)
 				_update_pick_confirm_button(suppressor_player_pick_row, suppressor_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
-				suppressor_instructions.text = "Waiting for %s (Envelope Winner) to choose a player." % wn
+				_set_section_instructions(suppressor_instructions,
+					"Waiting for %s to choose a player." % wn
+				)
 		2:
 			var fp: int = Lobby.after_mission_suppressor_first_peer_id
 			if fp != 0:
 				var fp_name: String = Lobby.get_lobby_player_display_name(fp)
-				suppressor_instructions.text = "%s is Suppressed. Waiting for the Captain to continue." % fp_name
+				_set_section_instructions(suppressor_instructions,
+					"%s is Suppressed. Waiting for the Captain to continue." % fp_name
+				)
 			else:
-				suppressor_instructions.text = "Suppressor choice is set. Waiting for the Captain to continue."
+				_set_section_instructions(suppressor_instructions,
+					"Suppressor choice is set. Waiting for the Captain to continue."
+				)
 		_:
-			suppressor_instructions.text = ""
+			_set_section_instructions(suppressor_instructions, "")
 
 
 func _on_suppressor_confirm_pressed() -> void:
@@ -457,6 +585,7 @@ func _populate_no_confidence_all_except(exclude_peer_id: int) -> void:
 func _refresh_no_confidence_section() -> void:
 	if not _no_confidence_section_should_show():
 		no_confidence_section.visible = false
+		_set_section_instructions(no_confidence_instructions, "")
 		return
 	no_confidence_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -467,22 +596,30 @@ func _refresh_no_confidence_section() -> void:
 	match phase:
 		1:
 			if local_id == env_w:
-				no_confidence_instructions.text = "You are the Envelope Winner. Choose who will be First Pick, then Confirm."
+				_set_section_instructions(no_confidence_instructions,
+					"You are the Envelope Winner. Choose who must vote first for the rest of the game."
+				)
 				no_confidence_pick_row.visible = true
 				_populate_no_confidence_all_except(local_id)
 				_update_pick_confirm_button(no_confidence_player_pick_row, no_confidence_confirm_button)
 			else:
 				var wn: String = Lobby.get_lobby_player_display_name(env_w)
-				no_confidence_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick." % wn
+				_set_section_instructions(no_confidence_instructions,
+					"Waiting for %s to choose the player." % wn
+				)
 		2:
 			var fp: int = Lobby.after_mission_no_confidence_first_peer_id
 			if fp != 0:
 				var fp_name: String = Lobby.get_lobby_player_display_name(fp)
-				no_confidence_instructions.text = "%s is First Pick. Waiting for the Captain to continue." % fp_name
+				_set_section_instructions(no_confidence_instructions,
+					"%s was chosen to vote first. Waiting for the Captain to continue." % fp_name
+				)
 			else:
-				no_confidence_instructions.text = "First Pick is set. Waiting for the Captain to continue."
+				_set_section_instructions(no_confidence_instructions,
+					"A player was chosen to vote first. Waiting for the Captain to continue."
+				)
 		_:
-			no_confidence_instructions.text = ""
+			_set_section_instructions(no_confidence_instructions, "")
 
 
 func _on_no_confidence_confirm_pressed() -> void:
@@ -513,18 +650,15 @@ func _refresh_recount_section() -> void:
 	if not _recount_section_should_show():
 		recount_section.visible = false
 		return
-	recount_section.visible = true
+	recount_section.visible = false
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var env_w: int = Lobby.after_mission_lobby_envelope_winner_peer_id
 	if local_id == env_w:
 		var msg: String = Lobby.after_mission_recount_private_info_local.strip_edges()
 		if msg.is_empty():
-			recount_body.text = "You are the Envelope Winner. A private Recount instruction will appear here."
+			_set_center_status(recount_body, "You gain a one-time ability to overturn a successful vote.")
 		else:
-			recount_body.text = msg
-	else:
-		var wn: String = Lobby.get_lobby_player_display_name(env_w)
-		recount_body.text = "Waiting for %s (Envelope Winner) to finish Recount." % wn
+			_set_center_status(recount_body, msg)
 
 
 func _on_after_mission_blackmail_updated() -> void:
@@ -547,18 +681,18 @@ func _refresh_blackmail_section() -> void:
 	if not _blackmail_section_should_show():
 		blackmail_section.visible = false
 		return
-	blackmail_section.visible = true
+	blackmail_section.visible = false
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var env_w: int = Lobby.after_mission_lobby_envelope_winner_peer_id
 	if local_id == env_w:
 		var msg: String = Lobby.after_mission_blackmail_private_info_local.strip_edges()
 		if msg.is_empty():
-			blackmail_body.text = "You are the Envelope Winner. A private Blackmail instruction will appear here."
+			_set_center_status(
+				blackmail_body,
+				"Blackmail: You may become Captain before a mission starts. You may only use this ability once."
+			)
 		else:
-			blackmail_body.text = msg
-	else:
-		var wn: String = Lobby.get_lobby_player_display_name(env_w)
-		blackmail_body.text = "Waiting for %s (Envelope Winner) to finish Blackmail." % wn
+			_set_center_status(blackmail_body, msg)
 
 
 func _mysterious_device_section_should_show() -> bool:
@@ -573,6 +707,7 @@ func _populate_mysterious_device_player_pick(exclude_peer_id: int) -> void:
 func _refresh_mysterious_device_section() -> void:
 	if not _mysterious_device_section_should_show():
 		mysterious_device_section.visible = false
+		_set_section_instructions(mysterious_device_instructions, "")
 		return
 	mysterious_device_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -583,50 +718,52 @@ func _refresh_mysterious_device_section() -> void:
 	mysterious_device_pick_row.visible = false
 	mysterious_device_direction_row.visible = false
 	mysterious_device_confirm_button.visible = true
-	mysterious_device_body.visible = true
+	mysterious_device_body.visible = false
 	if local_id == env_w:
 		var priv: String = Lobby.after_mission_mysterious_device_private_info_local.strip_edges()
 		if priv.is_empty():
-			mysterious_device_body.text = "You are the Envelope Winner. A private Mysterious Device instruction will appear here."
+			_set_center_status(
+				mysterious_device_body,
+				"Choose another player to receive an increase or decrease to their movement speed by 15% for the rest of the game."
+			)
 		else:
-			mysterious_device_body.text = priv
+			_set_center_status(mysterious_device_body, priv)
 	else:
-		var wn: String = Lobby.get_lobby_player_display_name(env_w)
-		mysterious_device_body.text = "Waiting for %s (Envelope Winner) to finish Mysterious Device." % wn
+		_set_center_status(mysterious_device_body, "")
 	match phase:
 		1:
 			if local_id == env_w:
-				mysterious_device_instructions.text = "Choose another player as First Pick, then Confirm."
+				_set_section_instructions(mysterious_device_instructions, "")
 				mysterious_device_pick_row.visible = true
 				_populate_mysterious_device_player_pick(local_id)
 			else:
 				var wn2: String = Lobby.get_lobby_player_display_name(env_w)
-				mysterious_device_instructions.text = "Waiting for %s (Envelope Winner) to choose First Pick." % wn2
-		2:
-			var fpn: String = Lobby.get_lobby_player_display_name(fp)
-			if local_id == env_w:
-				mysterious_device_instructions.text = (
-					"First Pick is %s. Choose whether to increase or decrease their movement speed by 15%% for the rest of this full game."
-					% fpn
+				_set_section_instructions(mysterious_device_instructions,
+					"Waiting for %s to assign the Mysterious Device." % wn2
 				)
+		2:
+			if local_id == env_w:
+				_set_section_instructions(mysterious_device_instructions, "Increase or Decrease?")
 				mysterious_device_direction_row.visible = true
 			else:
-				mysterious_device_instructions.text = "Waiting for %s to choose increase or decrease for %s." % [
-					Lobby.get_lobby_player_display_name(env_w),
-					fpn,
-				]
+				var wn3: String = Lobby.get_lobby_player_display_name(env_w)
+				_set_section_instructions(mysterious_device_instructions,
+					"Waiting for %s to assign the Mysterious Device." % wn3
+				)
 		3:
 			var dir_word: String = "increased" if od == 1 else "decreased"
 			if fp != 0:
 				var fpn3: String = Lobby.get_lobby_player_display_name(fp)
-				mysterious_device_instructions.text = (
-					"Mysterious Device: %s's movement speed was %s by 15%% for the rest of this full game."
+				_set_section_instructions(mysterious_device_instructions,
+					"%s's movement speed was %s by 15%% for the rest of the game."
 					% [fpn3, dir_word]
 				)
 			else:
-				mysterious_device_instructions.text = "Mysterious Device is complete. Waiting for the Captain to continue."
+				_set_section_instructions(mysterious_device_instructions,
+					"The Mysterious Device has been assigned."
+				)
 		_:
-			mysterious_device_instructions.text = ""
+			_set_section_instructions(mysterious_device_instructions, "")
 
 
 func _on_mysterious_device_confirm_pressed() -> void:
@@ -683,6 +820,7 @@ func _populate_cloak_player_pick(exclude_peer_id: int) -> void:
 func _refresh_cloak_section() -> void:
 	if not _cloak_section_should_show():
 		cloak_section.visible = false
+		_set_section_instructions(cloak_instructions, "")
 		return
 	cloak_section.visible = true
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
@@ -691,33 +829,38 @@ func _refresh_cloak_section() -> void:
 	var fp: int = Lobby.after_mission_cloak_first_peer_id
 	cloak_pick_row.visible = false
 	cloak_confirm_button.visible = true
-	cloak_body.visible = true
+	cloak_body.visible = false
 	if local_id == env_w:
 		var priv: String = Lobby.after_mission_cloak_private_info_local.strip_edges()
 		if priv.is_empty():
-			cloak_body.text = "You are the Envelope Winner. A private Cloak instruction will appear here."
+			_set_center_status(cloak_body, "Choose another player to receive the Cloak.")
 		else:
-			cloak_body.text = priv
+			_set_center_status(cloak_body, priv)
 	else:
-		var wn: String = Lobby.get_lobby_player_display_name(env_w)
-		cloak_body.text = "Waiting for %s (Envelope Winner) to finish Cloak." % wn
+		_set_center_status(cloak_body, "")
 	match phase:
 		1:
 			if local_id == env_w:
-				cloak_instructions.text = "Choose another player to receive the Cloak, then Confirm."
+				_set_section_instructions(cloak_instructions, "")
 				cloak_pick_row.visible = true
 				_populate_cloak_player_pick(local_id)
 			else:
 				var wn2: String = Lobby.get_lobby_player_display_name(env_w)
-				cloak_instructions.text = "Waiting for %s (Envelope Winner) to assign the Cloak." % wn2
+				_set_section_instructions(cloak_instructions,
+					"Waiting for %s to assign the Cloak." % wn2
+				)
 		2:
 			if fp != 0:
 				var fpn: String = Lobby.get_lobby_player_display_name(fp)
-				cloak_instructions.text = "%s has the Cloak. Waiting for the Captain to continue." % fpn
+				_set_section_instructions(cloak_instructions,
+					"The cloak has been given to %s." % fpn
+				)
 			else:
-				cloak_instructions.text = "Cloak assignment is complete. Waiting for the Captain to continue."
+				_set_section_instructions(cloak_instructions,
+					"The cloak has been assigned."
+				)
 		_:
-			cloak_instructions.text = ""
+			_set_section_instructions(cloak_instructions, "")
 
 
 func _on_cloak_confirm_pressed() -> void:
@@ -748,21 +891,25 @@ func _maybe_request_envelope_snapshot_if_missing() -> void:
 
 
 func _refresh_ui() -> void:
-	title_label.text = "After Mission"
+	_phase_instructions = ""
+	_status_instructions = ""
+	var round_num: int = Lobby.full_game_rounds_completed + 1
+	title_label.text = "Round %d - Post Mission" % round_num
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
-	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	players_label.text = "Players:"
-	var captain_name: String = "Unassigned"
-	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):
-		var captain_info: Dictionary = Lobby.players[Lobby.captain_peer_id] if Lobby.players[Lobby.captain_peer_id] is Dictionary else {}
-		captain_name = str(captain_info.get("name", "")).strip_edges()
-		if captain_name.is_empty():
-			captain_name = "Player %d" % Lobby.captain_peer_id
-	captain_label.text = "Captain: %s" % captain_name
+	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [
+		Lobby.missions_passed_count,
+		Lobby.missions_failed_count,
+	]
 	if player_order_ring != null:
-		player_order_ring.refresh()
-	_refresh_envelope_mission_section()
-	_refresh_after_mission_items()
+		player_order_ring.refresh(
+			false,
+			false,
+			false,
+			FullGamePlayerOrderRing.VOTE_LABEL_NONE,
+			false,
+			{},
+			false
+		)
 	_refresh_lab_test_section()
 	_refresh_interrogation_section()
 	_refresh_confide_section()
@@ -772,8 +919,10 @@ func _refresh_ui() -> void:
 	_refresh_blackmail_section()
 	_refresh_mysterious_device_section()
 	_refresh_cloak_section()
+	_refresh_after_mission_items()
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_is_captain: bool = Lobby.is_captain_peer(local_id)
+	acknowledge_button.text = "Continue to round lobby"
 	acknowledge_button.visible = local_is_captain
 	var can_continue: bool = Lobby.after_mission_lobby_captain_can_continue()
 	acknowledge_button.disabled = local_is_captain and not can_continue
@@ -781,67 +930,31 @@ func _refresh_ui() -> void:
 		if can_continue:
 			status_label.text = "Continue to the round lobby when ready."
 		else:
-			status_label.text = "Resolve the open items above before continuing."
+			status_label.text = "Resolve the open items before continuing."
 	else:
 		status_label.text = "Waiting for the Captain to continue."
-
-
-func _refresh_envelope_mission_section() -> void:
-	var eff: Dictionary = Lobby.after_mission_lobby_envelope_effective_by_peer
-	var has_data: bool = not eff.is_empty()
-	envelope_mission_title.visible = has_data
-	envelope_mission_body.visible = has_data
-	envelope_winner_line.visible = false
-	if not has_data:
-		return
-	var lines: Array[String] = []
-	for peer_id in Lobby.get_full_game_ordered_peer_ids():
-		var pid: int = int(peer_id)
-		if not eff.has(pid):
-			continue
-		var nm: String = Lobby.get_lobby_player_display_name(pid)
-		lines.append("%s: %d" % [nm, int(eff[pid])])
-	envelope_mission_body.text = "\n".join(lines)
-	var winner_id: int = Lobby.after_mission_lobby_envelope_winner_peer_id
-	if winner_id != 0:
-		envelope_winner_line.visible = true
-		var nm: String = Lobby.get_lobby_player_display_name(int(winner_id))
-		envelope_winner_line.text = "Envelope Winner: %s" % nm
+	call_deferred("_sync_column_layout")
 
 
 func _refresh_after_mission_items() -> void:
 	var n: int = Lobby.get_session_participant_count()
 	var show_items: bool = n >= 5 and n <= 10
-	after_mission_items_title.visible = show_items
-	after_mission_selected_label.visible = show_items
-	after_mission_instructions_label.visible = show_items
-	after_mission_pool_title.visible = show_items
-	after_mission_items_body.visible = show_items
-	if not show_items:
-		return
 	var selected: String = str(Lobby.after_mission_lobby_selected_item).strip_edges()
-	if selected.is_empty():
-		after_mission_items_title.text = "Events"
-		after_mission_selected_label.text = ""
-		after_mission_instructions_label.text = "No event was selected for this visit."
-		after_mission_pool_title.visible = false
-		after_mission_items_body.text = ""
-		return
-	after_mission_items_title.text = "Tonight's event"
-	after_mission_selected_label.text = "► %s ◄" % selected
-	var overview: String = Lobby.get_after_mission_selected_item_overview_text()
-	after_mission_instructions_label.text = overview
-	after_mission_instructions_label.visible = not overview.is_empty()
-	var pool: PackedStringArray = Lobby.get_after_mission_item_pool_for_player_count(n)
-	if pool.is_empty():
-		after_mission_pool_title.visible = false
-		after_mission_items_body.text = ""
+	var winner_id: int = Lobby.after_mission_lobby_envelope_winner_peer_id
+	if show_items and winner_id != 0 and not selected.is_empty():
+		var winner_name: String = Lobby.get_lobby_player_display_name(winner_id)
+		event_subtitle_label.text = "%s - %s" % [winner_name, selected]
+		event_subtitle_label.visible = true
 	else:
-		after_mission_pool_title.visible = true
-		var lines: Array[String] = []
-		for item_name in pool:
-			lines.append("  %s" % item_name)
-		after_mission_items_body.text = "\n".join(lines)
+		event_subtitle_label.text = ""
+		event_subtitle_label.visible = false
+	if not show_items or selected.is_empty():
+		_set_center_event_overview(
+			"No event was selected for this visit." if show_items else ""
+		)
+		return
+	var overview: String = Lobby.get_after_mission_selected_item_overview_text()
+	_set_center_event_overview(overview)
 
 
 func _on_acknowledge_pressed() -> void:

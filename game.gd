@@ -15,7 +15,7 @@ extends Node2D
 @onready var camera: Camera2D = $Camera2D
 @onready var mission_label: Label = $GameUI/TopLeft/MissionLabel
 @onready var duty_state_label: Label = $GameUI/TopLeft/DutyStateLabel
-@onready var strikes_label: Label = $GameUI/TopLeft/StrikesLabel
+@onready var strikes_label: Label = $GameUI/StrikesLabel
 @onready var briefcase_label: Label = $GameUI/TopLeft/BriefcaseLabel
 @onready var status_label: Label = $GameUI/TopLeft/StatusLabel
 @onready var top_left_ui: Control = $GameUI/TopLeft
@@ -26,7 +26,7 @@ extends Node2D
 @onready var controls_list_label: Label = $GameUI/BottomRight/ControlsListLabel
 @onready var joystick_toggle_button: Button = $ControlSchemeLayer/MidRight/JoystickToggleButton
 @onready var center_status: Label = $GameUI/CenterStatus
-@onready var mission_objective_label: Label = $GameUI/MissionObjectiveLabel
+@onready var mission_objective_label: Label = $GameUI/TopCenter/MissionObjectiveLabel
 @onready var end_summary_backdrop: ColorRect = $EndSummaryLayer/Backdrop
 @onready var end_summary_panel: PanelContainer = $EndSummaryLayer/Panel
 @onready var end_summary_title_label: Label = $EndSummaryLayer/Panel/VBox/ResultTitleLabel
@@ -575,7 +575,7 @@ func _build_mobile_action_specs() -> Array:
 				"hold": false,
 			})
 	if Lobby.selected_mission_uses_briefcase() and not _local_player_views_sidescroll():
-		specs.append({"action": "transfer_briefcase", "label": "DROP", "hold": false})
+		specs.append({"action": "transfer_briefcase", "label": "DROP BRIEFCASE", "hold": false})
 	return specs
 
 
@@ -3623,59 +3623,30 @@ func _update_ui() -> void:
 	if duty_state_label:
 		duty_state_label.text = "State: %s" % local_state_name
 	_refresh_mission_objective_label(local_id, local_player, local_state_name)
+	_refresh_strikes_label(local_player)
 	if _is_mission_sidescroll():
 		if _endurance_bar:
 			_endurance_bar.visible = false
 		if _endurance_label:
 			_endurance_label.visible = false
-		if local_player and local_player.get("strikes") != null:
-			var max_s_m4: int = 3
-			if local_player.get("elimination_strike_threshold") != null:
-				max_s_m4 = local_player.elimination_strike_threshold
-			if strikes_label:
-				strikes_label.text = (
-					"Strikes: %d/%d · Arrows move · Space jump · Up/Down ladders"
-					% [local_player.strikes, max_s_m4]
-				)
-			if local_player.get("eliminated") and local_player.eliminated:
-				status_label.text = "Eliminated"
-				status_label.show()
-			else:
-				status_label.text = ""
-				status_label.hide()
+		if local_player and local_player.get("eliminated") and local_player.eliminated:
+			status_label.text = "Eliminated"
+			status_label.show()
 		else:
-			if strikes_label:
-				strikes_label.text = "Strikes: 0/3 · Arrows move · Space jump · Up/Down ladders"
+			status_label.text = ""
 			status_label.hide()
 	elif _uses_manhole_sidescroll() and _local_player_in_manhole_sidescroll():
 		if _endurance_bar:
 			_endurance_bar.visible = false
 		if _endurance_label:
 			_endurance_label.visible = false
-		if local_player and local_player.get("strikes") != null:
-			var max_s_mh: int = 3
-			if local_player.get("elimination_strike_threshold") != null:
-				max_s_mh = local_player.elimination_strike_threshold
-			if strikes_label:
-				strikes_label.text = (
-					"Manhole tunnel · Strikes: %d/%d · Arrows · Space jump · Up/Down ladders"
-					% [local_player.strikes, max_s_mh]
-				)
-			if local_player.get("eliminated") and local_player.eliminated:
-				status_label.text = "Eliminated"
-				status_label.show()
-			else:
-				status_label.text = ""
-				status_label.hide()
+		if local_player and local_player.get("eliminated") and local_player.eliminated:
+			status_label.text = "Eliminated"
+			status_label.show()
 		else:
-			if strikes_label:
-				strikes_label.text = "Manhole tunnel · Arrows · Space jump · Up/Down ladders"
+			status_label.text = ""
 			status_label.hide()
 	elif local_player and local_player.get("strikes") != null:
-		var max_s: int = 3
-		if local_player.get("elimination_strike_threshold") != null:
-			max_s = local_player.elimination_strike_threshold
-		strikes_label.text = "Strikes: %d/%d" % [local_player.strikes, max_s]
 		if local_player.get("eliminated") and local_player.eliminated:
 			status_label.text = "Eliminated"
 			status_label.show()
@@ -3683,7 +3654,6 @@ func _update_ui() -> void:
 			status_label.text = ""
 			status_label.hide()
 	else:
-		strikes_label.text = "Strikes: 0/3"
 		status_label.hide()
 	if not _is_mission_sidescroll() and not _local_player_in_manhole_sidescroll() and _endurance_bar and _endurance_label and local_player:
 		var endurance_ratio: float = local_player.get("sprint_endurance_ratio")
@@ -3699,12 +3669,13 @@ func _update_ui() -> void:
 
 	if Lobby.selected_mission_uses_briefcase():
 		if local_id == _briefcase_carrier_peer_id:
-			briefcase_label.text = "Carrying briefcase. Press F to drop."
+			briefcase_label.hide()
 		elif _briefcase_carrier_peer_id == BRIEFCASE_DROPPED_CARRIER_ID:
 			briefcase_label.text = "Briefcase dropped. Touch it to pick it up."
+			briefcase_label.show()
 		else:
 			briefcase_label.text = ""
-		briefcase_label.show()
+			briefcase_label.hide()
 	else:
 		briefcase_label.hide()
 
@@ -3728,6 +3699,25 @@ func _refresh_mission_objective_label(
 	else:
 		mission_objective_label.text = MISSION_OBJECTIVE_ACTIVE_TEXT
 	mission_objective_label.show()
+
+
+func _refresh_strikes_label(local_player: Node) -> void:
+	if strikes_label == null:
+		return
+	var hide := not _game_started or _game_won or _game_failed or _mission_loading_visible
+	if end_summary_panel != null and end_summary_panel.visible:
+		hide = true
+	if hide:
+		strikes_label.hide()
+		return
+	var max_s: int = 3
+	if local_player != null and local_player.get("elimination_strike_threshold") != null:
+		max_s = int(local_player.elimination_strike_threshold)
+	if local_player != null and local_player.get("strikes") != null:
+		strikes_label.text = "Strikes: %d/%d" % [int(local_player.strikes), max_s]
+	else:
+		strikes_label.text = "Strikes: 0/%d" % max_s
+	strikes_label.show()
 
 
 func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String:
@@ -4907,6 +4897,19 @@ func _on_lobby_after_mission_envelope_updated_for_end_summary() -> void:
 	call_deferred("_refresh_end_summary_envelope_tie_ui")
 	call_deferred("_refresh_end_summary_continue_button_visibility")
 	call_deferred("_refresh_end_summary_continue_button_state")
+	call_deferred("_try_auto_continue_after_envelope_tie_resolved")
+
+
+func _try_auto_continue_after_envelope_tie_resolved() -> void:
+	if not multiplayer.is_server():
+		return
+	if end_summary_panel == null or not end_summary_panel.visible:
+		return
+	if not Lobby.after_mission_skip_envelope_recap:
+		return
+	if not Lobby.after_mission_envelope_can_captain_continue():
+		return
+	_server_handle_end_summary_continue()
 
 
 func _peer_shows_eliminated_on_end_summary(pid: int) -> bool:
@@ -5106,30 +5109,34 @@ func _on_end_summary_continue_pressed() -> void:
 		_return_to_lobby(false)
 		return
 	if mp.is_server():
-		if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
-			Lobby.reveal_primary_states_for_results()
-			Lobby.load_game.rpc("res://final_results_lobby.tscn")
-			return
-		if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
-			Lobby.reveal_primary_states_for_results()
-			Lobby.load_game.rpc("res://humans_win_lobby.tscn")
-			return
-		if (
-			not Lobby.single_mission_mode
-			and not _game_won
-			and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
-		):
-			Lobby.reveal_primary_states_for_results()
-			Lobby.load_game.rpc("res://humans_win_lobby.tscn")
-			return
-		if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
-			Lobby.load_game.rpc("res://last_chance_lobby.tscn")
-			return
-		if not Lobby.single_mission_mode and not Lobby.after_mission_envelope_can_captain_continue():
-			return
-		_server_route_after_mission_envelope_summary()
+		_server_handle_end_summary_continue()
 	else:
 		request_continue_to_lobby.rpc_id(1)
+
+
+func _server_handle_end_summary_continue() -> void:
+	if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://final_results_lobby.tscn")
+		return
+	if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+		return
+	if (
+		not Lobby.single_mission_mode
+		and not _game_won
+		and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
+	):
+		Lobby.reveal_primary_states_for_results()
+		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
+		return
+	if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
+		Lobby.load_game.rpc("res://last_chance_lobby.tscn")
+		return
+	if not Lobby.single_mission_mode and not Lobby.after_mission_envelope_can_captain_continue():
+		return
+	_server_route_after_mission_envelope_summary()
 
 
 @rpc("any_peer", "reliable")

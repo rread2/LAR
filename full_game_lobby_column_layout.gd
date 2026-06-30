@@ -61,6 +61,21 @@ const VOTE_RESULTS_LOBBY_THREE_RIGHT_NODES: PackedStringArray = [
 	"AcknowledgeButton",
 	"StatusLabel",
 ]
+const AFTER_MISSION_LOBBY_THREE_LEFT_NODES: PackedStringArray = [
+	"MissionRecordLabel",
+	"MissionLabel",
+	"RoundActivityChart",
+]
+const AFTER_MISSION_LOBBY_CENTER_TOP_NODES: PackedStringArray = ["AfterMissionInstructionsLabel"]
+const AFTER_MISSION_LOBBY_THREE_RIGHT_NODES: PackedStringArray = [
+	"AfterMissionEventActions",
+	"AcknowledgeButton",
+	"StatusLabel",
+]
+const EVENT_SUBTITLE_LABEL := "EventSubtitleLabel"
+const AFTER_MISSION_RIGHT_COL_MAX_W := 168.0
+const AFTER_MISSION_RIGHT_BTN_HEIGHT_FRAC := 0.055
+const AFTER_MISSION_PICK_BUBBLE_MAX := 40.0
 const FULL_GAME_TITLE_TO_COLUMNS_GAP_FRAC := 0.045
 const LEFT_TOP_SPACER := "LobbyLeftTopSpacer"
 const LEFT_CONTENT := "LobbyLeftContent"
@@ -93,6 +108,7 @@ var _center_top_nodes: PackedStringArray = PackedStringArray()
 var _right_nodes: PackedStringArray = PackedStringArray()
 var _footer_nodes: PackedStringArray = PackedStringArray()
 var _three_column_mode: bool = false
+var _after_mission_ring_only: bool = false
 var _applied: bool = false
 
 
@@ -140,6 +156,19 @@ func setup_vote_results_three_column(root: Control, scroll: ScrollContainer, vbo
 		VOTE_RESULTS_LOBBY_THREE_RIGHT_NODES,
 		LOBBY_THREE_FOOTER_NODES,
 		VOTE_RESULTS_LOBBY_THREE_CENTER_TOP_NODES
+	)
+
+
+func setup_after_mission_three_column(root: Control, scroll: ScrollContainer, vbox: VBoxContainer) -> void:
+	_after_mission_ring_only = true
+	setup_three_column(
+		root,
+		scroll,
+		vbox,
+		AFTER_MISSION_LOBBY_THREE_LEFT_NODES,
+		AFTER_MISSION_LOBBY_THREE_RIGHT_NODES,
+		LOBBY_THREE_FOOTER_NODES,
+		AFTER_MISSION_LOBBY_CENTER_TOP_NODES
 	)
 
 
@@ -243,6 +272,14 @@ func _ensure_round_title_spacing() -> void:
 	var insert_idx := 1
 	if _vbox.get_node_or_null("TitleLabel") == null:
 		insert_idx = 0
+	var event_subtitle := _vbox.get_node_or_null(EVENT_SUBTITLE_LABEL) as Control
+	if event_subtitle != null:
+		if event_subtitle.get_parent() != _vbox:
+			if event_subtitle.get_parent() != null:
+				event_subtitle.get_parent().remove_child(event_subtitle)
+			_vbox.add_child(event_subtitle)
+		_vbox.move_child(event_subtitle, insert_idx)
+		insert_idx += 1
 	var active_roles := _vbox.get_node_or_null(ACTIVE_ROLES_LABEL) as Control
 	if active_roles != null:
 		if active_roles.get_parent() != _vbox:
@@ -322,7 +359,8 @@ func _reparent_three_columns() -> void:
 	_ensure_center_ring_host()
 	_reparent_to_column(_left_nodes, _left_content)
 	_reparent_to_column(_center_top_nodes, _center_column)
-	_reparent_to_column(LOBBY_PLAYERS_LABEL_NODES, _center_column)
+	if not _after_mission_ring_only:
+		_reparent_to_column(LOBBY_PLAYERS_LABEL_NODES, _center_column)
 	var ring := _ui_node("PlayerOrderRing")
 	if ring != null and is_instance_valid(_center_ring_host):
 		if ring.get_parent() != _center_ring_host:
@@ -332,8 +370,9 @@ func _reparent_three_columns() -> void:
 		ring.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		ring.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_reparent_to_column(_right_nodes, _right_column)
-	_reparent_to_column(_center_briefcase_nodes(), _center_column)
-	_reparent_to_column(LOBBY_CENTER_BOTTOM_NODES, _center_column)
+	if not _after_mission_ring_only:
+		_reparent_to_column(_center_briefcase_nodes(), _center_column)
+		_reparent_to_column(LOBBY_CENTER_BOTTOM_NODES, _center_column)
 	for node_name in _footer_nodes:
 		var control: Control = _ui_node(node_name)
 		if control == null or control.get_parent() == _vbox:
@@ -403,13 +442,16 @@ func _ensure_center_ring_host() -> void:
 	_center_ring_host.size_flags_stretch_ratio = 1.0
 	var center_order: PackedStringArray = PackedStringArray()
 	center_order.append_array(_center_top_nodes)
-	center_order.append_array([
-		"PlayersLabel",
-		CENTER_RING_HOST,
-		"BriefcaseCarrierLabel",
-		"BriefcaseCarrierPickRow",
-		"FailedVotesLabel",
-	])
+	if _after_mission_ring_only:
+		center_order.append(CENTER_RING_HOST)
+	else:
+		center_order.append_array([
+			"PlayersLabel",
+			CENTER_RING_HOST,
+			"BriefcaseCarrierLabel",
+			"BriefcaseCarrierPickRow",
+			"FailedVotesLabel",
+		])
 	var target_idx := 0
 	for node_name in center_order:
 		var node := _center_column.get_node_or_null(node_name) as Control
@@ -467,6 +509,13 @@ func _sync_three_column_viewport() -> void:
 		active_roles.add_theme_font_size_override(
 			"font_size", int(clampf(vp.y * 0.032, 12.0, 20.0))
 		)
+	var event_subtitle := _vbox.get_node_or_null(EVENT_SUBTITLE_LABEL) as Label
+	if event_subtitle != null and event_subtitle.visible:
+		event_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		event_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		event_subtitle.add_theme_font_size_override(
+			"font_size", int(clampf(vp.y * 0.034, 13.0, 22.0))
+		)
 	var title_spacer := _vbox.get_node_or_null(ROUND_TITLE_BOTTOM_SPACER) as Control
 	if title_spacer != null:
 		title_spacer.custom_minimum_size = Vector2(0.0, clampf(vp.y * FULL_GAME_TITLE_TO_COLUMNS_GAP_FRAC, 18.0, 56.0))
@@ -479,6 +528,8 @@ func _sync_three_column_viewport() -> void:
 	if is_instance_valid(_center_column):
 		_center_column.add_theme_constant_override("separation", CONTROL_SEPARATION)
 		_apply_three_column_sizes(_center_column, center_w, vp.y, label_font, true)
+		if _after_mission_ring_only:
+			_apply_after_mission_center_layout(_center_column, center_w, vp.y)
 		if is_instance_valid(_center_ring_host):
 			_center_ring_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			_center_ring_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -497,7 +548,12 @@ func _sync_three_column_viewport() -> void:
 				VOTING_LOBBY_RIGHT_COL_SEP_MAX
 			))
 		_right_column.add_theme_constant_override("separation", right_sep)
-		_apply_three_column_sizes(_right_column, side_w, vp.y, label_font, false)
+		var right_col_w := side_w
+		if _after_mission_ring_only:
+			right_col_w = minf(side_w, AFTER_MISSION_RIGHT_COL_MAX_W)
+		_apply_three_column_sizes(_right_column, right_col_w, vp.y, label_font, false)
+		if _after_mission_ring_only:
+			_right_column.alignment = BoxContainer.ALIGNMENT_CENTER
 	_clamp_round_activity_chart(side_w, label_font, vp.y)
 
 
@@ -557,6 +613,24 @@ func _apply_three_column_sizes(
 			outcome.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			outcome.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 			continue
+		if is_center and _after_mission_ring_only and control.name == "AfterMissionInstructionsLabel" and control is Label:
+			var overview := control as Label
+			overview.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			overview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			overview.add_theme_font_size_override("font_size", label_font)
+			overview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			overview.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			overview.custom_minimum_size.x = col_w * 0.94
+			continue
+		if not is_center and _after_mission_ring_only and control.name == "StatusLabel" and control is Label:
+			var status := control as Label
+			status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			status.add_theme_font_size_override("font_size", label_font)
+			status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			status.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			status.custom_minimum_size.x = col_w * 0.94
+			continue
 		if control is Label:
 			var label := control as Label
 			label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -567,9 +641,14 @@ func _apply_three_column_sizes(
 		elif control.name == "SubmitVoteButton" or control.name == "UndoVoteButton":
 			if control is Button:
 				_apply_voting_submit_undo_button(control as Button, col_w, vp_h)
-		elif control.name == "StartMissionButton":
+		elif control.name == "StartMissionButton" or control.name == "AcknowledgeButton":
 			if control is Button:
 				_apply_square_action_button(control as Button, col_w, vp_h)
+		elif control.name == "AfterMissionEventActions" and control is VBoxContainer:
+			if _after_mission_ring_only:
+				_apply_after_mission_event_actions(control as VBoxContainer, col_w, vp_h, label_font)
+			else:
+				_apply_after_mission_event_actions_legacy(control as VBoxContainer, col_w, vp_h, label_font)
 		elif control is Button:
 			control.custom_minimum_size = Vector2(col_w * 0.88, clampf(vp_h * 0.08, ROW_HEIGHT_MIN, ROW_HEIGHT_MAX))
 			control.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -590,6 +669,117 @@ func _apply_three_column_sizes(
 			control.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		elif is_center:
 			control.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+
+
+func _apply_after_mission_center_layout(center_column: VBoxContainer, center_w: float, vp_h: float) -> void:
+	if center_column == null:
+		return
+	center_column.alignment = BoxContainer.ALIGNMENT_CENTER
+	var overview := center_column.get_node_or_null("AfterMissionInstructionsLabel") as Label
+	if overview != null:
+		overview.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		overview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		overview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		overview.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		overview.add_theme_font_size_override(
+			"font_size", int(clampf(vp_h * 0.026, 11.0, 15.0))
+		)
+		overview.custom_minimum_size = Vector2(center_w * 0.94, 0.0)
+
+
+func _apply_after_mission_event_actions(actions: VBoxContainer, col_w: float, vp_h: float, label_font: int) -> void:
+	_apply_after_mission_event_action_nodes(actions, minf(col_w, AFTER_MISSION_RIGHT_COL_MAX_W), vp_h, label_font, true)
+
+
+func _apply_after_mission_event_actions_legacy(actions: VBoxContainer, col_w: float, vp_h: float, label_font: int) -> void:
+	_apply_after_mission_event_action_nodes(actions, col_w, vp_h, label_font, false)
+
+
+func _apply_after_mission_event_action_nodes(
+	actions: VBoxContainer,
+	action_w: float,
+	vp_h: float,
+	label_font: int,
+	compact: bool
+) -> void:
+	if actions == null:
+		return
+	var action_font := label_font if not compact else int(clampf(label_font * 0.9, 10.0, 14.0))
+	var row_h := clampf(
+		vp_h * (AFTER_MISSION_RIGHT_BTN_HEIGHT_FRAC if compact else ACTION_BTN_HEIGHT_FRAC),
+		22.0 if compact else ROW_HEIGHT_MIN,
+		34.0 if compact else ROW_HEIGHT_MAX
+	)
+	var btn_w := action_w * (0.92 if compact else 0.88)
+	actions.size_flags_horizontal = Control.SIZE_SHRINK_CENTER if compact else Control.SIZE_EXPAND_FILL
+	for sub in actions.get_children():
+		if not (sub is Control):
+			continue
+		_apply_after_mission_event_section(sub as Control, action_w, btn_w, row_h, action_font, compact)
+
+
+func _apply_after_mission_event_section(
+	section: Control,
+	action_w: float,
+	btn_w: float,
+	row_h: float,
+	label_font: int,
+	compact: bool
+) -> void:
+	if not section.visible:
+		return
+	if section is Label and (
+		section.name.ends_with("Body")
+		or section.name.ends_with("Instructions")
+		or section.name.ends_with("RevealLabel")
+	):
+		(section as Label).visible = false
+		return
+	if section is Label:
+		var section_label := section as Label
+		section_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		section_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		section_label.add_theme_font_size_override("font_size", label_font)
+		section_label.size_flags_horizontal = Control.SIZE_SHRINK_CENTER if compact else Control.SIZE_EXPAND_FILL
+	elif section is Button:
+		section.custom_minimum_size = Vector2(btn_w, row_h)
+		section.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	elif section is HBoxContainer and section.name.ends_with("PickRow"):
+		if compact:
+			_apply_after_mission_pick_row(section as HBoxContainer, action_w, row_h)
+		else:
+			_apply_pick_row(section as HBoxContainer, action_w, row_h, label_font)
+	elif section is HBoxContainer and section.name.ends_with("DirectionRow"):
+		for dir_btn in section.get_children():
+			if dir_btn is Button:
+				var btn := dir_btn as Button
+				btn.custom_minimum_size = Vector2(btn_w, row_h)
+				btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL if not compact else Control.SIZE_SHRINK_CENTER
+				btn.add_theme_font_size_override("font_size", label_font)
+	elif section is VBoxContainer:
+		for nested in section.get_children():
+			if nested is Control:
+				_apply_after_mission_event_section(nested as Control, action_w, btn_w, row_h, label_font, compact)
+
+
+func _apply_after_mission_pick_row(row: HBoxContainer, col_w: float, row_h: float) -> void:
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var visible_controls: Array = []
+	for child in row.get_children():
+		if child is Control and (child as Control).visible:
+			visible_controls.append(child as Control)
+	if visible_controls.is_empty():
+		return
+	var sep := 6.0
+	var bubble_w := (col_w - sep * float(visible_controls.size() - 1)) / float(visible_controls.size())
+	bubble_w = clampf(bubble_w, 24.0, AFTER_MISSION_PICK_BUBBLE_MAX)
+	var bubble_h := clampf(minf(row_h * 1.8, bubble_w * 1.05), 36.0, 52.0)
+	for bubble in visible_controls:
+		if bubble.has_method("apply_viewport_size"):
+			bubble.call("apply_viewport_size", bubble_w, bubble_h)
+		else:
+			bubble.custom_minimum_size = Vector2(bubble_w, bubble_h)
 
 
 func _apply_square_action_button(button: Button, col_w: float, vp_h: float) -> void:

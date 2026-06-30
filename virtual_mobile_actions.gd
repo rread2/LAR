@@ -96,11 +96,20 @@ func _add_button(spec: Dictionary) -> void:
 	btn.add_theme_stylebox_override("pressed", sb_active)
 	btn.add_theme_stylebox_override("hover", sb_active)
 	btn.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
-	btn.add_theme_font_size_override("font_size", 15)
+	btn.add_theme_font_size_override("font_size", _button_font_size_for_label(label))
 	_column.add_child(btn)
 	_buttons.append(btn)
 	_button_meta.append({"action": action, "hold": hold})
 	_button_normal_styles.append(sb)
+
+
+func _button_font_size_for_label(label: String) -> int:
+	var text := label.strip_edges()
+	if text.length() <= 8:
+		return 15
+	if text.length() <= 12:
+		return 12
+	return 10
 
 
 func _pointer_global_position(event: InputEvent) -> Vector2:

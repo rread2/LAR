@@ -59,7 +59,7 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 		out.append("%s - TRAVERSE" % action_key_label("manhole_portal_use"))
 
 	if briefcase_mission and not sidescroll:
-		out.append("%s - Drop briefcase" % action_key_label("transfer_briefcase"))
+		out.append("%s - DROP BRIEFCASE" % action_key_label("transfer_briefcase"))
 
 	var has_cloak := false
 	if game.has_method("peer_has_cloak"):
