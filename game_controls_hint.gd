@@ -67,6 +67,12 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 	if has_cloak:
 		out.append("%s - CLOAK: remove strike" % action_key_label("cloak_reduce_strike"))
 
+	var bombs_left := 0
+	if game.has_method("peer_bombs_remaining"):
+		bombs_left = int(game.call("peer_bombs_remaining", peer_id))
+	if bombs_left > 0:
+		out.append("%s - DROP BOMB (%d left)" % [action_key_label("drop_bomb"), bombs_left])
+
 	var player: Node = game.get_node_or_null("Players/%d" % peer_id)
 	var is_hybrid := false
 	if player != null:

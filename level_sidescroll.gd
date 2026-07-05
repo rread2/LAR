@@ -59,9 +59,9 @@ const LADDER_EXTRA_LOWER_COUNT := 20
 const LADDER_UPPER_HALF_TARGET := 32
 const LADDER_MANDATORY_SKIP_CHANCE := 0.1
 const SIDESCROLL_ENVELOPE_COUNT := 6
-const ENVELOPE_BODY_HALF := Vector2(7.0, 5.0)
-const ENVELOPE_CLEARANCE_PAD := 14.0
-const ENVELOPE_MIN_SEPARATION := 52.0
+const ARTIFACT_BODY_HALF := Vector2(9.0, 10.0)
+const ARTIFACT_CLEARANCE_PAD := 14.0
+const ARTIFACT_MIN_SEPARATION := 52.0
 const PLATFORM_SEPARATION_GAP := 8.0
 const SCATTERED_PLATFORM_COUNT_MIN := 55
 const SCATTERED_PLATFORM_COUNT_MAX := 74
@@ -323,14 +323,14 @@ func _generate_layout() -> void:
 
 func _envelope_position_blocked(pos: Vector2) -> bool:
 	var env_rect := Rect2(
-		pos - ENVELOPE_BODY_HALF - Vector2(ENVELOPE_CLEARANCE_PAD, ENVELOPE_CLEARANCE_PAD),
-		(ENVELOPE_BODY_HALF + Vector2(ENVELOPE_CLEARANCE_PAD, ENVELOPE_CLEARANCE_PAD)) * 2.0
+		pos - ARTIFACT_BODY_HALF - Vector2(ARTIFACT_CLEARANCE_PAD, ARTIFACT_CLEARANCE_PAD),
+		(ARTIFACT_BODY_HALF + Vector2(ARTIFACT_CLEARANCE_PAD, ARTIFACT_CLEARANCE_PAD)) * 2.0
 	)
 	for spec in _platform_specs:
 		if _platform_rect(spec).intersects(env_rect, true):
 			return true
 	for other in _envelope_positions:
-		if other.distance_squared_to(pos) < ENVELOPE_MIN_SEPARATION * ENVELOPE_MIN_SEPARATION:
+		if other.distance_squared_to(pos) < ARTIFACT_MIN_SEPARATION * ARTIFACT_MIN_SEPARATION:
 			return true
 	return false
 

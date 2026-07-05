@@ -63,7 +63,7 @@ horizontal_alignment = 1
 
 [node name="EnvelopeMissionTitle" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-text = "Envelopes (this mission)"
+text = "Artifacts (this mission)"
 horizontal_alignment = 1
 
 [node name="EnvelopeMissionBody" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
@@ -133,13 +133,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="LabTestPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
+[node name="LabTestPickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="LabTestPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/LabTestSection/LabTestPickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -167,13 +168,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="InterrogationPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
+[node name="InterrogationPickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="InterrogationPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/InterrogationSection/InterrogationPickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -201,13 +203,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="ConfidePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
+[node name="ConfidePickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="ConfidePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/ConfideSection/ConfidePickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -235,13 +238,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="SuppressorPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection"]
+[node name="SuppressorPickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="SuppressorPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/SuppressorSection/SuppressorPickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -264,13 +268,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="NoConfidencePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection"]
+[node name="NoConfidencePickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="NoConfidencePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/NoConfidenceSection/NoConfidencePickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -326,13 +331,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="MysteriousDevicePickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
+[node name="MysteriousDevicePickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="MysteriousDevicePlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/MysteriousDeviceSection/MysteriousDevicePickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")
@@ -374,13 +380,14 @@ layout_mode = 2
 horizontal_alignment = 1
 autowrap_mode = 3
 
-[node name="CloakPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
+[node name="CloakPickRow" type="VBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection"]
 layout_mode = 2
-theme_override_constants/separation = 12
+alignment = 1
+theme_override_constants/separation = 8
 
 [node name="CloakPlayerPickRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer/CloakSection/CloakPickRow"]
 layout_mode = 2
-size_flags_horizontal = 3
+size_flags_horizontal = 0
 alignment = 1
 theme_override_constants/separation = 12
 script = ExtResource("4_pick_row")

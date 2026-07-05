@@ -23,6 +23,7 @@ var order_draggable: bool = false
 var ring_slot_index: int = -1
 
 var _size_mult: float = 1.0
+var _circle_top: float = 0.0
 var _drag_start_mouse: Vector2 = Vector2.ZERO
 var _is_order_dragging: bool = false
 
@@ -70,14 +71,14 @@ func setup(
 	var label_w: float = diameter + 18.0 * _size_mult
 	name_label.custom_minimum_size = Vector2(label_w, label_height)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var circle_top: float = ring_width + ring_pad
+	_circle_top = ring_width + ring_pad
 	var bubble_w: float = maxf(label_w, name_label.custom_minimum_size.x)
-	var bubble_h: float = circle_top + diameter + ring_pad + ring_width + label_height + envelope_line_h + 2.0
+	var bubble_h: float = _circle_top + diameter + ring_pad + ring_width + label_height + envelope_line_h + 2.0
 	custom_minimum_size = Vector2(bubble_w, bubble_h)
 	size = custom_minimum_size
 	name_label.position = Vector2(
 		(bubble_w - name_label.custom_minimum_size.x) * 0.5,
-		circle_top + diameter + ring_pad + ring_width
+		_circle_top + diameter + ring_pad + ring_width
 	)
 	name_label.size = name_label.custom_minimum_size
 	LobbyUiStyle.stamp_label(name_label)
@@ -91,7 +92,7 @@ func setup(
 	add_child(name_label)
 	if envelope_count >= 0:
 		var envelope_label := Label.new()
-		envelope_label.text = "Envelopes: %d" % envelope_count
+		envelope_label.text = "Artifacts: %d" % envelope_count
 		envelope_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		envelope_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 		envelope_label.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -168,7 +169,7 @@ func _draw() -> void:
 	var ring_pad: float = CAPTAIN_RING_PAD * _size_mult
 	var ring_width: float = CAPTAIN_RING_WIDTH * _size_mult
 	var cx := size.x * 0.5
-	var cy := ring_width + ring_pad + diameter * 0.5
+	var cy := _circle_top + diameter * 0.5
 	var radius := diameter * 0.5
 	var fill: Color = Lobby.get_lobby_player_color(peer_id)
 	draw_circle(Vector2(cx, cy), radius, fill)

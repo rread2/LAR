@@ -7,7 +7,6 @@
 [ext_resource type="PackedScene" uid="uid://guard1scene" path="res://guard.tscn" id="3_guard"]
 [ext_resource type="PackedScene" uid="uid://orb1scene" path="res://orb.tscn" id="4_orb"]
 [ext_resource type="Shader" path="res://fog_of_war.gdshader" id="5_fog_shader"]
-[ext_resource type="PackedScene" path="res://envelope.tscn" id="6_envelope"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_fog"]
 shader = ExtResource("5_fog_shader")
@@ -24,7 +23,9 @@ visible = false
 
 [node name="Orbs" type="Node2D" parent="."]
 
-[node name="Envelopes" type="Node2D" parent="."]
+[node name="Artifacts" type="Node2D" parent="."]
+
+[node name="Bombs" type="Node2D" parent="."]
 
 [node name="Camera2D" type="Camera2D" parent="." unique_id=123934662]
 position = Vector2(640, 360)
@@ -81,7 +82,7 @@ bbcode_enabled = true
 fit_content = true
 scroll_active = false
 autowrap_mode = 0
-text = "Envelopes"
+text = "Artifacts"
 theme_override_colors/default_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
@@ -359,7 +360,7 @@ theme_override_font_sizes/font_size = 20
 [node name="EndSummaryEnvelopeTieHint" type="Label" parent="EndSummaryLayer/Panel/VBox"]
 visible = false
 layout_mode = 2
-text = "Tie for the most envelopes. The Captain must choose the Envelope Winner below."
+text = "Tie for the most artifacts. The Captain must choose the Artifact Winner below."
 horizontal_alignment = 1
 autowrap_mode = 2
 theme_override_colors/font_color = Color(1, 0.85, 0.55, 1)
@@ -368,7 +369,7 @@ theme_override_font_sizes/font_size = 18
 [node name="EndSummaryEnvelopeWaitingLabel" type="Label" parent="EndSummaryLayer/Panel/VBox"]
 visible = false
 layout_mode = 2
-text = "Waiting for the Captain to choose the Envelope Winner."
+text = "Waiting for the Captain to choose the Artifact Winner."
 horizontal_alignment = 1
 autowrap_mode = 2
 theme_override_colors/font_color = Color(0.85, 0.85, 1, 1)
@@ -386,7 +387,7 @@ script = ExtResource("8_pick_row")
 visible = false
 custom_minimum_size = Vector2(0, 93)
 layout_mode = 2
-text = "Confirm envelope winner"
+text = "Confirm artifact winner"
 
 [node name="EndSummaryHostWaitingLabel" type="Label" parent="EndSummaryLayer/Panel/VBox"]
 visible = false

@@ -113,7 +113,7 @@ func _refresh_ui() -> void:
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var show_blackmail_take: bool = (
 		not Lobby.single_mission_mode
-		and Lobby.get_session_participant_count() >= 5
+		and Lobby.get_session_participant_count() >= 4
 		and Lobby.full_game_blackmail_unused
 		and Lobby.players.has(Lobby.full_game_blackmail_holder_peer_id)
 		and int(Lobby.full_game_blackmail_holder_peer_id) == local_pid

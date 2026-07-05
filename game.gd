@@ -5,7 +5,8 @@ extends Node2D
 @onready var guard_spawner: MultiplayerSpawner = $GuardSpawner
 @onready var guards_container: Node2D = $Guards
 @onready var orbs_container: Node2D = $Orbs
-@onready var envelopes_container: Node2D = $Envelopes
+@onready var artifacts_container: Node2D = $Artifacts
+@onready var bombs_container: Node2D = $Bombs
 @onready var level: Node2D = $Level
 @onready var level_sidescroll: Node2D = $LevelSidescroll
 @onready var start_zone: Area2D = $Level/StartZone
@@ -68,12 +69,17 @@ var _party_host_world_hide_roots: Array[Node] = []
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
+const BOMB_SCENE := preload("res://bomb.tscn")
+const BOMB_EXPLOSION_SCENE := preload("res://bomb_explosion.tscn")
+const BOMB_EXPLOSION_SCRIPT := preload("res://bomb_explosion.gd")
+const BOMB_FUSE_SEC := 3.0
+const BOMB_EXPLOSION_RADIUS := 220.0
 const BRIEFCASE_SCENE := preload("res://briefcase.tscn")
 const ORB_SCENE := preload("res://orb.tscn")
-const ENVELOPE_SCENE := preload("res://envelope.tscn")
+const ARTIFACT_SCENE := preload("res://artifact.tscn")
 const CONTROLS_HINT := preload("res://game_controls_hint.gd")
 const MISSION_OBJECTIVE_ACTIVE_TEXT := "Reach the blue vent to succeed."
-const MISSION_OBJECTIVE_SUPPORT_TEXT := "Collect envelopes!"
+const MISSION_OBJECTIVE_SUPPORT_TEXT := "Collect artifacts!"
 const VIRTUAL_JOYSTICK_SCENE := preload("res://virtual_joystick.tscn")
 const VIRTUAL_MOBILE_ACTIONS_SCENE := preload("res://virtual_mobile_actions.tscn")
 const PARTY_HOST_RING_SCENE := preload("res://full_game_player_order_ring.tscn")
@@ -273,6 +279,9 @@ var _cloak_bonus_guard_seq: int = 0
 var _used_spawn_positions: Array[Vector2] = []
 var _runtime_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _delayed_guard_effect_tasks: Array = []
+var _bomb_id_seq: int = 0
+var _bomb_nodes: Dictionary = {}
+var _active_bomb_explosions: Array = []
 var _player_touching_orb_prev: Dictionary = {}
 var _player_envelope_counts: Dictionary = {}
 var _saved_topdown_envelope_positions: Array = []
@@ -560,6 +569,10 @@ func _build_mobile_action_specs() -> Array:
 		specs.append({"action": "manhole_portal_use", "label": "TRAVERSE", "hold": false})
 	if _local_player_has_cloak():
 		specs.append({"action": "cloak_reduce_strike", "label": "CLOAK", "hold": false})
+	if get_multiplayer() != null and multiplayer.multiplayer_peer != null:
+		var peer_id: int = multiplayer.get_unique_id()
+		if peer_can_drop_bomb(peer_id):
+			specs.append({"action": "drop_bomb", "label": "BOMB", "hold": false})
 	if get_multiplayer() != null and multiplayer.multiplayer_peer != null:
 		var peer_id: int = multiplayer.get_unique_id()
 		if _local_player_is_active_hybrid():
@@ -1675,6 +1688,9 @@ func start_game() -> void:
 	_cloak_bonus_guard_seq = 0
 	_used_spawn_positions.clear()
 	_delayed_guard_effect_tasks.clear()
+	_clear_all_bombs()
+	_active_bomb_explosions.clear()
+	_bomb_id_seq = 0
 	_player_envelope_counts.clear()
 	_collected_sidescroll_envelope_indices.clear()
 	_sidescroll_guard_path_seed = 0
@@ -2066,6 +2082,8 @@ func _process_delayed_guard_effect_tasks() -> void:
 		match kind:
 			"sprint_start":
 				apply_sprint_start_elite_roll(peer_id)
+			"bomb_fuse":
+				_resolve_bomb_explosion(d)
 			_:
 				pass
 	_delayed_guard_effect_tasks = remaining
@@ -3155,9 +3173,9 @@ func _spawn_orbs() -> void:
 func _spawn_envelopes() -> void:
 	if not multiplayer.is_server():
 		return
-	while envelopes_container.get_child_count() > 0:
-		var c := envelopes_container.get_child(0)
-		envelopes_container.remove_child(c)
+	while artifacts_container.get_child_count() > 0:
+		var c := artifacts_container.get_child(0)
+		artifacts_container.remove_child(c)
 		c.queue_free()
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
@@ -3242,29 +3260,34 @@ func _sidescroll_layout_envelope_positions() -> Array:
 
 
 func _sidescroll_envelope_index_from_name(envelope_name: String) -> int:
-	if not envelope_name.begins_with("SidescrollEnv"):
+	if not envelope_name.begins_with("SidescrollArt") and not envelope_name.begins_with("SidescrollSpec") and not envelope_name.begins_with("SidescrollEnv"):
 		return -1
-	var suffix := envelope_name.substr("SidescrollEnv".length())
+	var prefix := "SidescrollArt"
+	if envelope_name.begins_with("SidescrollSpec"):
+		prefix = "SidescrollSpec"
+	elif envelope_name.begins_with("SidescrollEnv"):
+		prefix = "SidescrollEnv"
+	var suffix := envelope_name.substr(prefix.length())
 	if not suffix.is_valid_int():
 		return -1
 	return int(suffix)
 
 
 func _rebuild_sidescroll_envelopes() -> void:
-	while envelopes_container.get_child_count() > 0:
-		var c := envelopes_container.get_child(0)
-		envelopes_container.remove_child(c)
+	while artifacts_container.get_child_count() > 0:
+		var c := artifacts_container.get_child(0)
+		artifacts_container.remove_child(c)
 		c.queue_free()
 	var positions: Array = _sidescroll_layout_envelope_positions()
 	for i in range(positions.size()):
 		if _collected_sidescroll_envelope_indices.get(i, false):
 			continue
-		var env := ENVELOPE_SCENE.instantiate()
-		env.name = "SidescrollEnv%d" % i
+		var env := ARTIFACT_SCENE.instantiate()
+		env.name = "SidescrollArt%d" % i
 		env.position = positions[i] as Vector2
 		env.z_as_relative = false
 		env.z_index = ENVELOPE_Z_INDEX
-		envelopes_container.add_child(env)
+		artifacts_container.add_child(env)
 
 
 func _pack_sidescroll_envelope_sync() -> Array:
@@ -3279,20 +3302,20 @@ func _pack_sidescroll_envelope_sync() -> Array:
 
 
 func _rebuild_sidescroll_envelopes_from_sync(items: Array) -> void:
-	while envelopes_container.get_child_count() > 0:
-		var c := envelopes_container.get_child(0)
-		envelopes_container.remove_child(c)
+	while artifacts_container.get_child_count() > 0:
+		var c := artifacts_container.get_child(0)
+		artifacts_container.remove_child(c)
 		c.queue_free()
 	for item in items:
 		var layout_index := int(item.get("i", -1))
 		if layout_index < 0:
 			continue
-		var env := ENVELOPE_SCENE.instantiate()
-		env.name = "SidescrollEnv%d" % layout_index
+		var env := ARTIFACT_SCENE.instantiate()
+		env.name = "SidescrollArt%d" % layout_index
 		env.position = Vector2(float(item.get("x", 0.0)), float(item.get("y", 0.0)))
 		env.z_as_relative = false
 		env.z_index = ENVELOPE_Z_INDEX
-		envelopes_container.add_child(env)
+		artifacts_container.add_child(env)
 
 
 @rpc("reliable")
@@ -3314,18 +3337,18 @@ func _restore_topdown_envelopes() -> void:
 
 
 func _rebuild_envelopes_from_positions(positions: Array) -> void:
-	while envelopes_container.get_child_count() > 0:
-		var c := envelopes_container.get_child(0)
-		envelopes_container.remove_child(c)
+	while artifacts_container.get_child_count() > 0:
+		var c := artifacts_container.get_child(0)
+		artifacts_container.remove_child(c)
 		c.queue_free()
 	var idx := 0
 	for p in positions:
-		var env := ENVELOPE_SCENE.instantiate()
-		env.name = "Envelope%d" % idx
+		var env := ARTIFACT_SCENE.instantiate()
+		env.name = "Artifact%d" % idx
 		env.position = p as Vector2
 		env.z_as_relative = false
 		env.z_index = ENVELOPE_Z_INDEX
-		envelopes_container.add_child(env)
+		artifacts_container.add_child(env)
 		idx += 1
 
 
@@ -3337,7 +3360,7 @@ func sync_envelopes_layout(positions: Array) -> void:
 
 
 func _update_envelope_pickups() -> void:
-	if envelopes_container.get_child_count() == 0:
+	if artifacts_container.get_child_count() == 0:
 		return
 	var pickup_d_sq := ENVELOPE_PICKUP_DISTANCE * ENVELOPE_PICKUP_DISTANCE
 	for player_child in players_container.get_children():
@@ -3348,7 +3371,7 @@ func _update_envelope_pickups() -> void:
 		if _player_eliminated.get(pid, true):
 			continue
 		var player_pos := player.global_position
-		for env in envelopes_container.get_children():
+		for env in artifacts_container.get_children():
 			var envelope := env as Node2D
 			if envelope == null or not is_instance_valid(envelope):
 				continue
@@ -3359,7 +3382,7 @@ func _update_envelope_pickups() -> void:
 
 
 func _client_check_local_envelope_pickups() -> void:
-	if envelopes_container.get_child_count() == 0:
+	if artifacts_container.get_child_count() == 0:
 		return
 	var local_id := multiplayer.get_unique_id()
 	var local_player := players_container.get_node_or_null(str(local_id)) as Node2D
@@ -3369,7 +3392,7 @@ func _client_check_local_envelope_pickups() -> void:
 		return
 	var pickup_d_sq := ENVELOPE_PICKUP_DISTANCE * ENVELOPE_PICKUP_DISTANCE
 	var player_pos := local_player.global_position
-	for env in envelopes_container.get_children():
+	for env in artifacts_container.get_children():
 		var envelope := env as Node2D
 		if envelope == null or not is_instance_valid(envelope):
 			continue
@@ -3391,7 +3414,7 @@ func request_envelope_pickup(envelope_name: String) -> void:
 		sender_id = multiplayer.get_unique_id()
 	if _player_eliminated.get(sender_id, true):
 		return
-	var envelope := envelopes_container.get_node_or_null(envelope_name) as Node2D
+	var envelope := artifacts_container.get_node_or_null(envelope_name) as Node2D
 	if envelope == null or not is_instance_valid(envelope):
 		return
 	var player := players_container.get_node_or_null(str(sender_id)) as Node2D
@@ -3404,7 +3427,7 @@ func request_envelope_pickup(envelope_name: String) -> void:
 
 
 func _server_collect_envelope(envelope_name: String, collector_peer_id: int) -> void:
-	var envelope := envelopes_container.get_node_or_null(envelope_name)
+	var envelope := artifacts_container.get_node_or_null(envelope_name)
 	if envelope == null or not is_instance_valid(envelope):
 		return
 	var layout_index := _sidescroll_envelope_index_from_name(envelope_name)
@@ -3417,12 +3440,12 @@ func _server_collect_envelope(envelope_name: String, collector_peer_id: int) -> 
 
 @rpc("reliable", "call_local")
 func envelope_collected(envelope_name: String, collector_peer_id: int, collector_count: int) -> void:
-	var envelope_node := envelopes_container.get_node_or_null(envelope_name)
+	var envelope_node := artifacts_container.get_node_or_null(envelope_name)
 	if envelope_node:
 		envelope_node.queue_free()
 	_player_envelope_counts[collector_peer_id] = collector_count
 	if multiplayer.get_unique_id() == collector_peer_id:
-		print("Envelope collected. Total envelopes: %d" % collector_count)
+		print("Artifact collected. Total artifacts: %d" % collector_count)
 	if Lobby.should_show_party_host_ring():
 		_refresh_party_host_ring_overlay()
 
@@ -3484,6 +3507,7 @@ func _physics_process(_delta: float) -> void:
 		return
 	if multiplayer.is_server():
 		_process_delayed_guard_effect_tasks()
+		_process_active_bomb_explosions()
 		if not _is_mission_sidescroll():
 			_update_dropped_briefcase_pickup()
 			_check_player_orb_touch_effects()
@@ -4470,6 +4494,193 @@ func request_move_speed_boost() -> void:
 	apply_move_speed_boost_for_peer(multiplayer.get_remote_sender_id())
 
 
+func peer_bombs_remaining(peer_id: int) -> int:
+	return Lobby.get_full_game_bombs_remaining(int(peer_id))
+
+
+func peer_can_drop_bomb(peer_id: int) -> bool:
+	return peer_bombs_remaining(peer_id) > 0
+
+
+func apply_drop_bomb_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _game_started or _game_won or _game_failed:
+		return
+	if Lobby.single_mission_mode:
+		return
+	if _player_eliminated.get(peer_id, true):
+		return
+	if not Lobby.use_full_game_bomb_as_server(peer_id):
+		return
+	var player_node: Node2D = players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player_node == null or not is_instance_valid(player_node):
+		return
+	var pos: Vector2 = player_node.global_position
+	var realm: int = _player_realm_for_peer(peer_id)
+	_bomb_id_seq += 1
+	var bomb_id: int = _bomb_id_seq
+	var due_msec := Time.get_ticks_msec() + int(round(BOMB_FUSE_SEC * 1000.0))
+	_delayed_guard_effect_tasks.append({
+		"kind": "bomb_fuse",
+		"bomb_id": bomb_id,
+		"owner_peer_id": peer_id,
+		"pos": pos,
+		"realm": realm,
+		"due_msec": due_msec,
+	})
+	sync_bomb_placed.rpc(bomb_id, pos, peer_id)
+
+
+@rpc("any_peer", "reliable")
+func request_drop_bomb() -> void:
+	if not multiplayer.is_server():
+		return
+	apply_drop_bomb_for_peer(multiplayer.get_remote_sender_id())
+
+
+func _refresh_bomb_action_ui() -> void:
+	if _virtual_mobile_actions != null and is_instance_valid(_virtual_mobile_actions):
+		_virtual_mobile_actions.configure(_build_mobile_action_specs())
+	_refresh_controls_hint()
+
+
+@rpc("call_local", "reliable")
+func sync_bomb_placed(bomb_id: int, pos: Vector2, owner_peer_id: int) -> void:
+	_spawn_bomb_visual(bomb_id, pos, owner_peer_id)
+	_refresh_bomb_action_ui()
+
+
+@rpc("call_local", "reliable")
+func sync_bomb_exploded(bomb_id: int, pos: Vector2) -> void:
+	_remove_bomb_visual(bomb_id)
+	_spawn_bomb_explosion_visual(pos)
+	_refresh_bomb_action_ui()
+
+
+func _spawn_bomb_visual(bomb_id: int, pos: Vector2, owner_peer_id: int) -> void:
+	_remove_bomb_visual(bomb_id)
+	if bombs_container == null:
+		return
+	var bomb: Node2D = BOMB_SCENE.instantiate() as Node2D
+	if bomb == null:
+		return
+	bomb.name = "Bomb%d" % bomb_id
+	bomb.global_position = pos
+	if bomb.has_method("setup"):
+		bomb.setup(bomb_id, owner_peer_id, BOMB_FUSE_SEC)
+	bombs_container.add_child(bomb)
+	_bomb_nodes[bomb_id] = bomb
+
+
+func _spawn_bomb_explosion_visual(pos: Vector2) -> void:
+	if bombs_container == null:
+		return
+	var explosion: Node2D = BOMB_EXPLOSION_SCENE.instantiate() as Node2D
+	if explosion == null:
+		return
+	explosion.global_position = pos
+	if explosion.has_method("setup"):
+		explosion.setup(BOMB_EXPLOSION_RADIUS)
+	bombs_container.add_child(explosion)
+
+
+func _remove_bomb_visual(bomb_id: int) -> void:
+	if not _bomb_nodes.has(bomb_id):
+		return
+	var bomb: Variant = _bomb_nodes[bomb_id]
+	_bomb_nodes.erase(bomb_id)
+	if bomb is Node and is_instance_valid(bomb):
+		(bomb as Node).queue_free()
+
+
+func _clear_all_bombs() -> void:
+	for bomb_id in _bomb_nodes.keys():
+		_remove_bomb_visual(int(bomb_id))
+	if bombs_container != null:
+		for child in bombs_container.get_children():
+			if is_instance_valid(child):
+				child.queue_free()
+
+
+func _resolve_bomb_explosion(task: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	var bomb_id: int = int(task.get("bomb_id", 0))
+	var pos: Vector2 = task.get("pos", Vector2.ZERO)
+	var realm: int = int(task.get("realm", PlayerRealm.TOPDOWN))
+	sync_bomb_exploded.rpc(bomb_id, pos)
+	_active_bomb_explosions.append({
+		"pos": pos,
+		"realm": realm,
+		"start_msec": Time.get_ticks_msec(),
+		"hit_guards": {},
+		"players_hit": {},
+	})
+
+
+func _process_active_bomb_explosions() -> void:
+	if not multiplayer.is_server() or _active_bomb_explosions.is_empty():
+		return
+	var now_msec := Time.get_ticks_msec()
+	var duration_sec: float = BOMB_EXPLOSION_SCRIPT.DURATION_SEC
+	var remaining: Array = []
+	var roster_dirty := false
+	var fail_check := false
+	for exp_v in _active_bomb_explosions:
+		if typeof(exp_v) != TYPE_DICTIONARY:
+			continue
+		var exp: Dictionary = exp_v
+		var start_msec: int = int(exp.get("start_msec", 0))
+		var elapsed_sec := (now_msec - start_msec) / 1000.0
+		if elapsed_sec >= duration_sec:
+			continue
+		remaining.append(exp)
+		var pos: Vector2 = exp.get("pos", Vector2.ZERO)
+		var realm: int = int(exp.get("realm", PlayerRealm.TOPDOWN))
+		var wave_r := BOMB_EXPLOSION_SCRIPT.wave_radius(BOMB_EXPLOSION_RADIUS, elapsed_sec)
+		var wave_r_sq := wave_r * wave_r
+		var hit_guards: Dictionary = exp.get("hit_guards", {})
+		var players_hit: Dictionary = exp.get("players_hit", {})
+		for guard in guards_container.get_children():
+			if not is_instance_valid(guard):
+				continue
+			var guard_id: int = guard.get_instance_id()
+			if hit_guards.has(guard_id):
+				continue
+			if not _guard_matches_player_realm(guard, realm):
+				continue
+			if pos.distance_squared_to((guard as Node2D).global_position) <= wave_r_sq:
+				hit_guards[guard_id] = true
+				guard.queue_free()
+				roster_dirty = true
+		for child in players_container.get_children():
+			var player: Node2D = child as Node2D
+			if player == null or not is_instance_valid(player):
+				continue
+			var pid: int = int(player.name)
+			if players_hit.has(pid):
+				continue
+			if _player_eliminated.get(pid, true):
+				continue
+			if _player_realm_for_peer(pid) != realm:
+				continue
+			if pos.distance_squared_to(player.global_position) > wave_r_sq:
+				continue
+			players_hit[pid] = true
+			_drop_briefcase_if_carrier_eliminated(pid)
+			_player_eliminated[pid] = true
+			player.eliminate.rpc()
+			fail_check = true
+		exp["hit_guards"] = hit_guards
+		exp["players_hit"] = players_hit
+	_active_bomb_explosions = remaining
+	if roster_dirty:
+		_sync_all_npc_guard_rosters_to_clients()
+	if fail_check:
+		_check_game_failed()
+
+
 func apply_cloak_reduce_strike_for_peer(peer_id: int) -> void:
 	if not multiplayer.is_server():
 		return
@@ -4963,8 +5174,8 @@ func _envelope_counts_label_text(end_summary: bool = false) -> String:
 	rows.sort()
 	var body := "\n".join(rows)
 	if end_summary:
-		return "Envelopes\n%s" % body
-	return "Envelopes\n%s" % body
+		return "Artifacts\n%s" % body
+	return "Artifacts\n%s" % body
 
 
 func _refresh_hybrid_envelope_count_label() -> void:
@@ -4977,7 +5188,7 @@ func _refresh_hybrid_envelope_count_label() -> void:
 		return
 	var total: int = _hybrid_total_envelope_count()
 	var need: int = MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
-	var line := "Hybrid envelopes: %d / %d" % [total, need]
+	var line := "Hybrid artifacts: %d / %d" % [total, need]
 	if hybrid_support_hunters_unlocked_mission3():
 		line += "\nHybrids may use T (hunters)"
 	elif _peer_is_hybrid_active(local_id):
@@ -5007,8 +5218,8 @@ func _envelope_winners_summary_text() -> String:
 	winner_names.sort()
 	if winner_names.size() <= 1:
 		var single_name := winner_names[0] if winner_names.size() == 1 else "No player"
-		return "Top envelope collector: %s (%d)" % [single_name, max_count]
-	return "Top envelope collectors (tie): %s (%d each)" % [", ".join(winner_names), max_count]
+		return "Top artifact collector: %s (%d)" % [single_name, max_count]
+	return "Top artifact collectors (tie): %s (%d each)" % [", ".join(winner_names), max_count]
 
 
 func _origin_state_counts_summary_text() -> String:
@@ -5184,7 +5395,8 @@ func _server_route_after_mission_envelope_summary() -> void:
 		var picked_item: String = ""
 		if item_pool.size() > 0:
 			picked_item = item_pool[randi() % item_pool.size()]
-			Lobby.full_game_used_after_mission_items.append(picked_item)
+			if n_after >= 5:
+				Lobby.full_game_used_after_mission_items.append(picked_item)
 		var env_snap: Dictionary = _pack_envelope_arrays_from_lobby_or_rebuild()
 		Lobby.apply_after_mission_envelope_lobby_arrays(
 			env_snap["envelope_peer_ids"],
@@ -5201,17 +5413,14 @@ func _server_route_after_mission_envelope_summary() -> void:
 			env_snap["winner_peer_id"]
 		)
 		return
-	if Lobby.get_session_participant_count() == 4:
+	if Lobby.get_session_participant_count() == 4 and not _should_use_after_mission_lobby():
 		continue_to_captain_chooses_lobby.rpc(Lobby.full_game_rounds_completed)
 	else:
 		continue_to_lobby.rpc(true, Lobby.full_game_rounds_completed)
 
 
 func _should_use_after_mission_lobby() -> bool:
-	var n: int = Lobby.get_session_participant_count()
-	var r: int = Lobby.full_game_rounds_completed
-	# After missions that completed full-game "rounds" 1–4 (counters 1..4 after advance).
-	return n >= 5 and n <= 10 and r >= 1 and r <= 4
+	return Lobby.full_game_uses_after_mission_lobby()
 
 
 @rpc("call_local", "reliable")
@@ -5961,7 +6170,7 @@ func _setup_party_host_ring_overlay() -> void:
 		players_container,
 		guards_container,
 		orbs_container,
-		envelopes_container,
+		artifacts_container,
 		camera,
 		fog_layer,
 		$GameUI,

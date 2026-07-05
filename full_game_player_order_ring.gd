@@ -21,16 +21,16 @@ const RING_RADIUS_MIN := 50.0
 const DIAL_SIZE := 56.0
 const BUBBLE_VISUAL_HALF_EXTENT := 40.0
 const VIEW_DIAL_RING_RADIUS_BY_COUNT := {
-	1: 72.0,
-	2: 88.0,
-	3: 96.0,
-	4: 104.0,
-	5: 98.0,
-	6: 100.0,
-	7: 108.0,
-	8: 116.0,
-	9: 126.0,
-	10: 136.0,
+	1: 98.0,
+	2: 114.0,
+	3: 122.0,
+	4: 130.0,
+	5: 124.0,
+	6: 126.0,
+	7: 134.0,
+	8: 142.0,
+	9: 152.0,
+	10: 162.0,
 }
 const VIEW_DIAL_BUBBLE_MULT_BY_COUNT := {
 	1: 1.0,
@@ -45,19 +45,20 @@ const VIEW_DIAL_BUBBLE_MULT_BY_COUNT := {
 	10: 0.98,
 }
 const VIEW_DIAL_GAP_BY_COUNT := {
-	1: 6.0,
-	2: 5.0,
-	3: 4.0,
-	4: 8.0,
-	5: 4.0,
-	6: 5.0,
-	7: 6.0,
-	8: 7.0,
-	9: 8.0,
-	10: 8.0,
+	1: 12.0,
+	2: 11.0,
+	3: 10.0,
+	4: 14.0,
+	5: 10.0,
+	6: 11.0,
+	7: 12.0,
+	8: 13.0,
+	9: 14.0,
+	10: 14.0,
 }
-const VIEW_DIAL_RING_RADIUS_EXTRA := 12.0
-const VIEW_DIAL_GAP_EXTRA := 8.0
+const VIEW_DIAL_RING_RADIUS_EXTRA := 24.0
+const VIEW_DIAL_GAP_EXTRA := 16.0
+const RING_LABEL_OUTER_GAP := 10.0
 
 var _show_duty_stars: bool = false
 var _duty_editable: bool = false
@@ -124,7 +125,11 @@ func refresh(
 	var envelope_line_h: float = 0.0
 	if not _envelope_counts_by_peer.is_empty():
 		envelope_line_h = 16.0 * FONT_SCALE * _bubble_label_font_mult(count)
-	var half_extent: float = _ring_radius + BUBBLE_VISUAL_HALF_EXTENT * bubble_mult + label_height + envelope_line_h
+	var label_block_h: float = label_height + envelope_line_h + RING_LABEL_OUTER_GAP
+	var bubble_outer_r: float = BUBBLE_VISUAL_HALF_EXTENT * bubble_mult + label_block_h
+	if _show_view_dial:
+		bubble_outer_r += 8.0
+	var half_extent: float = _ring_radius + bubble_outer_r
 	custom_minimum_size = Vector2(half_extent * 2.0 + RING_MARGIN, half_extent * 2.0 + RING_MARGIN)
 	size = custom_minimum_size
 	_ring_center = custom_minimum_size * 0.5

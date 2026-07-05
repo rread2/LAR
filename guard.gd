@@ -216,50 +216,77 @@ func is_tower_guard() -> bool:
 
 
 func _draw() -> void:
-	# Top-down drone profile. Node rotation still controls facing/sensor direction.
+	# Top-down UFO profile. Node rotation still controls facing/sensor direction.
 	var shell: Color
 	var shell_dark: Color
-	var rotor_col: Color
-	var lens: Color
+	var accent: Color
+	var dome: Color
+	var rim_light: Color
 	if _tower_guard:
 		shell = Color(0.58, 0.32, 0.88)
 		shell_dark = Color(0.22, 0.10, 0.42)
-		rotor_col = Color(0.72, 0.45, 0.98)
-		lens = Color(0.88, 0.72, 1.0)
+		accent = Color(0.72, 0.45, 0.98)
+		dome = Color(0.88, 0.72, 1.0)
+		rim_light = Color(0.95, 0.55, 1.0)
 	elif _elite_orange:
 		shell = Color(0.95, 0.45, 0.12)
 		shell_dark = Color(0.42, 0.20, 0.08)
-		rotor_col = Color(0.98, 0.62, 0.22)
-		lens = Color(1.0, 0.82, 0.52)
+		accent = Color(0.98, 0.62, 0.22)
+		dome = Color(1.0, 0.82, 0.52)
+		rim_light = Color(1.0, 0.72, 0.28)
 	elif _flying_guard:
 		shell = Color(0.95, 0.86, 0.2)
 		shell_dark = Color(0.52, 0.44, 0.05)
-		rotor_col = Color(1.0, 0.95, 0.36)
-		lens = Color(1.0, 0.98, 0.58)
+		accent = Color(1.0, 0.95, 0.36)
+		dome = Color(1.0, 0.98, 0.58)
+		rim_light = Color(1.0, 0.92, 0.35)
 	elif _side_guard:
 		shell = Color(0.28, 0.82, 0.38)
 		shell_dark = Color(0.1, 0.38, 0.16)
-		rotor_col = Color(0.45, 0.95, 0.55)
-		lens = Color(0.72, 1.0, 0.78)
+		accent = Color(0.45, 0.95, 0.55)
+		dome = Color(0.72, 1.0, 0.78)
+		rim_light = Color(0.55, 1.0, 0.65)
 	else:
 		shell = Color(0.62, 0.67, 0.75)
 		shell_dark = Color(0.22, 0.26, 0.33)
-		rotor_col = Color(0.78, 0.83, 0.9)
-		lens = Color(0.72, 0.9, 1.0)
+		accent = Color(0.78, 0.83, 0.9)
+		dome = Color(0.72, 0.9, 1.0)
+		rim_light = Color(0.85, 0.95, 1.0)
 
-	# Rotor arms
-	draw_line(Vector2(-8.0, -8.0), Vector2(8.0, 8.0), shell_dark, 2.2)
-	draw_line(Vector2(-8.0, 8.0), Vector2(8.0, -8.0), shell_dark, 2.2)
-	# Rotor pods
-	for p in [Vector2(-9.0, -9.0), Vector2(9.0, -9.0), Vector2(-9.0, 9.0), Vector2(9.0, 9.0)]:
-		draw_circle(p, 3.0, rotor_col)
-		draw_arc(p, 4.3, 0.0, TAU, 16, Color(rotor_col.r, rotor_col.g, rotor_col.b, 0.45), 1.2)
+	_draw_ufo_hull(shell_dark, shell, accent)
+	_draw_ufo_dome(dome, shell_dark)
+	_draw_ufo_lights(rim_light, accent)
 
-	# Central body and sensor lens
-	draw_circle(Vector2.ZERO, 7.0, shell_dark)
-	draw_circle(Vector2.ZERO, 5.4, shell)
-	draw_circle(Vector2(2.6, 0.0), 1.8, lens)
-	draw_circle(Vector2(-1.6, 0.0), 1.0, Color(0.08, 0.1, 0.14))
+
+func _ufo_hull_points(radius_x: float, radius_y: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in range(20):
+		var angle := float(i) / 20.0 * TAU
+		pts.append(Vector2(cos(angle) * radius_x, sin(angle) * radius_y))
+	return pts
+
+
+func _draw_ufo_hull(shadow: Color, body: Color, rim: Color) -> void:
+	draw_colored_polygon(_ufo_hull_points(9.2, 5.8), shadow)
+	draw_colored_polygon(_ufo_hull_points(8.4, 5.0), body)
+	draw_arc(Vector2.ZERO, 7.6, 0.0, TAU, 28, rim, 1.4, true)
+	draw_arc(Vector2.ZERO, 4.8, PI * 0.55, PI * 1.45, 10, Color(shadow.r, shadow.g, shadow.b, 0.55), 2.0, true)
+
+
+func _draw_ufo_dome(glass: Color, outline: Color) -> void:
+	var dome_center := Vector2(3.2, 0.0)
+	draw_circle(dome_center, 3.4, Color(outline.r, outline.g, outline.b, 0.85))
+	draw_circle(dome_center, 2.8, glass)
+	draw_arc(dome_center, 2.8, -PI * 0.35, PI * 0.35, 12, Color(1.0, 1.0, 1.0, 0.45), 1.1, true)
+	draw_circle(dome_center + Vector2(0.8, -0.7), 0.75, Color(1.0, 1.0, 1.0, 0.35))
+
+
+func _draw_ufo_lights(glow: Color, accent: Color) -> void:
+	draw_circle(Vector2(7.2, 0.0), 1.5, glow)
+	draw_circle(Vector2(7.2, 0.0), 0.7, Color(1.0, 1.0, 1.0, 0.85))
+	for offset in [Vector2(-6.2, 3.2), Vector2(-6.2, -3.2), Vector2(-8.0, 0.0)]:
+		draw_circle(offset, 1.3, accent)
+		draw_circle(offset, 0.55, glow)
 
 
 func apply_collision_realm(sidescroll: bool) -> void:

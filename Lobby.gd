@@ -119,12 +119,17 @@ const LOBBY_PLAYER_COLORS: Dictionary = {
 const AFTER_MISSION_LOBBY_ITEMS_BASE: PackedStringArray = [
 	"Suppressor", "Blackmail", "No Confidence", "Recount", "Cloak", "Mysterious Device",
 ]
+## Four-player full game: smaller pool; events may repeat across rounds.
+const AFTER_MISSION_LOBBY_ITEMS_FOUR_PLAYER: PackedStringArray = [
+	"Suppressor", "Blackmail", "Cloak", "Mysterious Device",
+]
 ## Added to the pool when the game has 7–10 players (still eligible for random pick).
 const AFTER_MISSION_LOBBY_ITEMS_SEVEN_PLUS: PackedStringArray = [
 	"Lab Test", "Interrogation", "Confide",
 ]
 const MYSTERIOUS_DEVICE_SPEED_MULT_UP := 1.15
 const MYSTERIOUS_DEVICE_SPEED_MULT_DOWN := 0.85
+const FULL_GAME_BOMBS_PER_PLAYER := 3
 ## Host-only lobby setting before Start Game (gameplay hooks added later).
 const LOBBY_DIFFICULTY_OPTIONS: PackedStringArray = ["Easy", "Normal", "Hard"]
 const LOBBY_DIFFICULTY_DEFAULT := "Normal"
@@ -181,7 +186,6 @@ var full_game_rounds_completed: int = 0
 var full_game_round_activity_history: Array = []
 ## True only when returning from a Full Game round to the between-round lobby.
 var show_round_lobby_on_next_main_load: bool = false
-## Temporary dev preview from host LAN start menu; restored when leaving mock after-mission lobby.
 ## True when returning from a completed single-mission game to the Start Game lobby (same group).
 var restore_start_lobby_on_next_main_load: bool = false
 ## Server authoritative player order for full-game round lobbies.
@@ -251,7 +255,7 @@ var after_mission_interrogation_reveal_message_local: String = ""
 ## Confide: 0 inactive, 1 envelope winner picks First Pick, 2 complete (reveal sent to First Pick only).
 var after_mission_confide_phase: int = 0
 var after_mission_confide_first_peer_id: int = 0
-## Only First Pick sees whether the Envelope Winner is Human or Hybrid.
+## Only First Pick sees whether the Artifact Winner is Human or Hybrid.
 var after_mission_confide_reveal_message_local: String = ""
 ## Suppressor: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for mission hunter block).
 var after_mission_suppressor_phase: int = 0
@@ -271,40 +275,40 @@ var after_mission_recount_private_info_local: String = ""
 ## Public overview for each after-mission random event (shown once to all players in the lobby).
 const AFTER_MISSION_ITEM_OVERVIEW_TEXTS: Dictionary = {
 	"Suppressor": (
-		"The Envelope Winner chooses a player who cannot fail the mission during the first 30 seconds "
+		"The Artifact Winner chooses a player who cannot fail the mission during the first 30 seconds "
 		+ "of each future mission."
 	),
 	"Blackmail": (
-		"The Envelope Winner gains a one-time ability to take the Captain title in a future round lobby "
+		"The Artifact Winner gains a one-time ability to take the Captain title in a future round lobby "
 		+ "before a mission starts."
 	),
 	"No Confidence": (
-		"The Envelope Winner chooses another player who must submit their vote first, which is "
+		"The Artifact Winner chooses another player who must submit their vote first, which is "
 		+ "immediately revealed before other players vote."
 	),
 	"Recount": (
-		"The Envelope Winner gains a one-time ability to overturn a successful vote. "
+		"The Artifact Winner gains a one-time ability to overturn a successful vote. "
 		+ "This counts as a failed vote."
 	),
 	"Cloak": (
-		"The Envelope Winner assigns the Cloak to another player. That player may activate the cloak "
+		"The Artifact Winner assigns the Cloak to another player. That player may activate the cloak "
 		+ "once during a mission to reduce their strikes by 1. If they do this, five extra flying guards "
 		+ "immediately spawn throughout the level."
 	),
 	"Mysterious Device": (
-		"The Envelope Winner chooses another player, then chooses whether to increase or decrease "
+		"The Artifact Winner chooses another player, then chooses whether to increase or decrease "
 		+ "that player's movement speed by 15% for the rest of the game."
 	),
 	"Lab Test": (
-		"The Envelope Winner chooses a player. That player must choose another player to reveal "
+		"The Artifact Winner chooses a player. That player must choose another player to reveal "
 		+ "their role to in secret."
 	),
 	"Interrogation": (
-		"The Envelope Winner chooses a player. That player chooses a neighbor and discovers "
+		"The Artifact Winner chooses a player. That player chooses a neighbor and discovers "
 		+ "their role in secret."
 	),
 	"Confide": (
-		"The Envelope Winner chooses a player to reveal their role to in secret."
+		"The Artifact Winner chooses a player to reveal their role to in secret."
 	),
 }
 ## No Confidence: 0 inactive, 1 envelope winner picks First Pick, 2 complete (First Pick stored for voting order this session).
@@ -331,6 +335,8 @@ var after_mission_cloak_private_info_local: String = ""
 var full_game_cloak_first_pick_peer_id: int = 0
 ## Full game: while true, cloak holder may use K once; becomes false after use until a new Cloak First Pick is set.
 var full_game_cloak_reduce_strike_unused: bool = false
+## Full game: bombs remaining per peer (3 at session start).
+var full_game_bombs_remaining_by_peer: Dictionary = {}
 ## Full game: items already selected in previous after-mission lobbies this session (no repeats).
 var full_game_used_after_mission_items: Array = []
 
@@ -472,6 +478,7 @@ func _clear_session_game_stats_for_rematch_local() -> void:
 	full_game_mysterious_device_move_mult_by_peer.clear()
 	full_game_cloak_first_pick_peer_id = 0
 	full_game_cloak_reduce_strike_unused = false
+	full_game_bombs_remaining_by_peer.clear()
 	full_game_used_after_mission_items.clear()
 	full_game_rounds_completed = 0
 	full_game_round_activity_history.clear()
@@ -507,6 +514,7 @@ func prepare_same_group_rematch() -> void:
 	_broadcast_revealed_primary_states()
 	_broadcast_briefcase_carrier()
 	_broadcast_full_game_mysterious_device_move_mults()
+	init_full_game_bombs_for_session()
 
 
 @rpc("call_local", "reliable")
@@ -763,6 +771,8 @@ func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -
 		relay_full_game_cloak_state.rpc_id(
 			new_player_id, full_game_cloak_first_pick_peer_id, full_game_cloak_reduce_strike_unused
 		)
+		init_full_game_bombs_for_session()
+		_relay_full_game_bombs_state_to_peer(new_player_id)
 	player_connected.emit(new_player_id, info)
 	if multiplayer.is_server():
 		_ensure_party_first_client_on_host()
@@ -841,6 +851,10 @@ func _on_player_disconnected(id: int) -> void:
 		full_game_cloak_reduce_strike_unused = false
 		if multiplayer.is_server():
 			_broadcast_full_game_cloak_state()
+	if full_game_bombs_remaining_by_peer.has(id):
+		full_game_bombs_remaining_by_peer.erase(id)
+		if multiplayer.is_server():
+			_broadcast_full_game_bombs_state()
 	player_disconnected.emit(id)
 	if multiplayer.is_server():
 		_ensure_party_first_client_on_host()
@@ -1572,7 +1586,76 @@ func assign_full_game_mission_states_if_needed() -> void:
 	for pid_v in ordered_ids:
 		var pid: int = int(pid_v)
 		full_game_mission_states_by_peer[pid] = FULL_GAME_MISSION_STATE_MISSION
+	init_full_game_bombs_for_session()
 	_broadcast_full_game_mission_states()
+
+
+func init_full_game_bombs_for_session() -> void:
+	if single_mission_mode:
+		return
+	for pid_v in get_full_game_ordered_peer_ids():
+		var pid: int = int(pid_v)
+		if not full_game_bombs_remaining_by_peer.has(pid):
+			full_game_bombs_remaining_by_peer[pid] = FULL_GAME_BOMBS_PER_PLAYER
+	if multiplayer.is_server():
+		_broadcast_full_game_bombs_state()
+
+
+func get_full_game_bombs_remaining(peer_id: int) -> int:
+	if single_mission_mode:
+		return 0
+	return int(full_game_bombs_remaining_by_peer.get(int(peer_id), 0))
+
+
+func use_full_game_bomb_as_server(peer_id: int) -> bool:
+	if not multiplayer.is_server() or single_mission_mode:
+		return false
+	var pid: int = int(peer_id)
+	var remaining: int = int(full_game_bombs_remaining_by_peer.get(pid, 0))
+	if remaining <= 0:
+		return false
+	full_game_bombs_remaining_by_peer[pid] = remaining - 1
+	_broadcast_full_game_bombs_state()
+	return true
+
+
+func _broadcast_full_game_bombs_state() -> void:
+	if not multiplayer.is_server():
+		return
+	var pids: Array = []
+	var counts: Array = []
+	for pid_v in full_game_bombs_remaining_by_peer.keys():
+		pids.append(int(pid_v))
+		counts.append(int(full_game_bombs_remaining_by_peer[pid_v]))
+	relay_full_game_bombs_state(pids, counts)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_bombs_state.rpc_id(pid, pids, counts)
+
+
+func _relay_full_game_bombs_state_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var pids: Array = []
+	var counts: Array = []
+	for pid_v in full_game_bombs_remaining_by_peer.keys():
+		pids.append(int(pid_v))
+		counts.append(int(full_game_bombs_remaining_by_peer[pid_v]))
+	if int(peer_id) == 1:
+		relay_full_game_bombs_state(pids, counts)
+	else:
+		relay_full_game_bombs_state.rpc_id(int(peer_id), pids, counts)
+
+
+@rpc("call_local", "reliable")
+func relay_full_game_bombs_state(peer_ids: Array, counts: Array) -> void:
+	full_game_bombs_remaining_by_peer.clear()
+	for i in peer_ids.size():
+		if i >= counts.size():
+			break
+		full_game_bombs_remaining_by_peer[int(peer_ids[i])] = int(counts[i])
 
 
 func get_full_game_mission_state_for_peer(peer_id: int) -> String:
@@ -2522,8 +2605,11 @@ func get_lobby_player_color(peer_id: int) -> Color:
 	return Color(0.2, 0.6, 0.9)
 
 
-## Full game 5–6 players: base list only. 7–10: base plus Lab Test / Interrogation / Confide (all eligible for random pick).
+## Full game 4 players: Suppressor / Blackmail / Cloak / Mysterious Device (repeatable).
+## 5–6 players: base list only. 7–10: base plus Lab Test / Interrogation / Confide.
 func get_after_mission_item_pool_for_player_count(player_count: int) -> PackedStringArray:
+	if player_count == 4:
+		return AFTER_MISSION_LOBBY_ITEMS_FOUR_PLAYER.duplicate()
 	var pool := AFTER_MISSION_LOBBY_ITEMS_BASE.duplicate()
 	if player_count >= 7:
 		pool.append_array(AFTER_MISSION_LOBBY_ITEMS_SEVEN_PLUS)
@@ -2532,6 +2618,20 @@ func get_after_mission_item_pool_for_player_count(player_count: int) -> PackedSt
 		if item not in full_game_used_after_mission_items:
 			filtered.append(item)
 	return filtered
+
+
+func full_game_uses_after_mission_lobby(rounds_completed: int = full_game_rounds_completed) -> bool:
+	if single_mission_mode:
+		return false
+	var n: int = get_session_participant_count()
+	var r: int = int(rounds_completed)
+	return n >= 4 and n <= 10 and r >= 1 and r <= 4
+
+
+func get_after_mission_lobby_continue_scene_path() -> String:
+	if get_session_participant_count() == 4:
+		return "res://captain_chooses_lobby.tscn"
+	return "res://full_game_lobby.tscn"
 
 
 func _clear_after_mission_envelope_lobby_transient() -> void:
@@ -2675,7 +2775,7 @@ func _sync_after_mission_blackmail_state_to_peer(peer_id: int) -> void:
 func _apply_blackmail_take_captain_title_as_server(holder_peer_id: int) -> void:
 	if not multiplayer.is_server() or single_mission_mode:
 		return
-	if get_session_participant_count() < 5:
+	if get_session_participant_count() < 4:
 		return
 	var h: int = int(holder_peer_id)
 	if h == 0 or not players.has(h):
@@ -3112,7 +3212,7 @@ func get_after_mission_selected_item_overview_text() -> String:
 	if winner_id == 0:
 		return overview
 	var winner_name: String = get_lobby_player_display_name(winner_id)
-	return overview.replace("The Envelope Winner", winner_name).replace("Envelope Winner", winner_name)
+	return overview.replace("The Artifact Winner", winner_name).replace("Artifact Winner", winner_name)
 
 
 func get_after_mission_no_confidence_overview_text() -> String:
@@ -3934,7 +4034,39 @@ func after_mission_envelope_can_captain_continue() -> bool:
 	return after_mission_lobby_envelope_winner_peer_id != 0
 
 
-## After Mission lobby: Captain Continue requires envelope readiness plus random event flows when active.
+const AFTER_MISSION_IDENTITY_VIEWER_CONTINUE_ITEMS: Array = [
+	"Lab Test", "Interrogation", "Confide",
+]
+
+
+func after_mission_lobby_uses_identity_viewer_continue() -> bool:
+	return str(after_mission_lobby_selected_item).strip_edges() in AFTER_MISSION_IDENTITY_VIEWER_CONTINUE_ITEMS
+
+
+## Peer who may press Continue in the after-mission lobby (identity viewer or Captain).
+func after_mission_lobby_continue_peer_id() -> int:
+	var item: String = str(after_mission_lobby_selected_item).strip_edges()
+	match item:
+		"Lab Test":
+			if after_mission_lobby_envelope_winner_peer_id != 0 and after_mission_lab_test_phase >= 3:
+				return int(after_mission_lab_test_second_peer_id)
+			return 0
+		"Interrogation":
+			if after_mission_lobby_envelope_winner_peer_id != 0 and after_mission_interrogation_phase >= 3:
+				return int(after_mission_interrogation_first_peer_id)
+			return 0
+		"Confide":
+			if after_mission_lobby_envelope_winner_peer_id != 0 and after_mission_confide_phase >= 2:
+				return int(after_mission_confide_first_peer_id)
+			return 0
+	if not after_mission_envelope_can_captain_continue():
+		return 0
+	if captain_peer_id > 0 and is_captain_peer(int(captain_peer_id)):
+		return int(captain_peer_id)
+	return 0
+
+
+## After Mission lobby: Continue requires envelope readiness plus random event flows when active.
 func after_mission_lobby_captain_can_continue() -> bool:
 	if not after_mission_envelope_can_captain_continue():
 		return false

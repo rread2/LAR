@@ -75,7 +75,10 @@ const AFTER_MISSION_LOBBY_THREE_RIGHT_NODES: PackedStringArray = [
 const EVENT_SUBTITLE_LABEL := "EventSubtitleLabel"
 const AFTER_MISSION_RIGHT_COL_MAX_W := 168.0
 const AFTER_MISSION_RIGHT_BTN_HEIGHT_FRAC := 0.055
-const AFTER_MISSION_PICK_BUBBLE_MAX := 40.0
+const AFTER_MISSION_PICK_GRID_COLUMNS := 2
+const AFTER_MISSION_PICK_GRID_SEP := 6.0
+const AFTER_MISSION_PICK_BUBBLE_MAX := 64.0
+const AFTER_MISSION_PICK_BUBBLE_MIN := 48.0
 const FULL_GAME_TITLE_TO_COLUMNS_GAP_FRAC := 0.045
 const LEFT_TOP_SPACER := "LobbyLeftTopSpacer"
 const LEFT_CONTENT := "LobbyLeftContent"
@@ -744,11 +747,14 @@ func _apply_after_mission_event_section(
 	elif section is Button:
 		section.custom_minimum_size = Vector2(btn_w, row_h)
 		section.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	elif section is HBoxContainer and section.name.ends_with("PickRow"):
+	elif section.name.ends_with("PickRow") and section is BoxContainer:
 		if compact:
-			_apply_after_mission_pick_row(section as HBoxContainer, action_w, row_h)
-		else:
+			_apply_after_mission_action_pick_row(section as BoxContainer, action_w, row_h, label_font, btn_w)
+		elif section is HBoxContainer:
 			_apply_pick_row(section as HBoxContainer, action_w, row_h, label_font)
+	elif section.name.ends_with("PlayerPickRow") and section is HBoxContainer:
+		if compact:
+			_apply_after_mission_player_pick_grid(section as HBoxContainer, action_w, row_h)
 	elif section is HBoxContainer and section.name.ends_with("DirectionRow"):
 		for dir_btn in section.get_children():
 			if dir_btn is Button:
@@ -762,24 +768,40 @@ func _apply_after_mission_event_section(
 				_apply_after_mission_event_section(nested as Control, action_w, btn_w, row_h, label_font, compact)
 
 
-func _apply_after_mission_pick_row(row: HBoxContainer, col_w: float, row_h: float) -> void:
+func _apply_after_mission_action_pick_row(
+	row: BoxContainer,
+	col_w: float,
+	row_h: float,
+	label_font: int,
+	btn_w: float
+) -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	var visible_controls: Array = []
 	for child in row.get_children():
-		if child is Control and (child as Control).visible:
-			visible_controls.append(child as Control)
-	if visible_controls.is_empty():
-		return
-	var sep := 6.0
-	var bubble_w := (col_w - sep * float(visible_controls.size() - 1)) / float(visible_controls.size())
-	bubble_w = clampf(bubble_w, 24.0, AFTER_MISSION_PICK_BUBBLE_MAX)
-	var bubble_h := clampf(minf(row_h * 1.8, bubble_w * 1.05), 36.0, 52.0)
-	for bubble in visible_controls:
-		if bubble.has_method("apply_viewport_size"):
-			bubble.call("apply_viewport_size", bubble_w, bubble_h)
-		else:
-			bubble.custom_minimum_size = Vector2(bubble_w, bubble_h)
+		if not (child is Control) or not (child as Control).visible:
+			continue
+		if child.name.ends_with("PlayerPickRow"):
+			_apply_after_mission_player_pick_grid(child as HBoxContainer, col_w, row_h)
+		elif child is Button:
+			var btn := child as Button
+			btn.custom_minimum_size = Vector2(btn_w, row_h)
+			btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			btn.add_theme_font_size_override("font_size", label_font)
+
+
+func _apply_after_mission_player_pick_grid(pick_row: HBoxContainer, col_w: float, row_h: float) -> void:
+	pick_row.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var bubble_w := (
+		col_w - AFTER_MISSION_PICK_GRID_SEP * float(AFTER_MISSION_PICK_GRID_COLUMNS - 1)
+	) / float(AFTER_MISSION_PICK_GRID_COLUMNS)
+	bubble_w = clampf(bubble_w, AFTER_MISSION_PICK_BUBBLE_MIN, AFTER_MISSION_PICK_BUBBLE_MAX)
+	var bubble_h := clampf(minf(row_h * 2.4, bubble_w * 1.15), 56.0, 72.0)
+	if pick_row.has_method("apply_viewport_size"):
+		pick_row.call("apply_viewport_size", col_w, bubble_w, bubble_h)
+	else:
+		for child in pick_row.get_children():
+			if child.has_method("apply_viewport_size"):
+				child.call("apply_viewport_size", bubble_w, bubble_h)
 
 
 func _apply_square_action_button(button: Button, col_w: float, vp_h: float) -> void:

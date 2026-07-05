@@ -371,6 +371,20 @@ func _can_use_manhole_portal() -> bool:
 	return _is_manhole_sidescroll_mission()
 
 
+func _try_drop_bomb_input() -> void:
+	if not _multiplayer_active() or not _is_local_owned_player():
+		return
+	if not _action_just_pressed("drop_bomb"):
+		return
+	var g = _get_game()
+	if g == null:
+		return
+	if multiplayer.is_server():
+		g.apply_drop_bomb_for_peer(int(name))
+	else:
+		g.request_drop_bomb.rpc_id(1)
+
+
 func _try_manhole_portal_input() -> void:
 	if not _multiplayer_active() or not _can_use_manhole_portal() or not _is_local_owned_player():
 		return
@@ -425,6 +439,7 @@ func _physics_process_sidescroll(delta: float) -> void:
 	move_and_slide()
 	_try_manhole_portal_input()
 	_try_activate_hunters_input()
+	_try_drop_bomb_input()
 	_sync_position = position
 	queue_redraw()
 	_pos_sync_frame += 1
@@ -521,6 +536,7 @@ func _physics_process(delta: float) -> void:
 			else:
 				g3.request_transfer_briefcase.rpc_id(1)
 		_try_activate_hunters_input()
+		_try_drop_bomb_input()
 		if _action_just_pressed("cloak_reduce_strike"):
 			var gk = _get_game()
 			if multiplayer.is_server():
