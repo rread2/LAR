@@ -4,10 +4,11 @@ A Godot 4.6 multiplayer game with WebRTC peer-to-peer networking over a REST sig
 
 ## Features
 
-- **WebRTC lobby**: Host creates a room and shares a 6-character join code
+- **WebRTC lobby**: Host creates a room and shares a join code
+- **Arcadii v1 signaling**: REST + optional WSS push gateway, signal-id dedupe, ICE recovery ladder, connect telemetry
 - **Cross-platform**: Web/HTML5 export (built-in WebRTC) and Windows native (via [webrtc-native](https://github.com/godotengine/webrtc-native))
 - **Synced gameplay**: Existing `@rpc` multiplayer, lobby, and game flow unchanged
-- **TURN/STUN**: ICE servers are provided by the signaling backend on room create/join
+- **TURN/STUN**: ICE servers are provided by the signaling backend on room create/join (refresh-ice on tier-2 recovery)
 
 ## Windows WebRTC setup (editor + desktop export)
 
@@ -53,8 +54,10 @@ A Windows host and a Web client (or the reverse) can use the same join code — 
 
 ## Project structure
 
-- [`network/webrtc_config.gd`](network/webrtc_config.gd) — API key, URLs, ICE helpers
-- [`network/signaling_client.gd`](network/signaling_client.gd) — REST signaling wrapper
+- [`network/webrtc_config.gd`](network/webrtc_config.gd) — API key, URLs, ICE helpers, test flags (`?relay=1`, `?net=debug`)
+- [`network/signaling_client.gd`](network/signaling_client.gd) — REST signaling wrapper (rooms, signals, refresh-ice, telemetry)
+- [`network/signal_push_gateway.gd`](network/signal_push_gateway.gd) — WSS push fast path with poll fallback
+- [`network/webrtc_connection_recovery.gd`](network/webrtc_connection_recovery.gd) — §4.3 recovery ladder (ICE restart → tier-2 renegotiate)
 - [`network/webrtc_session.gd`](network/webrtc_session.gd) — WebRTC host/client orchestration
 - [`Lobby.gd`](Lobby.gd) — Autoload: lobby state, player registration, WebRTC session
 - [`main.tscn`](main.tscn) / [`main.gd`](main.gd) — Lobby UI (join code host/join)
@@ -64,5 +67,6 @@ A Windows host and a Web client (or the reverse) can use the same join code — 
 
 - **"WebRTC unavailable"** — On Windows, install `webrtc/` from webrtc-native. On Web, use the HTML5 export.
 - **Join fails / CORS errors (Web)** — Serve over HTTP(S); the signaling API must allow browser origins.
-- **ICE stuck on checking** — Verify the create/join response includes a `turn:` entry in `ice_servers`. For TURN debugging only, temporarily set `iceTransportPolicy: "relay"` in `WebRTCPeerConnection.initialize()`.
+- **ICE stuck on checking** — Verify the create/join response includes a `turn:` entry in `ice_servers`. For TURN-only testing, append `?relay=1` to the web URL.
+- **Connection blip mid-game** — Brief disconnects should recover via ICE restart; only sustained outages trigger disconnect. Enable `?net=debug` for verbose logs.
 - **Windows firewall** — Allow the game executable through the firewall if connections never complete.

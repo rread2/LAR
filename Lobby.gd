@@ -1223,6 +1223,7 @@ func _on_webrtc_connection_failed(reason: String) -> void:
 
 
 func _on_server_disconnected() -> void:
+	full_game_consecutive_vote_failures = 0
 	multiplayer.multiplayer_peer = null
 	players.clear()
 	primary_states_by_peer.clear()
@@ -1237,7 +1238,6 @@ func _on_server_disconnected() -> void:
 	full_game_vote_submitted_by_peer.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
-	_set_full_game_consecutive_vote_failures(0)
 	full_game_last_chance_submitted_by_peer.clear()
 	full_game_last_chance_hybrid_picks_by_peer.clear()
 	full_game_last_chance_sealed = false
@@ -1412,7 +1412,7 @@ func should_show_other_hybrids_for_local_player() -> bool:
 
 
 func refresh_local_other_hybrid_roster() -> void:
-	if not multiplayer.is_server() or multiplayer.multiplayer_peer == null:
+	if multiplayer.multiplayer_peer == null or not multiplayer.is_server():
 		return
 	var local_pid: int = multiplayer.get_unique_id()
 	_apply_local_other_hybrid_roster(_compute_other_hybrid_lines_for_peer(local_pid))
@@ -2186,7 +2186,7 @@ func request_full_game_round_activity_history_snapshot() -> void:
 func _set_full_game_consecutive_vote_failures(count: int) -> void:
 	full_game_consecutive_vote_failures = maxi(0, int(count))
 	full_game_consecutive_vote_failures_updated.emit()
-	if multiplayer.is_server() and multiplayer.multiplayer_peer != null:
+	if multiplayer.multiplayer_peer != null and multiplayer.is_server():
 		relay_full_game_consecutive_vote_failures.rpc(full_game_consecutive_vote_failures)
 
 

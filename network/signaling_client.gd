@@ -13,6 +13,7 @@ class SignalingError extends RefCounted:
 signal debug_log(line: String)
 
 var _http: HTTPRequest
+var _telemetry_http: HTTPRequest
 var _busy: bool = false
 var _backoff_sec: float = 0.0
 
@@ -20,18 +21,18 @@ var _backoff_sec: float = 0.0
 func _ready() -> void:
 	_http = HTTPRequest.new()
 	add_child(_http)
+	_telemetry_http = HTTPRequest.new()
+	add_child(_telemetry_http)
 
 
 func create_room(display_name: String = "") -> Dictionary:
 	var body := {
 		"game_id": WebRtcConfig.GAME_ID,
+		"display_name": display_name if not display_name.is_empty() else "Host",
+		"host_kind": "screen",
 		"max_peers": WebRtcConfig.MAX_PEERS,
 		"visibility": "private",
-		"code_length": WebRtcConfig.JOIN_CODE_LENGTH,
 	}
-	if not display_name.is_empty():
-		body["host_display_name"] = display_name
-		body["display_name"] = display_name
 	return await _request_json(HTTPClient.METHOD_POST, "/api/rooms", body)
 
 
@@ -49,17 +50,36 @@ func get_room(room_id: String) -> Dictionary:
 
 func end_room(room_id: String, host_secret: String) -> Dictionary:
 	return await _request_json(
-		HTTPClient.METHOD_PATCH,
+		HTTPClient.METHOD_DELETE,
 		"/api/rooms/%s" % room_id,
-		{"host_secret": host_secret, "status": "ended"}
+		{"host_secret": host_secret}
 	)
 
 
 func join_room(room_id: String, display_name: String = "") -> Dictionary:
-	var body := {"kind": "client"}
+	var body := {"kind": "screen"}
 	if not display_name.is_empty():
 		body["display_name"] = display_name
 	return await _request_json(HTTPClient.METHOD_POST, "/api/rooms/%s/peers" % room_id, body)
+
+
+func refresh_ice(room_id: String, host_secret: String = "", peer_id: String = "", peer_secret: String = "") -> Dictionary:
+	var body: Dictionary = {}
+	if not host_secret.is_empty():
+		body["host_secret"] = host_secret
+	elif not peer_secret.is_empty():
+		body["peer_secret"] = peer_secret
+		body["peer_id"] = peer_id
+	return await _request_json(HTTPClient.METHOD_POST, "/api/rooms/%s/refresh-ice" % room_id, body)
+
+
+func post_telemetry(payload: Dictionary) -> void:
+	var url := WebRtcConfig.BASE_URL + "/api/telemetry/connect"
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"X-API-Key: %s" % WebRtcConfig.API_KEY,
+	])
+	_telemetry_http.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(payload))
 
 
 func update_peer_status(room_id: String, peer_id: String, peer_secret: String, status: String) -> Dictionary:
@@ -73,7 +93,8 @@ func update_peer_status(room_id: String, peer_id: String, peer_secret: String, s
 func leave_room(room_id: String, peer_id: String, peer_secret: String) -> Dictionary:
 	return await _request_json(
 		HTTPClient.METHOD_DELETE,
-		"/api/rooms/%s/peers/%s?peer_secret=%s" % [room_id, peer_id, peer_secret.uri_encode()]
+		"/api/rooms/%s/peers/%s" % [room_id, peer_id],
+		{"peer_secret": peer_secret}
 	)
 
 

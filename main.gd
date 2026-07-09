@@ -160,8 +160,10 @@ func _ready() -> void:
 	join_button.pressed.connect(_on_join_pressed)
 	name_edit.text_submitted.connect(_on_name_submitted)
 	name_edit.focus_entered.connect(_on_name_focus_entered)
+	name_edit.web_overlay_opening.connect(_on_name_focus_entered)
 	name_edit.focus_exited.connect(_on_name_focus_exited)
 	name_edit.text_changed.connect(_on_name_changed)
+	join_code_edit.force_uppercase = true
 	game_mode_choice_row.choice_selected.connect(_on_game_mode_selected)
 	difficulty_choice_row.choice_selected.connect(_on_difficulty_selected)
 	skill_level_choice_row.choice_selected.connect(_on_skill_level_selected)

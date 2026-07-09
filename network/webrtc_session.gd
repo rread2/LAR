@@ -9,26 +9,35 @@ signal debug_log(line: String)
 enum Role { NONE, HOST, CLIENT }
 
 var _signaling: SignalingClient
+var _signal_push: SignalPushGateway
 var _role: Role = Role.NONE
 var _room_id: String = ""
 var _join_code: String = ""
 var _host_secret: String = ""
+var _host_api_peer_id: String = ""
+var _room_token: String = ""
+var _signal_gw: String = ""
 var _peer_id: String = ""
 var _peer_secret: String = ""
 var _ice_servers: Array = []
 var _godot_id: int = 0
 var _webrtc_mp: WebRTCMultiplayerPeer
 var _signal_since_id: int = 0
+var _last_applied_signal_id: int = 0
 var _signal_poll_active: bool = false
 var _client_poll_active: bool = false
 var _client_pc: WebRTCPeerConnection
 var _client_remote_desc_set: bool = false
 var _client_pending_candidates: Array = []
 var _client_status_patch_started: bool = false
+var _client_recovery: WebRtcConnectionRecovery
 var _peer_sessions: Dictionary = {}
 var _closing: bool = false
 var last_error: String = ""
 var _debug_origin_ms: int = 0
+var _connect_start_ms: int = 0
+var _telemetry_outcome_sent: bool = false
+var _signaling_path: String = "poll"
 var _client_last_conn_state: int = -1
 var _client_last_gather_state: int = -1
 var _client_last_signal_state: int = -1
@@ -39,6 +48,11 @@ func _ready() -> void:
 	_signaling = SignalingClient.new()
 	add_child(_signaling)
 	_signaling.debug_log.connect(_log)
+	_signal_push = SignalPushGateway.new()
+	add_child(_signal_push)
+	_signal_push.signal_received.connect(_on_push_signal)
+	_signal_push.open_state_changed.connect(_on_push_open_changed)
+	_signal_push.debug_log.connect(_log)
 
 
 func _log(message: String) -> void:
@@ -77,10 +91,15 @@ func _process(_delta: float) -> void:
 				continue
 			var conn: WebRTCPeerConnection = _webrtc_mp.get_peer(godot_id).connection
 			conn.poll()
+			var recovery: WebRtcConnectionRecovery = session.get("recovery", null)
+			if recovery != null:
+				recovery.poll()
 			_host_notify_peer_connected_if_ready(api_id, session, godot_id)
 	elif _role == Role.CLIENT and _client_pc != null:
 		_client_pc.poll()
 		_client_log_webrtc_states()
+		if _client_recovery != null:
+			_client_recovery.poll()
 		_client_check_connected()
 
 
@@ -104,7 +123,12 @@ func start_host(display_name: String = "") -> Error:
 	_room_id = str(data.get("room_id", ""))
 	_join_code = str(data.get("join_code", ""))
 	_host_secret = str(data.get("host_secret", ""))
+	_host_api_peer_id = str(data.get("host_peer_id", ""))
+	_room_token = str(data.get("room_token", ""))
+	_signal_gw = str(data.get("signal_gw", ""))
 	_ice_servers = data.get("ice_servers", [])
+	_connect_start_ms = Time.get_ticks_msec()
+	_telemetry_outcome_sent = false
 	if _room_id.is_empty() or _host_secret.is_empty():
 		_role = Role.NONE
 		last_error = "Invalid create room response"
@@ -119,6 +143,8 @@ func start_host(display_name: String = "") -> Error:
 		return err
 	get_parent().multiplayer.multiplayer_peer = _webrtc_mp
 	_signal_since_id = 0
+	_last_applied_signal_id = 0
+	_start_signal_push()
 	await _host_poll_roster_once()
 	_host_signal_poll_loop()
 	host_ready.emit(_join_code)
@@ -176,6 +202,8 @@ func start_client(join_code: String, display_name: String = "") -> Error:
 	var join_data: Dictionary = joined.data
 	_peer_id = str(join_data.get("peer_id", ""))
 	_peer_secret = str(join_data.get("peer_secret", ""))
+	_room_token = str(join_data.get("room_token", ""))
+	_signal_gw = str(join_data.get("signal_gw", ""))
 	_ice_servers = join_data.get("ice_servers", [])
 	var slot: int = int(join_data.get("slot", 0))
 	_godot_id = slot
@@ -225,6 +253,11 @@ func start_client(join_code: String, display_name: String = "") -> Error:
 	_log("WebRTC multiplayer peer assigned (unique_id=%d)" % _godot_id)
 	_log("Peer added — polling signaling for host offer (up to %.0fs)…" % WebRtcConfig.CLIENT_CONNECT_TIMEOUT_SEC)
 	_signal_since_id = 0
+	_last_applied_signal_id = 0
+	_connect_start_ms = Time.get_ticks_msec()
+	_telemetry_outcome_sent = false
+	_setup_client_recovery()
+	_start_signal_push()
 	_client_signal_poll_loop()
 	return await _await_client_connected(WebRtcConfig.CLIENT_CONNECT_TIMEOUT_SEC)
 
@@ -235,6 +268,8 @@ func close_session() -> void:
 	_closing = true
 	_signal_poll_active = false
 	_client_poll_active = false
+	if is_instance_valid(_signal_push):
+		_signal_push.stop()
 	if _role == Role.CLIENT and not _peer_id.is_empty() and not _peer_secret.is_empty():
 		_signaling.leave_room(_room_id, _peer_id, _peer_secret)
 	elif _role == Role.HOST and not _host_secret.is_empty() and not _room_id.is_empty():
@@ -259,15 +294,22 @@ func _reset_state() -> void:
 	_room_id = ""
 	_join_code = ""
 	_host_secret = ""
+	_host_api_peer_id = ""
+	_room_token = ""
+	_signal_gw = ""
 	_peer_id = ""
 	_peer_secret = ""
 	_ice_servers = []
 	_godot_id = 0
 	_signal_since_id = 0
+	_last_applied_signal_id = 0
 	_client_remote_desc_set = false
 	_client_pending_candidates.clear()
 	_client_status_patch_started = false
+	_client_recovery = null
 	_peer_sessions.clear()
+	_telemetry_outcome_sent = false
+	_signaling_path = "poll"
 	_reset_client_debug_state()
 
 
@@ -361,7 +403,57 @@ func _host_signal_poll_loop() -> void:
 		var keep_polling := await _host_poll_signals_once()
 		if not keep_polling or not _signal_poll_active:
 			break
-		await _wait_poll_interval(WebRtcConfig.SIGNAL_POLL_SEC)
+		await _wait_poll_interval(_signal_poll_interval_sec())
+
+
+func _signal_poll_interval_sec() -> float:
+	if is_instance_valid(_signal_push) and _signal_push.is_open():
+		return WebRtcConfig.SIGNAL_POLL_WS_SEC
+	return WebRtcConfig.SIGNAL_POLL_SEC
+
+
+func _start_signal_push() -> void:
+	if not is_instance_valid(_signal_push):
+		return
+	if _room_token.is_empty() or _signal_gw.is_empty() or _room_id.is_empty():
+		return
+	var url := WebRtcConfig.build_signal_gateway_url(_signal_gw, _room_id, _room_token)
+	if url.is_empty():
+		return
+	_signal_push.start(url)
+
+
+func _on_push_signal(sig: Dictionary) -> void:
+	if _role == Role.HOST:
+		_apply_signal(sig, _host_process_signal)
+	elif _role == Role.CLIENT:
+		_apply_signal(sig, _client_process_signal)
+
+
+func _on_push_open_changed(is_open: bool) -> void:
+	_signaling_path = "push" if is_open else "poll"
+	if WebRtcConfig.is_net_debug():
+		_log("Signaling path: %s" % _signaling_path)
+
+
+func _apply_signal(sig: Dictionary, handler: Callable) -> void:
+	var signal_id := int(sig.get("signal_id", 0))
+	if signal_id > 0:
+		if signal_id <= _last_applied_signal_id:
+			if WebRtcConfig.is_net_debug():
+				_log("Deduped signal_id=%d" % signal_id)
+			return
+		_last_applied_signal_id = signal_id
+	handler.call(sig)
+
+
+func _ingest_polled_signals(signals: Array) -> void:
+	for sig in signals:
+		if sig is Dictionary:
+			if _role == Role.HOST:
+				_apply_signal(sig, _host_process_signal)
+			elif _role == Role.CLIENT:
+				_apply_signal(sig, _client_process_signal)
 
 
 func _host_poll_signals_once() -> bool:
@@ -380,9 +472,7 @@ func _host_poll_signals_once() -> bool:
 			return false
 		var data: Dictionary = result.data
 		var signals: Array = data.get("signals", [])
-		for sig in signals:
-			if sig is Dictionary:
-				_host_process_signal(sig)
+		_ingest_polled_signals(signals)
 		_signal_since_id = int(data.get("next_since_id", _signal_since_id))
 		keep_polling = signals.size() >= WebRtcConfig.MAX_SIGNAL_BATCH
 	return true
@@ -407,12 +497,23 @@ func _process_roster_peers(peers: Array) -> void:
 	for p in peers:
 		if typeof(p) != TYPE_DICTIONARY:
 			continue
-		if str(p.get("kind", "")) != "client":
+		var peer_kind := str(p.get("kind", ""))
+		if peer_kind == "host":
+			continue
+		if not WebRtcConfig.is_screen_peer_kind(peer_kind):
 			continue
 		var api_id := str(p.get("peer_id", ""))
 		if api_id.is_empty() or _peer_sessions.has(api_id):
 			continue
+		if not _host_api_peer_id.is_empty() and api_id == _host_api_peer_id:
+			continue
 		var slot: int = int(p.get("slot", 0))
+		if slot < 2:
+			if WebRtcConfig.is_net_debug():
+				_log("Roster: skipped %s (slot %d — reserved for host)" % [api_id, slot])
+			continue
+		if _webrtc_mp.has_peer(slot):
+			continue
 		_log("Roster: new client %s (slot %d) — starting WebRTC offer" % [api_id, slot])
 		_host_begin_peer(api_id, slot)
 
@@ -436,7 +537,12 @@ func _host_notify_peer_connected_if_ready(api_peer_id: String, session: Dictiona
 func _host_begin_peer(api_peer_id: String, slot: int) -> void:
 	if not _host_session_active():
 		return
+	if slot < 2:
+		push_warning("Refusing add_peer for %s: slot %d is reserved for the host" % [api_peer_id, slot])
+		return
 	var godot_id: int = slot
+	if _webrtc_mp.has_peer(godot_id):
+		return
 	var pc := WebRTCPeerConnection.new()
 	var init_err := pc.initialize(WebRtcConfig.normalize_ice_servers(_ice_servers))
 	if init_err != OK:
@@ -456,8 +562,9 @@ func _host_begin_peer(api_peer_id: String, slot: int) -> void:
 		"godot_id": godot_id,
 		"remote_desc_set": false,
 		"pending_candidates": [],
-		"signaling_done": false,
 		"multiplayer_notified": false,
+		"recovery": _make_host_peer_recovery(api_peer_id, godot_id),
+		"offer_payload_extra": {},
 	}
 	pc.create_offer()
 
@@ -468,20 +575,25 @@ func _host_on_session_description(type: String, sdp: String, api_peer_id: String
 	_webrtc_mp.get_peer(godot_id).connection.set_local_description(type, sdp)
 	if type != "offer":
 		return
+	var session: Dictionary = _peer_sessions.get(api_peer_id, {})
+	var payload: Dictionary = {"type": type, "sdp": sdp}
+	var extra: Variant = session.get("offer_payload_extra", {})
+	if extra is Dictionary and not (extra as Dictionary).is_empty():
+		for key in (extra as Dictionary).keys():
+			payload[key] = (extra as Dictionary)[key]
+		session["offer_payload_extra"] = {}
+		_peer_sessions[api_peer_id] = session
 	await _signaling.send_host_signal(
 		_room_id,
 		_host_secret,
 		api_peer_id,
 		"offer",
-		{"type": type, "sdp": sdp}
+		payload
 	)
 
 
 func _host_on_ice_candidate(mid: String, index: int, sdp: String, api_peer_id: String) -> void:
 	if not _peer_sessions.has(api_peer_id):
-		return
-	var session: Dictionary = _peer_sessions[api_peer_id]
-	if session.get("signaling_done", false):
 		return
 	await _signaling.send_host_signal(
 		_room_id,
@@ -508,8 +620,6 @@ func _host_process_signal(sig: Dictionary) -> void:
 	if not _peer_sessions.has(sender):
 		return
 	var session: Dictionary = _peer_sessions[sender]
-	if session.get("signaling_done", false):
-		return
 	var godot_id: int = int(session.get("godot_id", 0))
 	if not _webrtc_mp.has_peer(godot_id):
 		return
@@ -519,8 +629,7 @@ func _host_process_signal(sig: Dictionary) -> void:
 			pc.set_remote_description("answer", str(payload.get("sdp", "")))
 			session["remote_desc_set"] = true
 			_flush_pending_candidates(pc, session)
-			if _webrtc_mp.get_peer(godot_id).get("connected", false):
-				session["signaling_done"] = true
+			_peer_sessions[sender] = session
 		"ice_candidate":
 			_queue_ice_candidate(pc, session, payload)
 
@@ -529,9 +638,9 @@ func _client_signal_poll_loop() -> void:
 	_client_poll_active = true
 	while _client_poll_active and _role == Role.CLIENT and not _closing:
 		var keep_polling := await _client_poll_signals_once()
-		if not keep_polling or not _client_poll_active or _client_status_patch_started:
+		if not keep_polling or not _client_poll_active:
 			break
-		await _wait_poll_interval(WebRtcConfig.SIGNAL_POLL_SEC)
+		await _wait_poll_interval(_signal_poll_interval_sec())
 
 
 func _client_poll_signals_once() -> bool:
@@ -549,14 +658,9 @@ func _client_poll_signals_once() -> bool:
 		var signals: Array = data.get("signals", [])
 		if not signals.is_empty():
 			_log("Signal poll: %d message(s), since_id=%d" % [signals.size(), _signal_since_id])
-		for sig in signals:
-			if sig is Dictionary:
-				_client_process_signal(sig)
+		_ingest_polled_signals(signals)
 		_signal_since_id = int(data.get("next_since_id", _signal_since_id))
 		keep_polling = signals.size() >= WebRtcConfig.MAX_SIGNAL_BATCH
-		if _client_status_patch_started:
-			_client_poll_active = false
-			return false
 	return true
 
 
@@ -567,11 +671,7 @@ func _client_process_signal(sig: Dictionary) -> void:
 	var payload: Dictionary = sig.get("payload", {})
 	match sig_type:
 		"offer":
-			var sdp := str(payload.get("sdp", ""))
-			_log("Received offer from host (%d bytes SDP)" % sdp.length())
-			_client_pc.set_remote_description("offer", sdp)
-			_client_remote_desc_set = true
-			_flush_client_pending()
+			_client_handle_offer(payload)
 		"lobby_snapshot":
 			_client_handle_lobby_snapshot(payload)
 		"ice_candidate":
@@ -584,6 +684,22 @@ func _client_process_signal(sig: Dictionary) -> void:
 				_client_pending_candidates.append(payload)
 		_:
 			_log("Received unknown signal type: %s" % sig_type)
+
+
+func _client_handle_offer(payload: Dictionary) -> void:
+	if _client_pc == null:
+		return
+	var sdp := str(payload.get("sdp", ""))
+	var renegotiate := bool(payload.get("renegotiate", false))
+	var renegotiate_tag := ", renegotiate" if renegotiate else ""
+	_log("Received offer from host (%d bytes SDP%s)" % [sdp.length(), renegotiate_tag])
+	if renegotiate:
+		await _client_rebuild_peer_connection(true)
+	if _client_pc == null:
+		return
+	_client_pc.set_remote_description("offer", sdp)
+	_client_remote_desc_set = true
+	_flush_client_pending()
 
 
 func _client_on_session_description(type: String, sdp: String) -> void:
@@ -605,7 +721,7 @@ func _client_on_session_description(type: String, sdp: String) -> void:
 
 
 func _client_on_ice_candidate(mid: String, index: int, sdp: String) -> void:
-	if _client_status_patch_started:
+	if _client_pc == null:
 		return
 	_log("Sending local ICE candidate: %s" % _short_ice_candidate(sdp))
 	await _signaling.send_peer_signal(
@@ -625,8 +741,8 @@ func _client_check_connected() -> void:
 	if not _webrtc_mp.get_peer(1).get("connected", false):
 		return
 	_client_status_patch_started = true
-	_client_poll_active = false
 	_log("Data channel open — WebRTC ready")
+	_send_connect_telemetry("connected")
 	_client_patch_peer_status()
 
 
@@ -648,6 +764,7 @@ func _await_client_connected(timeout_sec: float) -> Error:
 				+ "'Roster: new client' and 'Received offer from host'."
 			)
 			_log("ERROR: %s" % last_error)
+			_send_connect_telemetry("timeout")
 			_client_poll_active = false
 			connection_failed.emit(last_error)
 			await close_session()
@@ -766,3 +883,144 @@ func _add_ice_candidate(pc: WebRTCPeerConnection, payload: Dictionary) -> void:
 	if candidate.is_empty():
 		return
 	pc.add_ice_candidate(mid, index, candidate)
+
+
+func _setup_client_recovery() -> void:
+	_client_recovery = WebRtcConnectionRecovery.new()
+	_client_recovery.role_is_offerer = false
+	_client_recovery.get_connection_state = func() -> int:
+		if _client_pc != null:
+			return _client_pc.get_connection_state()
+		return WebRTCPeerConnection.STATE_CLOSED
+	_client_recovery.is_active = func() -> bool:
+		return _client_session_active() and _client_pc != null
+	_client_recovery.on_terminal_disconnect = _on_client_terminal_disconnect
+	_client_recovery.on_recovered = func() -> void:
+		_send_connect_telemetry("recovered")
+		_log("Client connection recovered")
+
+
+func _make_host_peer_recovery(api_peer_id: String, godot_id: int) -> WebRtcConnectionRecovery:
+	var recovery := WebRtcConnectionRecovery.new()
+	recovery.role_is_offerer = true
+	recovery.get_connection_state = func() -> int:
+		if not _host_session_active() or not _webrtc_mp.has_peer(godot_id):
+			return WebRTCPeerConnection.STATE_CLOSED
+		return _webrtc_mp.get_peer(godot_id).connection.get_connection_state()
+	recovery.is_active = func() -> bool:
+		return _host_session_active() and _peer_sessions.has(api_peer_id)
+	recovery.on_ice_restart = func() -> void:
+		_host_try_ice_restart(api_peer_id, godot_id)
+	recovery.on_tier2_rebuild = func() -> void:
+		_host_tier2_rebuild(api_peer_id, godot_id)
+	recovery.on_terminal_disconnect = func(reason: String) -> void:
+		_on_host_peer_terminal_disconnect(api_peer_id, godot_id, reason)
+	recovery.on_recovered = func() -> void:
+		_send_connect_telemetry("recovered")
+		_log("Host peer %s recovered" % api_peer_id)
+	return recovery
+
+
+func _host_try_ice_restart(api_peer_id: String, godot_id: int) -> void:
+	if not _webrtc_mp.has_peer(godot_id):
+		return
+	_log("ICE restart offer for peer %s" % api_peer_id)
+	_webrtc_mp.get_peer(godot_id).connection.create_offer()
+
+
+func _host_tier2_rebuild(api_peer_id: String, godot_id: int) -> void:
+	_log("Tier-2 renegotiation for peer %s" % api_peer_id)
+	var refreshed: Dictionary = await _signaling.refresh_ice(_room_id, _host_secret)
+	if not refreshed.get("ok", false):
+		push_warning("refresh-ice failed for %s: %s" % [api_peer_id, str(refreshed.get("error", ""))])
+		return
+	var fresh_servers: Array = refreshed.data.get("ice_servers", [])
+	if fresh_servers.is_empty():
+		return
+	_ice_servers = fresh_servers
+	if _webrtc_mp.has_peer(godot_id):
+		_webrtc_mp.remove_peer(godot_id)
+	var pc := WebRTCPeerConnection.new()
+	var init_err := pc.initialize(WebRtcConfig.normalize_ice_servers(_ice_servers))
+	if init_err != OK:
+		return
+	pc.session_description_created.connect(_host_on_session_description.bind(api_peer_id, godot_id))
+	pc.ice_candidate_created.connect(_host_on_ice_candidate.bind(api_peer_id))
+	var add_err := _webrtc_mp.add_peer(pc, godot_id)
+	if add_err != OK:
+		pc.close()
+		return
+	var session: Dictionary = _peer_sessions.get(api_peer_id, {})
+	session["remote_desc_set"] = false
+	session["pending_candidates"] = []
+	session["offer_payload_extra"] = {"renegotiate": true}
+	_peer_sessions[api_peer_id] = session
+	pc.create_offer()
+
+
+func _client_rebuild_peer_connection(refresh_ice_first: bool) -> void:
+	if refresh_ice_first:
+		var refreshed: Dictionary = await _signaling.refresh_ice(_room_id, "", _peer_id, _peer_secret)
+		if refreshed.get("ok", false):
+			var fresh_servers: Array = refreshed.data.get("ice_servers", [])
+			if not fresh_servers.is_empty():
+				_ice_servers = fresh_servers
+	if _webrtc_mp != null and _webrtc_mp.has_peer(1):
+		_webrtc_mp.remove_peer(1)
+	if _client_pc != null:
+		_client_pc.close()
+	_client_pc = WebRTCPeerConnection.new()
+	var err := _client_pc.initialize(WebRtcConfig.normalize_ice_servers(_ice_servers))
+	if err != OK:
+		return
+	_client_pc.session_description_created.connect(_client_on_session_description)
+	_client_pc.ice_candidate_created.connect(_client_on_ice_candidate)
+	_client_remote_desc_set = false
+	_client_pending_candidates.clear()
+	if _webrtc_mp != null:
+		_webrtc_mp.add_peer(_client_pc, 1)
+
+
+func _on_client_terminal_disconnect(reason: String) -> void:
+	if _closing:
+		return
+	last_error = "WebRTC disconnected: %s" % reason
+	_log("ERROR: %s" % last_error)
+	_send_connect_telemetry("gave_up")
+	connection_failed.emit(last_error)
+
+
+func _on_host_peer_terminal_disconnect(api_peer_id: String, godot_id: int, reason: String) -> void:
+	if _closing:
+		return
+	_log("Host peer %s disconnected: %s" % [api_peer_id, reason])
+	_send_connect_telemetry("gave_up")
+	if _webrtc_mp != null and _webrtc_mp.has_peer(godot_id):
+		_webrtc_mp.remove_peer(godot_id)
+	_peer_sessions.erase(api_peer_id)
+	var lobby: Node = get_parent()
+	if lobby != null and lobby.multiplayer.is_server():
+		if lobby.has_method("_on_player_disconnected"):
+			lobby.call_deferred("_on_player_disconnected", godot_id)
+
+
+func _send_connect_telemetry(outcome: String) -> void:
+	if _telemetry_outcome_sent and outcome == "connected":
+		return
+	if outcome in ["connected", "timeout", "failed", "gave_up"]:
+		_telemetry_outcome_sent = true
+	var connect_ms := 0
+	if _connect_start_ms > 0:
+		connect_ms = Time.get_ticks_msec() - _connect_start_ms
+	var role_name := "host" if _role == Role.HOST else "peer"
+	_signaling.post_telemetry({
+		"outcome": outcome,
+		"role": role_name,
+		"game_id": WebRtcConfig.GAME_ID,
+		"room_id": _room_id,
+		"connect_ms": connect_ms,
+		"candidate_type": "host",
+		"ice_restarts": 0,
+		"signaling_path": _signaling_path,
+		"ua_hint": WebRtcConfig.ua_hint(),
+	})

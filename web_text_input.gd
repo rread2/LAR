@@ -54,6 +54,7 @@ func cancel() -> void:
 func _show_overlay(line_edit: LineEdit) -> void:
 	var vp_size := line_edit.get_viewport().get_visible_rect().size
 	var rect := line_edit.get_global_rect()
+	var force_uppercase := bool(line_edit.get("force_uppercase"))
 	var payload := {
 		"rect": {
 			"x": rect.position.x / vp_size.x,
@@ -61,10 +62,11 @@ func _show_overlay(line_edit: LineEdit) -> void:
 			"w": rect.size.x / vp_size.x,
 			"h": rect.size.y / vp_size.y,
 		},
-		"value": line_edit.text,
+		"value": _normalize_web_text(line_edit, line_edit.text),
 		"placeholder": line_edit.placeholder_text,
 		"maxLength": line_edit.max_length,
 		"inputMode": "text",
+		"forceUppercase": force_uppercase,
 	}
 	var json := JSON.stringify(payload)
 	_js_eval("window.GodotWebTextInput.open(" + json + ")")
@@ -86,9 +88,16 @@ func _poll_js() -> Dictionary:
 func _apply_live_text(line_edit: LineEdit, text: String) -> void:
 	if not is_instance_valid(line_edit):
 		return
-	if line_edit.text == text:
+	var normalized := _normalize_web_text(line_edit, text)
+	if line_edit.text == normalized:
 		return
-	line_edit.text = text
+	line_edit.text = normalized
+
+
+func _normalize_web_text(line_edit: LineEdit, text: String) -> String:
+	if bool(line_edit.get("force_uppercase")):
+		return text.to_upper()
+	return text
 
 
 func _finish(line_edit: LineEdit, result: Dictionary) -> void:

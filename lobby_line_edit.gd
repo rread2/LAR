@@ -2,6 +2,10 @@ extends LineEdit
 
 ## Tap/click focuses the field so the OS or web overlay can open a keyboard.
 
+signal web_overlay_opening
+
+@export var force_uppercase: bool = false
+
 var _web_overlay_open: bool = false
 
 
@@ -9,6 +13,7 @@ func _ready() -> void:
 	focus_mode = Control.FOCUS_ALL
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	keep_editing_on_text_submit = true
+	text_changed.connect(_on_force_uppercase_text_changed)
 	if _get_web_text_input() != null and _web_text_input_available():
 		virtual_keyboard_enabled = false
 	else:
@@ -46,8 +51,18 @@ func _try_open_web_overlay() -> void:
 
 func _run_web_text_overlay(web_input: Node) -> void:
 	_web_overlay_open = true
+	web_overlay_opening.emit()
 	await web_input.open_for(self)
 	_web_overlay_open = false
+
+
+func _on_force_uppercase_text_changed(new_text: String) -> void:
+	if not force_uppercase:
+		return
+	var upper := new_text.to_upper()
+	if upper == new_text:
+		return
+	text = upper
 
 
 func _web_text_input_available() -> bool:

@@ -218,7 +218,14 @@ window.GodotWebTextInput = (function () {
 	}
 
 	input.addEventListener('input', () => {
-		state.text = input.value;
+		let value = input.value;
+		if (state.forceUppercase) {
+			value = value.toUpperCase();
+			if (value !== input.value) {
+				input.value = value;
+			}
+		}
+		state.text = value;
 	});
 
 	input.addEventListener('blur', () => {
@@ -270,10 +277,14 @@ window.GodotWebTextInput = (function () {
 				done: false,
 				rectNorm: opts.rect || null,
 			};
-			input.value = state.text;
+			state.forceUppercase = !!opts.forceUppercase;
+			input.value = state.forceUppercase ? state.text.toUpperCase() : state.text;
 			input.placeholder = opts.placeholder || '';
 			input.maxLength = opts.maxLength > 0 ? opts.maxLength : 524288;
 			input.inputMode = opts.inputMode || 'text';
+			input.autocapitalize = state.forceUppercase ? 'characters' : 'off';
+			input.autocorrect = 'off';
+			input.spellcheck = false;
 			setCanvasLocked(true);
 			overlay.style.display = 'block';
 			positionInput();

@@ -5,9 +5,17 @@ const API_KEY := "mpk_live_1b9g7PU7TNPJC5LI5-QUdGYzDRA3pVVZ"
 const BASE_URL := "https://www.sterlinglong.me"
 const GAME_ID := "lar"
 
-const SIGNAL_POLL_SEC := 0.5
-const ROSTER_POLL_SEC := 0.5
-const CLIENT_CONNECT_TIMEOUT_SEC := 60.0
+## Baseline signal poll interval (§3.2).
+const SIGNAL_POLL_SEC := 1.5
+## Relaxed poll while WSS push gateway is open (§5).
+const SIGNAL_POLL_WS_SEC := 5.0
+const ROSTER_POLL_SEC := 1.5
+## Per-connection attempt budget (§4.3).
+const CLIENT_CONNECT_TIMEOUT_SEC := 15.0
+const CONNECT_TIMEOUT_MS := 15000
+const RECOVERY_GRACE_MS := 10000
+const MAX_ICE_RESTARTS := 2
+const BUFFERED_AMOUNT_MAX := 524288
 const MAX_SIGNAL_BATCH := 50
 const MAX_PEERS := 8
 const JOIN_CODE_LENGTH := 4
@@ -16,6 +24,11 @@ const LEGACY_JOIN_CODE_LENGTH := 6
 const BACKOFF_START_SEC := 3.0
 const BACKOFF_MAX_SEC := 12.0
 
+static var _test_flags_parsed: bool = false
+static var _relay_only: bool = false
+static var _turn_proto: String = ""
+static var _net_debug: bool = false
+
 
 static func is_api_key_configured() -> bool:
 	return not API_KEY.is_empty() and API_KEY != "YOUR_API_KEY"
@@ -23,6 +36,68 @@ static func is_api_key_configured() -> bool:
 
 static func is_webrtc_available() -> bool:
 	return ClassDB.class_exists("WebRTCPeerConnection")
+
+
+static func is_net_debug() -> bool:
+	_ensure_test_flags()
+	return _net_debug
+
+
+static func is_relay_only() -> bool:
+	_ensure_test_flags()
+	return _relay_only
+
+
+static func get_turn_proto_filter() -> String:
+	_ensure_test_flags()
+	return _turn_proto
+
+
+static func ua_hint() -> String:
+	if OS.has_feature("web"):
+		return "godot-web"
+	if OS.get_name() == "Windows":
+		return "godot-windows"
+	if OS.get_name() == "macOS":
+		return "godot-macos"
+	if OS.get_name() == "Linux":
+		return "godot-linux"
+	return "godot-%s" % OS.get_name().to_lower()
+
+
+static func _ensure_test_flags() -> void:
+	if _test_flags_parsed:
+		return
+	_test_flags_parsed = true
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var bridge: Object = Engine.get_singleton("JavaScriptBridge")
+		var search: String = str(bridge.eval("window.location.search || ''", true))
+		_apply_query_string(search)
+	for arg in OS.get_cmdline_user_args():
+		var a := str(arg)
+		if a.begins_with("?"):
+			_apply_query_string(a)
+		elif a == "relay=1" or a == "--relay=1":
+			_relay_only = true
+		elif a.begins_with("turnproto="):
+			_turn_proto = a.substr("turnproto=".length())
+		elif a == "net=debug" or a == "--net=debug":
+			_net_debug = true
+
+
+static func _apply_query_string(search: String) -> void:
+	if search.is_empty():
+		return
+	var q := search
+	if q.begins_with("?"):
+		q = q.substr(1)
+	for part in q.split("&"):
+		if part == "relay=1":
+			_relay_only = true
+		elif part.begins_with("turnproto="):
+			_turn_proto = part.substr("turnproto=".length())
+		elif part == "net=debug":
+			_net_debug = true
 
 
 static func normalize_join_code(raw: String) -> String:
@@ -58,8 +133,11 @@ static func is_join_code_valid(code: String) -> bool:
 
 
 static func join_code_prompt() -> String:
-	# API still issues 6-character codes; accept legacy length until backend honors code_length.
 	return "Enter the join code shown by the host."
+
+
+static func is_screen_peer_kind(kind: String) -> bool:
+	return kind == "screen" or kind == "client"
 
 
 static func _turn_url_unsupported_on_libjuice(url: String) -> bool:
@@ -69,15 +147,32 @@ static func _turn_url_unsupported_on_libjuice(url: String) -> bool:
 	return "transport=tcp" in lower or "transport=tls" in lower
 
 
+static func _filter_turn_proto(url: String, proto: String) -> bool:
+	if proto.is_empty():
+		return true
+	var lower := url.to_lower()
+	match proto:
+		"tcp":
+			return lower.begins_with("turn:") and "transport=tcp" in lower
+		"tls":
+			return lower.begins_with("turns:")
+		_:
+			return true
+
+
 static func _filter_ice_urls_for_platform(urls: Array) -> Array:
-	if OS.has_feature("web"):
-		return urls
+	var turn_proto := get_turn_proto_filter()
 	var filtered: Array = []
 	for url in urls:
 		var url_str := str(url)
-		if url_str.is_empty() or _turn_url_unsupported_on_libjuice(url_str):
+		if url_str.is_empty():
 			continue
-		filtered.append(url_str)
+		if not turn_proto.is_empty() and not _filter_turn_proto(url_str, turn_proto):
+			continue
+		if OS.has_feature("web"):
+			filtered.append(url_str)
+		elif not _turn_url_unsupported_on_libjuice(url_str):
+			filtered.append(url_str)
 	return filtered
 
 
@@ -103,7 +198,19 @@ static func normalize_ice_servers(api_servers: Array) -> Dictionary:
 		if entry.has("credential"):
 			server["credential"] = str(entry.get("credential", ""))
 		ice_servers.append(server)
-	return {"iceServers": ice_servers}
+	var config: Dictionary = {"iceServers": ice_servers}
+	if is_relay_only():
+		config["iceTransportPolicy"] = "relay"
+	return config
+
+
+static func build_signal_gateway_url(signal_gw: String, room_id: String, room_token: String) -> String:
+	var base := signal_gw.strip_edges().trim_suffix("/")
+	if base.is_empty():
+		return ""
+	if not base.begins_with("wss://") and not base.begins_with("ws://"):
+		base = "wss://%s" % base
+	return "%s/rooms/%s?token=%s" % [base, room_id, room_token.uri_encode()]
 
 
 static func describe_ice_server_lines(api_servers: Array) -> PackedStringArray:
@@ -112,6 +219,11 @@ static func describe_ice_server_lines(api_servers: Array) -> PackedStringArray:
 		lines.append("ICE servers (web — all transports):")
 	else:
 		lines.append("ICE servers (native — TCP/TLS TURN stripped):")
+	if is_relay_only():
+		lines.append("  iceTransportPolicy: relay (test flag)")
+	var turn_proto := get_turn_proto_filter()
+	if not turn_proto.is_empty():
+		lines.append("  turnproto filter: %s" % turn_proto)
 	var normalized: Dictionary = normalize_ice_servers(api_servers)
 	var ice_list: Array = normalized.get("iceServers", [])
 	if ice_list.is_empty():
