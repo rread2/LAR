@@ -58,6 +58,21 @@ text = "Mission 1"
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
 
+[node name="CoopLevelLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+visible = false
+text = "Level 1"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
+[node name="CoopVictoryPointsLabel" type="Label" parent="GameUI/TopLeft"]
+layout_mode = 2
+visible = false
+text = "Victory Points:"
+autowrap_mode = 3
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+
 [node name="DutyStateLabel" type="Label" parent="GameUI/TopLeft"]
 layout_mode = 2
 text = "State: Active"

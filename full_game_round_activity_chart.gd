@@ -60,7 +60,7 @@ func apply_column_layout(max_w: float, label_font: int = 0, viewport_h: float = 
 func _refresh(_unused: Variant = null) -> void:
 	while _grid.get_child_count() > 0:
 		_grid.get_child(0).free()
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		visible = false
 		return
 	visible = true

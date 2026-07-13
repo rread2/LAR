@@ -47,6 +47,7 @@ func _ready() -> void:
 	Lobby.full_game_round_activity_history_updated.connect(_on_full_game_round_activity_history_updated)
 	Lobby.briefcase_carrier_updated.connect(_on_briefcase_carrier_updated)
 	Lobby.full_game_consecutive_vote_failures_updated.connect(_on_full_game_consecutive_vote_failures_updated)
+	Lobby.full_game_vote_disabled_updated.connect(_on_full_game_vote_disabled_updated)
 	if multiplayer.is_server():
 		Lobby.ensure_full_game_vote_progress_if_needed()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
@@ -62,6 +63,7 @@ func _ready() -> void:
 		Lobby.request_full_game_round_activity_history_snapshot.rpc_id(1)
 		Lobby.request_briefcase_carrier_snapshot.rpc_id(1)
 		Lobby.request_full_game_consecutive_vote_failures_snapshot.rpc_id(1)
+		Lobby.request_full_game_vote_disabled_snapshot.rpc_id(1)
 	_column_layout = FullGameLobbyColumnLayout.new()
 	_column_layout.setup_voting_three_column(self, lobby_scroll, lobby_vbox)
 	resized.connect(_sync_column_layout)
@@ -79,7 +81,7 @@ func _refresh_ui() -> void:
 	title_label.text = Lobby.get_full_game_round_title()
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	var show_duty_stars: bool = not Lobby.single_mission_mode
+	var show_duty_stars: bool = Lobby.is_full_game_mode()
 	players_label.text = VOTING_LOBBY_RING_INSTRUCTIONS if show_duty_stars else ""
 	players_label.visible = show_duty_stars
 	if is_instance_valid(captain_label):
@@ -95,6 +97,7 @@ func _refresh_ui() -> void:
 	var peer_ids := Lobby.get_full_game_ordered_peer_ids()
 	var local_id: int = multiplayer.get_unique_id() if _has_multiplayer_peer() else 0
 	var local_submitted: bool = Lobby.is_full_game_vote_submitted(local_id)
+	var local_vote_disabled: bool = Lobby.is_full_game_vote_disabled(local_id)
 	var nc_fp: int = int(Lobby.full_game_no_confidence_first_pick_peer_id)
 	var nc_waiting: bool = (
 		nc_fp != 0
@@ -106,18 +109,22 @@ func _refresh_ui() -> void:
 		Lobby.get_full_game_vote_submitted_count() >= Lobby.get_full_game_vote_total_count()
 		and Lobby.get_full_game_vote_total_count() > 0
 	)
-	submit_vote_button.disabled = local_submitted or must_wait
-	undo_vote_button.disabled = not local_submitted or all_votes_in
-	approve_vote_button.disabled = local_submitted or must_wait
-	reject_vote_button.disabled = local_submitted or must_wait
+	submit_vote_button.disabled = local_submitted or must_wait or local_vote_disabled
+	undo_vote_button.disabled = not local_submitted or all_votes_in or local_vote_disabled
+	approve_vote_button.disabled = local_submitted or must_wait or local_vote_disabled
+	reject_vote_button.disabled = local_submitted or must_wait or local_vote_disabled
 	_update_vote_choice_buttons()
-	if local_submitted and not all_votes_in:
+	if local_vote_disabled:
+		status_label.text = "You collected no artifacts last mission and cannot vote this round."
+	elif local_submitted and not all_votes_in:
 		status_label.text = "Vote submitted. You can undo before all votes are in."
 	elif local_submitted:
 		status_label.text = "Vote submitted. Waiting for other players."
 	elif must_wait:
 		var fp_name: String = Lobby.get_lobby_player_display_name(nc_fp)
 		status_label.text = "No Confidence: %s must submit their vote (Accept or Reject) before anyone else." % fp_name
+	elif Lobby.get_full_game_vote_total_count() == 0:
+		status_label.text = "No players are eligible to vote this round."
 	else:
 		status_label.text = "Submit your vote (%d/%d submitted)." % [Lobby.get_full_game_vote_submitted_count(), Lobby.get_full_game_vote_total_count()]
 	call_deferred("_sync_column_layout")
@@ -181,6 +188,10 @@ func _on_briefcase_carrier_updated() -> void:
 
 
 func _on_full_game_consecutive_vote_failures_updated(_unused: Variant = null) -> void:
+	_refresh_ui()
+
+
+func _on_full_game_vote_disabled_updated() -> void:
 	_refresh_ui()
 
 

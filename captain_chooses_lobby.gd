@@ -39,7 +39,7 @@ func _refresh_ui() -> void:
 	round_label.text = "Round %d" % (Lobby.full_game_rounds_completed + 1)
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	captain_history_label.visible = not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4
+	captain_history_label.visible = Lobby.is_full_game_mode() and Lobby.get_session_participant_count() == 4
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var captain_name: String = "Unassigned"
 	if Lobby.captain_peer_id != 0 and Lobby.players.has(Lobby.captain_peer_id):

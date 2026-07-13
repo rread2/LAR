@@ -148,6 +148,21 @@ theme_override_constants/separation = 14
 visible = false
 script = ExtResource("2_choice_row")
 
+[node name="CoopVictoryPointsLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Victory Points to Win:"
+horizontal_alignment = 1
+visible = false
+
+[node name="CoopVictoryPointsChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 14
+visible = false
+script = ExtResource("2_choice_row")
+
 [node name="HostNameSectionSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
@@ -274,18 +289,15 @@ layout_mode = 2
 size_flags_horizontal = 4
 text = "Host Game"
 
-[node name="StartButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(480, 93)
+[node name="JoinModeChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 4
-text = "Start Game"
+alignment = 1
+theme_override_constants/separation = 14
+script = ExtResource("2_choice_row")
 
-[node name="ConnectionLogCopyHostButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
-custom_minimum_size = Vector2(480, 62)
+[node name="JoinMenuJoinSectionSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 layout_mode = 2
-size_flags_horizontal = 4
-text = "Copy connection log"
-visible = false
 
 [node name="JoinCodeEdit" type="LineEdit" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 custom_minimum_size = Vector2(480, 62)
@@ -301,12 +313,18 @@ layout_mode = 2
 size_flags_horizontal = 4
 text = "Join Game"
 
-[node name="JoinModeChoiceRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+[node name="StartButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 93)
 layout_mode = 2
 size_flags_horizontal = 4
-alignment = 1
-theme_override_constants/separation = 14
-script = ExtResource("2_choice_row")
+text = "Start Game"
+
+[node name="ConnectionLogCopyHostButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+custom_minimum_size = Vector2(480, 62)
+layout_mode = 2
+size_flags_horizontal = 4
+text = "Copy connection log"
+visible = false
 
 [node name="ConnectionLogCopyMenuButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer"]
 custom_minimum_size = Vector2(480, 62)

@@ -9,8 +9,12 @@ signal server_disconnected
 ## Emitted when `players` changes (join, leave, or any peer updates lobby info such as color).
 signal lobby_players_updated
 ## Emitted when host changes whether Single Mission mode is active.
-signal game_mode_updated(single_mission_enabled: bool)
+signal game_mode_updated(game_mode_id: int)
+## Emitted when co-op level or banked artifact totals change.
+signal coop_session_updated
 signal lobby_difficulty_updated(difficulty: String)
+signal coop_starting_level_updated(level: int)
+signal coop_victory_points_to_win_updated(points: int)
 ## Emitted when host changes selected mission.
 signal mission_selection_updated(selected_mission_id: int)
 ## Emitted when mission pass/fail counters change.
@@ -33,6 +37,8 @@ signal briefcase_carrier_updated
 signal full_game_suppressed_player_updated
 ## Emitted when full-game vote submissions change.
 signal full_game_vote_submissions_updated
+## Emitted when peers barred from voting (0 artifacts last mission) change.
+signal full_game_vote_disabled_updated
 ## Emitted when four-player "Last Chance" vote submissions change.
 signal full_game_last_chance_submissions_updated
 ## Emitted when revealed primary states are synced for final results.
@@ -133,6 +139,18 @@ const FULL_GAME_BOMBS_PER_PLAYER := 3
 ## Host-only lobby setting before Start Game (gameplay hooks added later).
 const LOBBY_DIFFICULTY_OPTIONS: PackedStringArray = ["Easy", "Normal", "Hard"]
 const LOBBY_DIFFICULTY_DEFAULT := "Normal"
+const COOP_STARTING_LEVEL_MIN := 1
+const COOP_STARTING_LEVEL_MAX := 5
+const COOP_STARTING_LEVEL_DEFAULT := 1
+const COOP_STARTING_LEVEL_LABELS: PackedStringArray = ["1", "2", "3", "4", "5"]
+const COOP_VICTORY_POINTS_TO_WIN_DEFAULT := 3
+const COOP_VICTORY_POINTS_TO_WIN_LABELS: PackedStringArray = ["3", "4", "5"]
+const GAME_MODE_FULL_GAME := 0
+const GAME_MODE_SINGLE_MISSION := 1
+const GAME_MODE_COOP := 2
+const COOP_ARTIFACT_SPEND_COST := 3
+const COOP_STARTING_ARTIFACTS := 3
+const COOP_FAIL_COUNT_MAX := 3
 ## Each player picks their own skill level in the first lobby (gameplay hooks added later).
 const LOBBY_SKILL_LEVEL_OPTIONS: PackedStringArray = ["Grandma", "Beginner", "Average", "Skilled"]
 const LOBBY_SKILL_LEVEL_DEFAULT := "Average"
@@ -171,8 +189,36 @@ var missions_failed_count: int = 0
 # Mission selection (1, 2, or 3). Host sets this before Start Game.
 var selected_mission: int = 1
 var lobby_difficulty: String = LOBBY_DIFFICULTY_DEFAULT
-## True when host selected "Single Mission" in lobby.
-var single_mission_mode: bool = false
+## Semi Co-op host lobby: first mission level (1–5) before the run begins.
+var coop_starting_level: int = COOP_STARTING_LEVEL_DEFAULT
+## Semi Co-op host lobby: victory points needed to win the run (3, 4, or 5).
+var coop_victory_points_to_win: int = COOP_VICTORY_POINTS_TO_WIN_DEFAULT
+## Semi Co-op: banked victory points per session participant peer_id.
+var coop_victory_points_by_peer: Dictionary = {}
+## Host-selected session mode (Full Game, Single Mission, or Co-op).
+var game_mode: int = GAME_MODE_FULL_GAME
+## Co-op: upcoming mission level (first mission is level 1).
+var coop_level: int = 1
+## Co-op: banked artifact totals per session participant peer_id.
+var coop_artifact_counts_by_peer: Dictionary = {}
+## Co-op: seed for deterministic per-level guard bonus rolls on the server.
+var coop_guard_bonus_seed: int = 0
+## Co-op: last mission artifact totals waiting for Next Level (server only).
+var coop_pending_mission_artifacts: Dictionary = {}
+## Co-op lobby: team Quell meter (0–3) for the upcoming mission; resets when a mission starts.
+var coop_session_quell_charges: int = 0
+## Co-op mission: Quell snapshot applied when the current mission began.
+var coop_mission_quell_charges: int = 0
+## Co-op lobby purchases (applied when the next mission starts).
+var coop_pending_bombs_by_peer: Dictionary = {}
+var coop_pending_extra_hits_by_peer: Dictionary = {}
+## Co-op active mission loadout (server authoritative during `game.tscn`).
+var coop_mission_bombs_by_peer: Dictionary = {}
+var coop_mission_extra_hits_by_peer: Dictionary = {}
+## Co-op: failed mission tally for the current run (3 failures ends the run).
+var coop_fail_count: int = 0
+## True after `prepare_coop_mission_start_from_lobby()` snapshots lobby loadout for the active mission.
+var _coop_mission_loadout_applied: bool = false
 ## True when host created the session with Party join mode (host profile/color roster differs).
 var party_lobby_mode: bool = false
 ## First non-host client to join a party lobby; may start the game and gets the roster star.
@@ -204,6 +250,8 @@ var full_game_mission_states_by_peer: Dictionary = {}
 var full_game_vote_choice_by_peer: Dictionary = {}
 ## Server authoritative vote submission state by peer_id.
 var full_game_vote_submitted_by_peer: Dictionary = {}
+## Session participants who collected no artifacts last mission and cannot vote this round.
+var full_game_vote_disabled_peer_ids: Array = []
 ## Prevent duplicate transition to vote results once all votes are submitted.
 var full_game_vote_results_transitioned: bool = false
 ## Historical record of completed full-game vote rounds (not displayed yet).
@@ -407,7 +455,10 @@ func create_game() -> Error:
 		return ERR_UNAVAILABLE
 	selected_mission = 1
 	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
-	single_mission_mode = false
+	coop_starting_level = COOP_STARTING_LEVEL_DEFAULT
+	coop_victory_points_to_win = COOP_VICTORY_POINTS_TO_WIN_DEFAULT
+	game_mode = GAME_MODE_FULL_GAME
+	_reset_coop_session_progress()
 	party_lobby_mode = false
 	party_first_client_peer_id = 0
 	local_player_order_ring_view_rotation = 0.0
@@ -455,6 +506,7 @@ func _clear_session_game_stats_for_rematch_local() -> void:
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
+	full_game_vote_disabled_peer_ids.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
 	_set_full_game_consecutive_vote_failures(0)
@@ -495,6 +547,7 @@ func _clear_session_game_stats_for_rematch_local() -> void:
 	_clear_after_mission_no_confidence_transient()
 	_clear_after_mission_mysterious_device_transient()
 	_clear_after_mission_cloak_transient()
+	_reset_coop_session_progress()
 	player_info.erase("role")
 	for pid_v in players.keys():
 		var info: Variant = players[pid_v]
@@ -773,6 +826,8 @@ func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -
 		)
 		init_full_game_bombs_for_session()
 		_relay_full_game_bombs_state_to_peer(new_player_id)
+		ensure_coop_artifact_bank_for_peer(new_player_id)
+		sync_game_mode_to_participant_count()
 	player_connected.emit(new_player_id, info)
 	if multiplayer.is_server():
 		_ensure_party_first_client_on_host()
@@ -782,6 +837,9 @@ func _apply_registered_player(new_player_id: int, new_player_info: Dictionary) -
 
 
 func _on_player_disconnected(id: int) -> void:
+	if is_instance_valid(_webrtc_session) and _webrtc_session.should_suppress_lobby_disconnect_for_peer(id):
+		_lobby_net_log("ignored peer_disconnected(%d) during WebRTC recovery" % id)
+		return
 	players.erase(id)
 	primary_states_by_peer.erase(id)
 	if full_game_player_order.has(id):
@@ -858,6 +916,7 @@ func _on_player_disconnected(id: int) -> void:
 	player_disconnected.emit(id)
 	if multiplayer.is_server():
 		_ensure_party_first_client_on_host()
+		sync_game_mode_to_participant_count()
 		lobby_players_updated.emit()
 		_broadcast_lobby_to_remote_peers()
 
@@ -890,6 +949,8 @@ func _client_lobby_sync_after_connect() -> void:
 	_register_player.rpc_id(1, player_info.duplicate(true), my_id)
 	request_lobby_snapshot.rpc_id(1, my_id)
 	request_game_mode_snapshot.rpc_id(1, my_id)
+	request_coop_starting_level_snapshot.rpc_id(1, my_id)
+	request_coop_victory_points_to_win_snapshot.rpc_id(1, my_id)
 	request_selected_mission_snapshot.rpc_id(1, my_id)
 	request_mission_results_snapshot.rpc_id(1, my_id)
 
@@ -966,6 +1027,7 @@ func request_lobby_snapshot(for_peer_id: int = 0) -> void:
 	relay_full_game_cloak_state.rpc_id(
 		requester, full_game_cloak_first_pick_peer_id, full_game_cloak_reduce_strike_unused
 	)
+	relay_full_game_vote_disabled.rpc_id(requester, full_game_vote_disabled_peer_ids.duplicate())
 
 
 func lobby_players_signature() -> int:
@@ -1145,12 +1207,39 @@ func request_party_start_game() -> void:
 
 
 @rpc("any_peer", "reliable")
+func request_party_set_game_mode(mode_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_game_mode(mode_id)
+
+
+@rpc("any_peer", "reliable")
 func request_party_set_single_mission_mode(enabled: bool) -> void:
 	if not multiplayer.is_server():
 		return
 	if not party_lobby_mode or not _is_party_first_client_sender():
 		return
 	set_single_mission_mode(enabled)
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_coop_starting_level(level: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_coop_starting_level(level)
+
+
+@rpc("any_peer", "reliable")
+func request_party_set_coop_victory_points_to_win(points: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or not _is_party_first_client_sender():
+		return
+	set_coop_victory_points_to_win(points)
 
 
 @rpc("any_peer", "reliable")
@@ -1183,7 +1272,15 @@ func request_party_set_briefcase_carrier(peer_id: int) -> void:
 func start_game_from_host() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	sync_game_mode_to_participant_count()
+	if not is_game_mode_allowed_for_participant_count(game_mode):
+		return
+	if is_coop_mode():
+		coop_level = normalize_coop_starting_level(coop_starting_level)
+		_broadcast_coop_session_state()
+		_grant_coop_starting_artifacts_if_run_fresh()
+		load_game.rpc("res://coop_lobby.tscn")
+	elif is_pure_single_mission_mode():
 		load_game.rpc("res://game.tscn")
 	else:
 		assign_full_game_primary_states_if_needed()
@@ -1236,6 +1333,7 @@ func _on_server_disconnected() -> void:
 	full_game_mission_states_by_peer.clear()
 	full_game_vote_choice_by_peer.clear()
 	full_game_vote_submitted_by_peer.clear()
+	full_game_vote_disabled_peer_ids.clear()
 	full_game_vote_results_transitioned = false
 	full_game_vote_history.clear()
 	full_game_last_chance_submitted_by_peer.clear()
@@ -1247,6 +1345,8 @@ func _on_server_disconnected() -> void:
 	missions_failed_count = 0
 	full_game_suppressed_peer_id = 0
 	lobby_difficulty = LOBBY_DIFFICULTY_DEFAULT
+	coop_starting_level = COOP_STARTING_LEVEL_DEFAULT
+	coop_victory_points_to_win = COOP_VICTORY_POINTS_TO_WIN_DEFAULT
 	party_lobby_mode = false
 	party_first_client_peer_id = 0
 	local_player_order_ring_view_rotation = 0.0
@@ -1272,7 +1372,7 @@ func is_basic_hybrid_primary_state(state_name: String) -> bool:
 
 
 func is_peer_suppressed_basic_hybrid(peer_id: int) -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	if int(full_game_suppressed_peer_id) != int(peer_id):
 		return false
@@ -1287,7 +1387,7 @@ func is_full_game_four_player_suppressed_target_valid(peer_id: int) -> bool:
 
 
 func is_full_game_suppressed_pick_valid() -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return true
 	var sid: int = int(full_game_suppressed_peer_id)
 	return sid != 0 and is_full_game_four_player_suppressed_target_valid(sid)
@@ -1369,7 +1469,7 @@ func assign_full_game_primary_states_if_needed() -> void:
 
 
 func is_full_game_pre_first_mission() -> bool:
-	return not single_mission_mode and full_game_rounds_completed == 0
+	return is_full_game_mode() and full_game_rounds_completed == 0
 
 
 func should_show_hybrid_team_roster_for_local_player() -> bool:
@@ -1591,7 +1691,7 @@ func assign_full_game_mission_states_if_needed() -> void:
 
 
 func init_full_game_bombs_for_session() -> void:
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	for pid_v in get_full_game_ordered_peer_ids():
 		var pid: int = int(pid_v)
@@ -1602,13 +1702,13 @@ func init_full_game_bombs_for_session() -> void:
 
 
 func get_full_game_bombs_remaining(peer_id: int) -> int:
-	if single_mission_mode:
+	if is_single_mission_like():
 		return 0
 	return int(full_game_bombs_remaining_by_peer.get(int(peer_id), 0))
 
 
 func use_full_game_bomb_as_server(peer_id: int) -> bool:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return false
 	var pid: int = int(peer_id)
 	var remaining: int = int(full_game_bombs_remaining_by_peer.get(pid, 0))
@@ -1668,7 +1768,7 @@ func get_full_game_mission_state_for_peer(peer_id: int) -> String:
 func is_five_player_round_duty_rule_required() -> bool:
 	var player_count: int = get_session_participant_count()
 	return (
-		not single_mission_mode
+		is_full_game_mode()
 		and (
 			full_game_rounds_completed == 0
 			or full_game_rounds_completed == 1
@@ -1862,7 +1962,7 @@ func set_full_game_mission_state_for_peer(peer_id: int, mission_state_name: Stri
 
 
 func _clear_four_player_suppressed_if_peer_no_longer_active() -> void:
-	if not multiplayer.is_server() or single_mission_mode or get_session_participant_count() != 4:
+	if not multiplayer.is_server() or is_single_mission_like() or get_session_participant_count() != 4:
 		return
 	var sid: int = int(full_game_suppressed_peer_id)
 	if sid == 0:
@@ -1903,7 +2003,7 @@ func reset_full_game_suppressed_peer_for_mission() -> void:
 func set_full_game_suppressed_peer_for_mission(peer_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return
 	var pid: int = int(peer_id)
 	if pid != 0:
@@ -1966,27 +2066,111 @@ func get_full_game_vote_choice(peer_id: int) -> String:
 	return "Reject" if vote_choice == "Reject" else "Approve"
 
 
+func is_full_game_vote_disabled(peer_id: int) -> bool:
+	return full_game_vote_disabled_peer_ids.has(int(peer_id))
+
+
+func _get_full_game_voting_peer_ids() -> Array:
+	var ids: Array = []
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		if not is_full_game_vote_disabled(pid):
+			ids.append(pid)
+	return ids
+
+
 func get_full_game_vote_submitted_count() -> int:
 	var count: int = 0
-	for pid_v in get_session_participant_peer_ids():
+	for pid_v in _get_full_game_voting_peer_ids():
 		if is_full_game_vote_submitted(int(pid_v)):
 			count += 1
 	return count
 
 
 func get_full_game_vote_total_count() -> int:
-	return get_session_participant_count()
+	return _get_full_game_voting_peer_ids().size()
 
 
 func _all_full_game_votes_submitted() -> bool:
-	var participant_ids: Array = get_session_participant_peer_ids()
-	if participant_ids.is_empty():
-		return false
-	for pid_v in participant_ids:
+	var voting_peer_ids: Array = _get_full_game_voting_peer_ids()
+	if voting_peer_ids.is_empty():
+		return true
+	for pid_v in voting_peer_ids:
 		var pid: int = int(pid_v)
 		if not bool(full_game_vote_submitted_by_peer.get(pid, false)):
 			return false
 	return true
+
+
+func _count_full_game_vote_tally() -> Dictionary:
+	var approve_count: int = 0
+	var reject_count: int = 0
+	for pid_v in _get_full_game_voting_peer_ids():
+		var pid: int = int(pid_v)
+		if get_full_game_vote_choice(pid) == "Approve":
+			approve_count += 1
+		else:
+			reject_count += 1
+	return {"approve": approve_count, "reject": reject_count}
+
+
+func _try_finalize_full_game_vote_round() -> void:
+	if not multiplayer.is_server():
+		return
+	if full_game_vote_results_transitioned:
+		return
+	if not _all_full_game_votes_submitted():
+		return
+	_record_completed_full_game_vote_round()
+	var tally: Dictionary = _count_full_game_vote_tally()
+	var approve_count: int = int(tally.get("approve", 0))
+	var reject_count: int = int(tally.get("reject", 0))
+	var voting_peer_ids: Array = _get_full_game_voting_peer_ids()
+	var vote_passed: bool = (
+		voting_peer_ids.is_empty()
+		or approve_count > reject_count
+	)
+	if vote_passed:
+		_set_full_game_consecutive_vote_failures(0)
+	else:
+		_set_full_game_consecutive_vote_failures(full_game_consecutive_vote_failures + 1)
+	full_game_vote_results_transitioned = true
+	if full_game_consecutive_vote_failures >= 5:
+		_reveal_primary_states_for_final_results()
+		load_game.rpc("res://final_results_lobby.tscn")
+	else:
+		load_game.rpc("res://vote_results_lobby.tscn")
+
+
+func ensure_full_game_vote_round_resolved_if_needed() -> void:
+	if not multiplayer.is_server():
+		return
+	_try_finalize_full_game_vote_round()
+
+
+## Server-only: after captain assigns roles, open voting or skip straight to passed results.
+func begin_full_game_vote_from_round_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	if _get_full_game_voting_peer_ids().is_empty():
+		_try_finalize_full_game_vote_round()
+		return
+	load_game.rpc("res://voting_lobby_1.tscn")
+
+
+## Server-only: bar session participants with zero artifacts from the next vote round.
+func apply_mission_artifact_vote_penalties(artifact_counts_by_peer: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	if is_single_mission_like():
+		return
+	full_game_vote_disabled_peer_ids.clear()
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		var count: int = int(artifact_counts_by_peer.get(pid, artifact_counts_by_peer.get(str(pid), 0)))
+		if count < 1:
+			full_game_vote_disabled_peer_ids.append(pid)
+	_broadcast_full_game_vote_disabled()
 
 
 func _record_completed_full_game_vote_round() -> void:
@@ -1996,6 +2180,12 @@ func _record_completed_full_game_vote_round() -> void:
 	var ordered_ids: Array = get_full_game_ordered_peer_ids()
 	for pid_v in ordered_ids:
 		var pid: int = int(pid_v)
+		if is_full_game_vote_disabled(pid):
+			vote_entries.append({
+				"peer_id": pid,
+				"choice": "Disabled"
+			})
+			continue
 		var choice: String = get_full_game_vote_choice(pid)
 		if choice == "Approve":
 			approve_count += 1
@@ -2212,6 +2402,8 @@ func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 	var pid: int = int(peer_id)
 	if not players.has(pid):
 		return
+	if is_full_game_vote_disabled(pid):
+		return
 	var nc_fp: int = int(full_game_no_confidence_first_pick_peer_id)
 	if nc_fp != 0 and players.has(nc_fp) and pid != nc_fp:
 		if not bool(full_game_vote_submitted_by_peer.get(nc_fp, false)):
@@ -2223,26 +2415,7 @@ func submit_full_game_vote_for_peer(peer_id: int, vote_choice: String) -> void:
 		full_game_no_confidence_revealed_vote_choice = choice_normalized
 		_broadcast_full_game_no_confidence_state()
 	_broadcast_full_game_vote_submissions()
-	if not full_game_vote_results_transitioned and _all_full_game_votes_submitted():
-		_record_completed_full_game_vote_round()
-		var approve_count: int = 0
-		var reject_count: int = 0
-		for player_id_v in players.keys():
-			var player_id: int = int(player_id_v)
-			if get_full_game_vote_choice(player_id) == "Approve":
-				approve_count += 1
-			else:
-				reject_count += 1
-		if approve_count > reject_count:
-			_set_full_game_consecutive_vote_failures(0)
-		else:
-			_set_full_game_consecutive_vote_failures(full_game_consecutive_vote_failures + 1)
-		full_game_vote_results_transitioned = true
-		if full_game_consecutive_vote_failures >= 5:
-			_reveal_primary_states_for_final_results()
-			load_game.rpc("res://final_results_lobby.tscn")
-		else:
-			load_game.rpc("res://vote_results_lobby.tscn")
+	_try_finalize_full_game_vote_round()
 
 
 @rpc("any_peer", "reliable")
@@ -2262,6 +2435,8 @@ func undo_full_game_vote_for_peer(peer_id: int) -> bool:
 		return false
 	var pid: int = int(peer_id)
 	if not players.has(pid):
+		return false
+	if is_full_game_vote_disabled(pid):
 		return false
 	if not bool(full_game_vote_submitted_by_peer.get(pid, false)):
 		return false
@@ -2322,7 +2497,7 @@ func get_full_game_captain_history_summary() -> String:
 
 
 func _append_full_game_captain_milestone(peer_id: int) -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	var p: int = int(peer_id)
 	if p == 0 or not players.has(p):
@@ -2393,7 +2568,7 @@ func get_four_player_next_captain_choices() -> Array[int]:
 
 
 func is_valid_four_player_captain_successor(successor_peer_id: int) -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	var s: int = int(successor_peer_id)
 	if s == 0 or not players.has(s):
@@ -2404,7 +2579,7 @@ func is_valid_four_player_captain_successor(successor_peer_id: int) -> bool:
 
 
 func try_apply_four_player_captain_successor(successor_peer_id: int) -> bool:
-	if not multiplayer.is_server() or single_mission_mode or get_session_participant_count() != 4:
+	if not multiplayer.is_server() or is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	var successor: int = int(successor_peer_id)
 	if not is_valid_four_player_captain_successor(successor):
@@ -2420,7 +2595,7 @@ func try_apply_four_player_captain_successor(successor_peer_id: int) -> bool:
 
 ## Four-player: after two failed rounds with no mission passed yet, if the first two captains were both Hybrids, Humans win (early end).
 func should_four_player_two_failures_two_hybrid_captains_humans_win() -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	if missions_failed_count != 2 or missions_passed_count != 0:
 		return false
@@ -2435,7 +2610,7 @@ func should_four_player_two_failures_two_hybrid_captains_humans_win() -> bool:
 
 ## Four-player full game: after the second mission failure, go to Last Chance unless the early Humans-win rule applies.
 func should_four_player_last_chance_after_two_failures() -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	if missions_failed_count != 2:
 		return false
@@ -2512,7 +2687,7 @@ func _all_full_game_last_chance_submitted() -> bool:
 
 ## Four-player Last Chance: Humans win if both Human players each named exactly the two Hybrid players; otherwise Hybrids win.
 func _last_chance_vote_results_in_humans_win() -> bool:
-	if single_mission_mode or get_session_participant_count() != 4:
+	if is_single_mission_like() or get_session_participant_count() != 4:
 		return false
 	var hybrid_peers: Array = []
 	var human_peers: Array = []
@@ -2621,7 +2796,7 @@ func get_after_mission_item_pool_for_player_count(player_count: int) -> PackedSt
 
 
 func full_game_uses_after_mission_lobby(rounds_completed: int = full_game_rounds_completed) -> bool:
-	if single_mission_mode:
+	if is_single_mission_like():
 		return false
 	var n: int = get_session_participant_count()
 	var r: int = int(rounds_completed)
@@ -2674,7 +2849,7 @@ func _clear_after_mission_blackmail_transient() -> void:
 ## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
 func reset_after_mission_blackmail_for_current_lobby() -> void:
 	_clear_after_mission_blackmail_transient()
-	if single_mission_mode:
+	if is_single_mission_like():
 		after_mission_blackmail_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "Blackmail" and after_mission_lobby_envelope_winner_peer_id != 0:
@@ -2695,7 +2870,7 @@ func _blackmail_after_mission_private_message() -> String:
 func _send_after_mission_blackmail_private_info_if_active() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Blackmail":
 		return
@@ -2711,7 +2886,7 @@ func _send_after_mission_blackmail_private_info_if_active() -> void:
 
 ## Server: captain resolved an envelope tie while the selected after-mission item is Blackmail — sync holder to clients.
 func _try_activate_blackmail_after_envelope_winner_resolved() -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Blackmail":
 		return
@@ -2773,7 +2948,7 @@ func _sync_after_mission_blackmail_state_to_peer(peer_id: int) -> void:
 
 
 func _apply_blackmail_take_captain_title_as_server(holder_peer_id: int) -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if get_session_participant_count() < 4:
 		return
@@ -2814,7 +2989,7 @@ func _clear_after_mission_recount_transient() -> void:
 ## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
 func reset_after_mission_recount_for_current_lobby() -> void:
 	_clear_after_mission_recount_transient()
-	if single_mission_mode:
+	if is_single_mission_like():
 		after_mission_recount_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "Recount" and after_mission_lobby_envelope_winner_peer_id != 0:
@@ -2825,7 +3000,7 @@ func reset_after_mission_recount_for_current_lobby() -> void:
 
 
 func full_game_recount_overturn_available_for_peer(peer_id: int) -> bool:
-	if single_mission_mode or get_session_participant_count() < 5:
+	if is_single_mission_like() or get_session_participant_count() < 5:
 		return false
 	if full_game_recount_overturn_used:
 		return false
@@ -2856,7 +3031,7 @@ func _recount_after_mission_private_message() -> String:
 func _send_after_mission_recount_private_info_if_active() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	var w: int = int(full_game_recount_holder_peer_id)
 	if w == 0 or not players.has(w):
@@ -2876,7 +3051,7 @@ func _send_after_mission_recount_private_info_if_active() -> void:
 
 
 func _try_activate_recount_after_envelope_winner_resolved() -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Recount":
 		return
@@ -2944,15 +3119,11 @@ func _sync_after_mission_recount_state_to_peer(peer_id: int) -> void:
 
 
 func _current_full_game_vote_passed_on_server() -> bool:
-	var approve_count: int = 0
-	var reject_count: int = 0
-	for player_id_v in players.keys():
-		var player_id: int = int(player_id_v)
-		if get_full_game_vote_choice(player_id) == "Approve":
-			approve_count += 1
-		else:
-			reject_count += 1
-	return approve_count > reject_count
+	var voting_peer_ids: Array = _get_full_game_voting_peer_ids()
+	if voting_peer_ids.is_empty():
+		return true
+	var tally: Dictionary = _count_full_game_vote_tally()
+	return int(tally.get("approve", 0)) > int(tally.get("reject", 0))
 
 
 func mark_vote_results_consumed_for_mission_start() -> void:
@@ -2962,7 +3133,7 @@ func mark_vote_results_consumed_for_mission_start() -> void:
 
 
 func _apply_recount_overturn_vote_as_server(holder_peer_id: int) -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if get_session_participant_count() < 5:
 		return
@@ -3046,7 +3217,7 @@ func reset_after_mission_suppressor_for_current_lobby() -> void:
 ## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
 func reset_after_mission_no_confidence_for_current_lobby() -> void:
 	_clear_after_mission_no_confidence_transient()
-	if single_mission_mode:
+	if is_single_mission_like():
 		after_mission_no_confidence_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "No Confidence" and after_mission_lobby_envelope_winner_peer_id != 0:
@@ -3159,7 +3330,7 @@ func _sync_after_mission_no_confidence_state_to_peer(peer_id: int) -> void:
 
 
 func _try_begin_after_mission_no_confidence_after_envelope_winner_resolved() -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "No Confidence":
 		return
@@ -3231,7 +3402,7 @@ func get_full_game_no_confidence_first_vote_reveal_line() -> String:
 ## Called on every peer after `continue_to_after_mission_lobby` applies envelope + selected item.
 func reset_after_mission_mysterious_device_for_current_lobby() -> void:
 	_clear_after_mission_mysterious_device_transient()
-	if single_mission_mode:
+	if is_single_mission_like():
 		after_mission_mysterious_device_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "Mysterious Device" and after_mission_lobby_envelope_winner_peer_id != 0:
@@ -3251,7 +3422,7 @@ func _mysterious_device_after_mission_private_message() -> String:
 func _send_after_mission_mysterious_device_private_info_if_active() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
 		return
@@ -3453,7 +3624,7 @@ func _sync_after_mission_mysterious_device_state_to_peer(peer_id: int) -> void:
 
 
 func _try_begin_after_mission_mysterious_device_after_envelope_winner_resolved() -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Mysterious Device":
 		return
@@ -3470,7 +3641,7 @@ func _try_begin_after_mission_mysterious_device_after_envelope_winner_resolved()
 ## After-mission Cloak: envelope winner assigns First Pick; holder may use K once per assignment in missions.
 func reset_after_mission_cloak_for_current_lobby() -> void:
 	_clear_after_mission_cloak_transient()
-	if single_mission_mode:
+	if is_single_mission_like():
 		after_mission_cloak_updated.emit()
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() == "Cloak" and after_mission_lobby_envelope_winner_peer_id != 0:
@@ -3489,7 +3660,7 @@ func _cloak_after_mission_private_message() -> String:
 func _send_after_mission_cloak_private_info_if_active() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
 		return
@@ -3631,7 +3802,7 @@ func _sync_after_mission_cloak_state_to_peer(peer_id: int) -> void:
 
 
 func _try_begin_after_mission_cloak_after_envelope_winner_resolved() -> void:
-	if not multiplayer.is_server() or single_mission_mode:
+	if not multiplayer.is_server() or is_single_mission_like():
 		return
 	if str(after_mission_lobby_selected_item).strip_edges() != "Cloak":
 		return
@@ -4391,7 +4562,7 @@ func rpc_finalize_after_mission_envelope_lobby(last_mission_envelope_winner_peer
 
 func can_captain_reorder_full_game_player_order() -> bool:
 	return (
-		not single_mission_mode
+		is_full_game_mode()
 		and full_game_rounds_completed == 0
 		and full_game_consecutive_vote_failures < 1
 	)
@@ -4536,6 +4707,18 @@ func _broadcast_full_game_vote_submissions() -> void:
 		relay_full_game_vote_submissions.rpc_id(pid, snap)
 
 
+func _broadcast_full_game_vote_disabled() -> void:
+	if not multiplayer.is_server():
+		return
+	var snap: Array = full_game_vote_disabled_peer_ids.duplicate()
+	relay_full_game_vote_disabled(snap)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_full_game_vote_disabled.rpc_id(pid, snap)
+
+
 @rpc("any_peer", "reliable")
 func relay_full_game_player_order(peer_ids: Array) -> void:
 	full_game_player_order.clear()
@@ -4643,6 +4826,24 @@ func relay_full_game_vote_submissions(entries: Array) -> void:
 			full_game_vote_choice_by_peer[pid] = "Reject" if str(e.get("vote_choice", "Approve")) == "Reject" else "Approve"
 			full_game_vote_submitted_by_peer[pid] = bool(e.get("submitted", false))
 	full_game_vote_submissions_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func relay_full_game_vote_disabled(disabled_peer_ids: Array) -> void:
+	full_game_vote_disabled_peer_ids.clear()
+	for pid_v in disabled_peer_ids:
+		full_game_vote_disabled_peer_ids.append(int(pid_v))
+	full_game_vote_disabled_updated.emit()
+
+
+@rpc("any_peer", "reliable")
+func request_full_game_vote_disabled_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_full_game_vote_disabled.rpc_id(requester, full_game_vote_disabled_peer_ids.duplicate())
 
 
 @rpc("any_peer", "reliable")
@@ -4794,9 +4995,96 @@ func relay_party_first_client_peer_id(peer_id: int) -> void:
 
 
 @rpc("any_peer", "reliable")
+func relay_game_mode(mode_id: int) -> void:
+	game_mode = clampi(int(mode_id), GAME_MODE_FULL_GAME, GAME_MODE_COOP)
+	game_mode_updated.emit(game_mode)
+
+
+@rpc("any_peer", "reliable")
+func relay_coop_session_state(snapshot: Dictionary) -> void:
+	coop_level = maxi(1, int(snapshot.get("level", 1)))
+	coop_artifact_counts_by_peer.clear()
+	var artifacts_v: Variant = snapshot.get("artifacts", {})
+	if artifacts_v is Dictionary:
+		for pid_v in (artifacts_v as Dictionary).keys():
+			coop_artifact_counts_by_peer[int(pid_v)] = int((artifacts_v as Dictionary)[pid_v])
+	coop_guard_bonus_seed = int(snapshot.get("seed", 0))
+	coop_session_quell_charges = clampi(int(snapshot.get("quell", 0)), 0, get_coop_quell_max_charges())
+	coop_mission_quell_charges = clampi(int(snapshot.get("mission_quell", 0)), 0, get_coop_quell_max_charges())
+	_apply_coop_peer_int_dict_snapshot(coop_pending_bombs_by_peer, snapshot.get("pending_bombs", {}))
+	_apply_coop_peer_int_dict_snapshot(coop_pending_extra_hits_by_peer, snapshot.get("pending_extra_hits", {}))
+	_apply_coop_peer_int_dict_snapshot(coop_mission_bombs_by_peer, snapshot.get("mission_bombs", {}))
+	_apply_coop_peer_int_dict_snapshot(coop_mission_extra_hits_by_peer, snapshot.get("mission_extra_hits", {}))
+	coop_fail_count = clampi(int(snapshot.get("fail_count", 0)), 0, COOP_FAIL_COUNT_MAX)
+	coop_victory_points_to_win = normalize_coop_victory_points_to_win(
+		int(snapshot.get("victory_points_to_win", COOP_VICTORY_POINTS_TO_WIN_DEFAULT))
+	)
+	_apply_coop_peer_int_dict_snapshot(
+		coop_victory_points_by_peer, snapshot.get("victory_points", {})
+	)
+	coop_session_updated.emit()
+
+
+func _coop_peer_int_dict_snapshot(src: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for pid_v in src.keys():
+		out[int(pid_v)] = int(src[pid_v])
+	return out
+
+
+func _apply_coop_peer_int_dict_snapshot(target: Dictionary, src_v: Variant) -> void:
+	target.clear()
+	if src_v is Dictionary:
+		for pid_v in (src_v as Dictionary).keys():
+			target[int(pid_v)] = int((src_v as Dictionary)[pid_v])
+
+
+func _coop_session_snapshot_for_network() -> Dictionary:
+	var artifacts: Dictionary = {}
+	for pid_v in coop_artifact_counts_by_peer.keys():
+		artifacts[int(pid_v)] = int(coop_artifact_counts_by_peer[pid_v])
+	return {
+		"level": coop_level,
+		"artifacts": artifacts,
+		"seed": coop_guard_bonus_seed,
+		"quell": coop_session_quell_charges,
+		"mission_quell": coop_mission_quell_charges,
+		"pending_bombs": _coop_peer_int_dict_snapshot(coop_pending_bombs_by_peer),
+		"pending_extra_hits": _coop_peer_int_dict_snapshot(coop_pending_extra_hits_by_peer),
+		"mission_bombs": _coop_peer_int_dict_snapshot(coop_mission_bombs_by_peer),
+		"mission_extra_hits": _coop_peer_int_dict_snapshot(coop_mission_extra_hits_by_peer),
+		"fail_count": coop_fail_count,
+		"victory_points_to_win": coop_victory_points_to_win,
+		"victory_points": _coop_peer_int_dict_snapshot(coop_victory_points_by_peer),
+	}
+
+
+@rpc("any_peer", "reliable")
+func request_coop_session_snapshot() -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_coop_session_state.rpc_id(requester, _coop_session_snapshot_for_network())
+
+
+func _broadcast_coop_session_state() -> void:
+	if not multiplayer.is_server():
+		return
+	_clamp_coop_quell_to_participant_cap()
+	var snap: Dictionary = _coop_session_snapshot_for_network()
+	relay_coop_session_state(snap)
+	for pid_v in players.keys():
+		var pid: int = int(pid_v)
+		if pid == 1:
+			continue
+		relay_coop_session_state.rpc_id(pid, snap)
+
+
+@rpc("any_peer", "reliable")
 func relay_single_mission_mode(enabled: bool) -> void:
-	single_mission_mode = enabled
-	game_mode_updated.emit(single_mission_mode)
+	relay_game_mode(GAME_MODE_SINGLE_MISSION if enabled else GAME_MODE_FULL_GAME)
 
 
 @rpc("any_peer", "reliable")
@@ -4806,7 +5094,8 @@ func request_game_mode_snapshot(for_peer_id: int = 0) -> void:
 	var requester: int = _resolve_rpc_peer_id(for_peer_id)
 	if requester == 0:
 		return
-	relay_single_mission_mode.rpc_id(requester, single_mission_mode)
+	relay_game_mode.rpc_id(requester, game_mode)
+	relay_coop_session_state.rpc_id(requester, _coop_session_snapshot_for_network())
 	relay_party_lobby_mode.rpc_id(requester, party_lobby_mode)
 	relay_party_first_client_peer_id.rpc_id(requester, party_first_client_peer_id)
 
@@ -4825,6 +5114,72 @@ func request_selected_mission_snapshot(for_peer_id: int = 0) -> void:
 	if requester == 0:
 		return
 	relay_selected_mission.rpc_id(requester, selected_mission)
+
+
+func normalize_coop_starting_level(level: int) -> int:
+	return clampi(int(level), COOP_STARTING_LEVEL_MIN, COOP_STARTING_LEVEL_MAX)
+
+
+func set_coop_starting_level(level: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var clamped: int = normalize_coop_starting_level(level)
+	if coop_starting_level == clamped:
+		return
+	coop_starting_level = clamped
+	coop_starting_level_updated.emit(coop_starting_level)
+	relay_coop_starting_level.rpc(coop_starting_level)
+
+
+@rpc("any_peer", "reliable")
+func relay_coop_starting_level(level: int) -> void:
+	coop_starting_level = normalize_coop_starting_level(level)
+	coop_starting_level_updated.emit(coop_starting_level)
+
+
+@rpc("any_peer", "reliable")
+func request_coop_starting_level_snapshot(for_peer_id: int = 0) -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = for_peer_id if for_peer_id != 0 else multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_coop_starting_level.rpc_id(requester, coop_starting_level)
+
+
+func normalize_coop_victory_points_to_win(points: int) -> int:
+	match clampi(int(points), 3, 5):
+		3, 4, 5:
+			return clampi(int(points), 3, 5)
+		_:
+			return COOP_VICTORY_POINTS_TO_WIN_DEFAULT
+
+
+func set_coop_victory_points_to_win(points: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var clamped: int = normalize_coop_victory_points_to_win(points)
+	if coop_victory_points_to_win == clamped:
+		return
+	coop_victory_points_to_win = clamped
+	coop_victory_points_to_win_updated.emit(coop_victory_points_to_win)
+	relay_coop_victory_points_to_win.rpc(coop_victory_points_to_win)
+
+
+@rpc("any_peer", "reliable")
+func relay_coop_victory_points_to_win(points: int) -> void:
+	coop_victory_points_to_win = normalize_coop_victory_points_to_win(points)
+	coop_victory_points_to_win_updated.emit(coop_victory_points_to_win)
+
+
+@rpc("any_peer", "reliable")
+func request_coop_victory_points_to_win_snapshot(for_peer_id: int = 0) -> void:
+	if not multiplayer.is_server():
+		return
+	var requester: int = for_peer_id if for_peer_id != 0 else multiplayer.get_remote_sender_id()
+	if requester == 0:
+		return
+	relay_coop_victory_points_to_win.rpc_id(requester, coop_victory_points_to_win)
 
 
 func normalize_lobby_difficulty(difficulty_name: String) -> String:
@@ -4917,14 +5272,517 @@ func request_lobby_difficulty_snapshot(for_peer_id: int = 0) -> void:
 	relay_lobby_difficulty.rpc_id(requester, lobby_difficulty)
 
 
-func set_single_mission_mode(enabled: bool) -> void:
+func is_full_game_mode() -> bool:
+	return game_mode == GAME_MODE_FULL_GAME
+
+
+func is_coop_mode() -> bool:
+	return game_mode == GAME_MODE_COOP
+
+
+func is_game_mode_allowed_for_participant_count(mode_id: int, player_count: int = -1) -> bool:
+	var count: int = player_count if player_count >= 0 else get_session_participant_count()
+	match mode_id:
+		GAME_MODE_COOP:
+			return count >= 1 and count <= 4
+		GAME_MODE_FULL_GAME:
+			return count >= 1 and count <= 10
+		GAME_MODE_SINGLE_MISSION:
+			return true
+		_:
+			return false
+
+
+func clamp_game_mode_for_participant_count(mode_id: int, player_count: int = -1) -> int:
+	if is_game_mode_allowed_for_participant_count(mode_id, player_count):
+		return mode_id
+	var count: int = player_count if player_count >= 0 else get_session_participant_count()
+	if mode_id == GAME_MODE_FULL_GAME and is_game_mode_allowed_for_participant_count(GAME_MODE_COOP, count):
+		return GAME_MODE_COOP
+	if mode_id == GAME_MODE_COOP and is_game_mode_allowed_for_participant_count(GAME_MODE_FULL_GAME, count):
+		return GAME_MODE_FULL_GAME
+	return GAME_MODE_SINGLE_MISSION
+
+
+func sync_game_mode_to_participant_count() -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode == enabled:
+	var clamped: int = clamp_game_mode_for_participant_count(game_mode)
+	if clamped != game_mode:
+		set_game_mode(clamped)
+
+
+func is_single_mission_like() -> bool:
+	return game_mode == GAME_MODE_SINGLE_MISSION or game_mode == GAME_MODE_COOP
+
+
+func is_pure_single_mission_mode() -> bool:
+	return game_mode == GAME_MODE_SINGLE_MISSION
+
+
+func is_local_coop_mission_starter() -> bool:
+	return is_local_post_game_exit_chooser()
+
+
+func _reset_coop_session_progress() -> void:
+	coop_level = 1
+	coop_artifact_counts_by_peer.clear()
+	coop_pending_mission_artifacts.clear()
+	coop_session_quell_charges = 0
+	coop_mission_quell_charges = 0
+	coop_pending_bombs_by_peer.clear()
+	coop_pending_extra_hits_by_peer.clear()
+	coop_mission_bombs_by_peer.clear()
+	coop_mission_extra_hits_by_peer.clear()
+	coop_fail_count = 0
+	coop_victory_points_by_peer.clear()
+	_coop_mission_loadout_applied = false
+	coop_guard_bonus_seed = randi()
+	_grant_coop_starting_artifacts_for_all_participants()
+
+
+func _grant_coop_starting_artifacts_for_all_participants() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
 		return
-	single_mission_mode = enabled
-	game_mode_updated.emit(single_mission_mode)
-	relay_single_mission_mode.rpc(single_mission_mode)
+	for pid_v in get_session_participant_peer_ids():
+		coop_artifact_counts_by_peer[int(pid_v)] = COOP_STARTING_ARTIFACTS
+
+
+func _grant_coop_starting_artifacts_if_run_fresh() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	if coop_level != 1:
+		return
+	var banked_total: int = 0
+	for pid_v in get_session_participant_peer_ids():
+		banked_total += get_coop_artifact_count_for_peer(int(pid_v))
+	if banked_total > 0:
+		return
+	_grant_coop_starting_artifacts_for_all_participants()
+	_broadcast_coop_session_state()
+
+
+func ensure_coop_artifact_bank_for_peer(peer_id: int) -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	var pid: int = int(peer_id)
+	if not is_session_participant(pid):
+		return
+	if coop_artifact_counts_by_peer.has(pid):
+		return
+	coop_artifact_counts_by_peer[pid] = COOP_STARTING_ARTIFACTS if coop_level == 1 else 0
+	_broadcast_coop_session_state()
+
+
+func stash_coop_pending_mission_artifacts(artifact_counts_by_peer: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	coop_pending_mission_artifacts.clear()
+	for pid_v in artifact_counts_by_peer.keys():
+		coop_pending_mission_artifacts[int(pid_v)] = int(artifact_counts_by_peer[pid_v])
+
+
+func apply_coop_mission_artifact_totals(artifact_counts_by_peer: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		var gained: int = int(artifact_counts_by_peer.get(pid, artifact_counts_by_peer.get(str(pid), 0)))
+		if gained <= 0:
+			continue
+		var banked: int = int(coop_artifact_counts_by_peer.get(pid, 0))
+		coop_artifact_counts_by_peer[pid] = banked + gained
+	_broadcast_coop_session_state()
+
+
+func advance_coop_level_after_mission() -> void:
+	if not multiplayer.is_server():
+		return
+	coop_level = maxi(1, coop_level + 1)
+	_broadcast_coop_session_state()
+
+
+func get_coop_artifact_count_for_peer(peer_id: int) -> int:
+	return int(coop_artifact_counts_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_artifact_counts_by_peer() -> Dictionary:
+	var out := {}
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		out[pid] = get_coop_artifact_count_for_peer(pid)
+	return out
+
+
+func get_coop_artifacts_display_text() -> String:
+	var lines: PackedStringArray = []
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		var count: int = get_coop_artifact_count_for_peer(pid)
+		lines.append("%s: %d" % [get_lobby_player_display_name(pid), count])
+	if lines.is_empty():
+		return "Artifacts: (none yet)"
+	return "Artifacts — %s" % ", ".join(lines)
+
+
+func get_coop_quell_max_charges() -> int:
+	return clampi(get_session_participant_count(), 1, 4)
+
+
+func _clamp_coop_quell_to_participant_cap() -> void:
+	if not is_coop_mode():
+		return
+	var max_charges: int = get_coop_quell_max_charges()
+	coop_session_quell_charges = clampi(coop_session_quell_charges, 0, max_charges)
+	coop_mission_quell_charges = clampi(coop_mission_quell_charges, 0, max_charges)
+
+
+func get_coop_quell_display_text() -> String:
+	return "Quell: %d/%d" % [coop_session_quell_charges, get_coop_quell_max_charges()]
+
+
+func get_coop_fail_count_display_text() -> String:
+	return "Fails: %d/%d" % [coop_fail_count, COOP_FAIL_COUNT_MAX]
+
+
+func get_coop_level_display_text() -> String:
+	return "Level %d" % maxi(1, coop_level)
+
+
+func get_coop_victory_points_for_peer(peer_id: int) -> int:
+	return int(coop_victory_points_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_victory_points_target() -> int:
+	return normalize_coop_victory_points_to_win(coop_victory_points_to_win)
+
+
+func get_coop_victory_point_winner_peer_id() -> int:
+	if not is_coop_mode():
+		return 0
+	var target: int = get_coop_victory_points_target()
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		if get_coop_victory_points_for_peer(pid) >= target:
+			return pid
+	return 0
+
+
+func get_coop_victory_points_display_text() -> String:
+	var target: int = get_coop_victory_points_target()
+	var lines: PackedStringArray = PackedStringArray(["Victory Points:"])
+	for pid_v in get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		var pts: int = get_coop_victory_points_for_peer(pid)
+		lines.append("  %s: %d/%d" % [get_lobby_player_display_name(pid), pts, target])
+	if lines.size() == 1:
+		lines.append("  (none yet)")
+	return "\n".join(lines)
+
+
+func award_coop_victory_point(peer_id: int) -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	var pid: int = int(peer_id)
+	if not is_session_participant(pid):
+		return
+	coop_victory_points_by_peer[pid] = get_coop_victory_points_for_peer(pid) + 1
+	_broadcast_coop_session_state()
+
+
+func is_coop_run_ended() -> bool:
+	if not is_coop_mode():
+		return false
+	if coop_fail_count >= COOP_FAIL_COUNT_MAX:
+		return true
+	return coop_run_won_by_victory_points()
+
+
+func coop_run_won_by_victory_points() -> bool:
+	return is_coop_mode() and get_coop_victory_point_winner_peer_id() != 0
+
+
+func record_coop_mission_failure() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	if coop_fail_count >= COOP_FAIL_COUNT_MAX:
+		return
+	coop_fail_count += 1
+	_broadcast_coop_session_state()
+
+
+func server_coop_return_to_game_mode_select() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	prepare_same_group_rematch()
+	game_mode = GAME_MODE_FULL_GAME
+	relay_game_mode.rpc(game_mode)
+	return_to_start_lobby_for_same_group.rpc()
+
+
+func get_coop_pending_bombs_for_peer(peer_id: int) -> int:
+	return int(coop_pending_bombs_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_pending_extra_hits_for_peer(peer_id: int) -> int:
+	return int(coop_pending_extra_hits_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_mission_bombs_for_peer(peer_id: int) -> int:
+	return int(coop_mission_bombs_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_mission_extra_hits_for_peer(peer_id: int) -> int:
+	return int(coop_mission_extra_hits_by_peer.get(int(peer_id), 0))
+
+
+func get_coop_mission_quell_charges() -> int:
+	return clampi(coop_mission_quell_charges, 0, get_coop_quell_max_charges())
+
+
+func get_coop_quell_charges_for_sabotage() -> int:
+	if _coop_mission_loadout_applied:
+		return get_coop_mission_quell_charges()
+	return clampi(coop_session_quell_charges, 0, get_coop_quell_max_charges())
+
+
+func ensure_coop_mission_loadout_for_game_start() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	if _coop_mission_loadout_applied:
+		return
+	prepare_coop_mission_start_from_lobby()
+
+
+func get_coop_quell_sabotage_chance(quell_charges: int) -> float:
+	var max_charges: int = get_coop_quell_max_charges()
+	var charges: int = clampi(quell_charges, 0, max_charges)
+	if charges >= max_charges:
+		return 0.0
+	match max_charges:
+		1:
+			return 0.33
+		2:
+			match charges:
+				0:
+					return 0.40
+				1:
+					return 0.20
+				_:
+					return 0.0
+		3:
+			match charges:
+				0:
+					return 0.50
+				1:
+					return 0.25
+				2:
+					return 0.10
+				_:
+					return 0.0
+		4:
+			match charges:
+				0:
+					return 0.60
+				1:
+					return 0.45
+				2:
+					return 0.30
+				3:
+					return 0.15
+				_:
+					return 0.0
+		_:
+			return 0.0
+
+
+func _coop_spend_artifacts_for_peer(peer_id: int, cost: int) -> bool:
+	if not multiplayer.is_server():
+		return false
+	var pid: int = int(peer_id)
+	if not is_session_participant(pid):
+		return false
+	var available: int = get_coop_artifact_count_for_peer(pid)
+	if available < cost:
+		return false
+	coop_artifact_counts_by_peer[pid] = available - cost
+	return true
+
+
+func try_coop_purchase_bomb_for_peer(peer_id: int) -> bool:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return false
+	if not _coop_spend_artifacts_for_peer(peer_id, COOP_ARTIFACT_SPEND_COST):
+		return false
+	var pid: int = int(peer_id)
+	coop_pending_bombs_by_peer[pid] = get_coop_pending_bombs_for_peer(pid) + 1
+	_broadcast_coop_session_state()
+	return true
+
+
+func try_coop_purchase_extra_hit_for_peer(peer_id: int) -> bool:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return false
+	if not _coop_spend_artifacts_for_peer(peer_id, COOP_ARTIFACT_SPEND_COST):
+		return false
+	var pid: int = int(peer_id)
+	coop_pending_extra_hits_by_peer[pid] = get_coop_pending_extra_hits_for_peer(pid) + 1
+	_broadcast_coop_session_state()
+	return true
+
+
+func try_coop_purchase_quell_for_peer(peer_id: int) -> bool:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return false
+	if coop_session_quell_charges >= get_coop_quell_max_charges():
+		return false
+	if not _coop_spend_artifacts_for_peer(peer_id, COOP_ARTIFACT_SPEND_COST):
+		return false
+	coop_session_quell_charges += 1
+	_broadcast_coop_session_state()
+	return true
+
+
+func prepare_coop_mission_start_from_lobby() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	_coop_mission_loadout_applied = true
+	coop_mission_quell_charges = coop_session_quell_charges
+	coop_session_quell_charges = 0
+	coop_mission_bombs_by_peer.clear()
+	coop_mission_extra_hits_by_peer.clear()
+	for pid_v in coop_pending_bombs_by_peer.keys():
+		coop_mission_bombs_by_peer[int(pid_v)] = int(coop_pending_bombs_by_peer[pid_v])
+	for pid_v in coop_pending_extra_hits_by_peer.keys():
+		coop_mission_extra_hits_by_peer[int(pid_v)] = int(coop_pending_extra_hits_by_peer[pid_v])
+	coop_pending_bombs_by_peer.clear()
+	coop_pending_extra_hits_by_peer.clear()
+	_broadcast_coop_session_state()
+
+
+func use_coop_mission_bomb_as_server(peer_id: int) -> bool:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return false
+	var pid: int = int(peer_id)
+	var remaining: int = get_coop_mission_bombs_for_peer(pid)
+	if remaining <= 0:
+		return false
+	coop_mission_bombs_by_peer[pid] = remaining - 1
+	_broadcast_coop_session_state()
+	return true
+
+
+func server_coop_next_level_from_mission(artifact_counts_by_peer: Dictionary) -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	if is_coop_run_ended():
+		return
+	var counts: Dictionary = artifact_counts_by_peer
+	if counts.is_empty():
+		counts = coop_pending_mission_artifacts
+	apply_coop_mission_artifact_totals(counts)
+	coop_pending_mission_artifacts.clear()
+	coop_mission_quell_charges = 0
+	coop_mission_bombs_by_peer.clear()
+	coop_mission_extra_hits_by_peer.clear()
+	_coop_mission_loadout_applied = false
+	advance_coop_level_after_mission()
+	load_game.rpc("res://coop_lobby.tscn")
+
+
+func start_coop_mission_from_lobby() -> void:
+	if not multiplayer.is_server() or not is_coop_mode():
+		return
+	prepare_coop_mission_start_from_lobby()
+	load_game.rpc("res://game.tscn")
+
+
+@rpc("any_peer", "reliable")
+func request_coop_purchase_bomb() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	try_coop_purchase_bomb_for_peer(sender_id)
+
+
+@rpc("any_peer", "reliable")
+func request_coop_purchase_extra_hit() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	try_coop_purchase_extra_hit_for_peer(sender_id)
+
+
+@rpc("any_peer", "reliable")
+func request_coop_purchase_quell() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	try_coop_purchase_quell_for_peer(sender_id)
+
+
+@rpc("any_peer", "reliable")
+func request_coop_start_mission() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		return
+	if party_lobby_mode:
+		if sender_id != party_first_client_peer_id:
+			return
+	elif sender_id != 1:
+		return
+	start_coop_mission_from_lobby()
+
+
+@rpc("any_peer", "reliable")
+func request_party_coop_same_group_rematch() -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or int(multiplayer.get_remote_sender_id()) != party_first_client_peer_id:
+		return
+	server_coop_return_to_game_mode_select()
+
+
+@rpc("any_peer", "reliable")
+func request_party_coop_next_level() -> void:
+	if not multiplayer.is_server():
+		return
+	if not party_lobby_mode or int(multiplayer.get_remote_sender_id()) != party_first_client_peer_id:
+		return
+	server_coop_next_level_from_mission({})
+
+
+func set_game_mode(mode_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var clamped: int = clampi(mode_id, GAME_MODE_FULL_GAME, GAME_MODE_COOP)
+	clamped = clamp_game_mode_for_participant_count(clamped)
+	if game_mode == clamped:
+		return
+	var was_coop: bool = is_coop_mode()
+	game_mode = clamped
+	if is_coop_mode() and not was_coop:
+		_reset_coop_session_progress()
+		if selected_mission != 1:
+			selected_mission = 1
+			mission_selection_updated.emit(selected_mission)
+			relay_selected_mission.rpc(1)
+	game_mode_updated.emit(game_mode)
+	relay_game_mode.rpc(game_mode)
+	if is_coop_mode():
+		_broadcast_coop_session_state()
+
+
+func set_single_mission_mode(enabled: bool) -> void:
+	set_game_mode(GAME_MODE_SINGLE_MISSION if enabled else GAME_MODE_FULL_GAME)
 
 
 func set_party_lobby_mode(enabled: bool) -> void:
@@ -4968,7 +5826,9 @@ func selected_mission_uses_briefcase() -> bool:
 func set_selected_mission(mission_id: int) -> void:
 	if not multiplayer.is_server():
 		return
-	var max_id := 3 if single_mission_mode else 4
+	if is_coop_mode():
+		mission_id = 1
+	var max_id := 3 if is_pure_single_mission_mode() else 4
 	var clamped: int = clampi(mission_id, 1, max_id)
 	if selected_mission == clamped:
 		return
@@ -4980,7 +5840,7 @@ func set_selected_mission(mission_id: int) -> void:
 func advance_full_game_round(mission_passed: bool = true) -> void:
 	if not multiplayer.is_server():
 		return
-	if single_mission_mode:
+	if is_single_mission_like():
 		return
 	var active_peer_ids: Array = []
 	for pid_v in get_session_participant_peer_ids():

@@ -238,8 +238,19 @@ func _center_container_children(container: Container) -> void:
 			_center_container_children(child as Container)
 
 
+func _is_coop_spend_row_control(node: Control) -> bool:
+	var current: Node = node
+	while current != null:
+		if current.name == "SpendRow":
+			return true
+		current = current.get_parent()
+	return false
+
+
 func _ensure_button_width(node: Control) -> void:
 	if node.get_meta(LobbyUiStyle.META_JOIN_MENU_VIEWPORT_SIZED, false):
+		return
+	if _is_coop_spend_row_control(node):
 		return
 	var min_size := node.custom_minimum_size
 	if min_size.x >= 1.0:
@@ -262,6 +273,9 @@ func _center_control(node: Control) -> void:
 		node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	elif node is Button:
+		if _is_coop_spend_row_control(node):
+			node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			return
 		node.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		_ensure_button_width(node)
 	elif node is LineEdit:

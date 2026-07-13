@@ -42,6 +42,7 @@ var _client_last_conn_state: int = -1
 var _client_last_gather_state: int = -1
 var _client_last_signal_state: int = -1
 var _client_last_mp_connected: bool = false
+var _suppress_lobby_disconnect_godot_ids: Dictionary = {}
 
 
 func _ready() -> void:
@@ -289,6 +290,22 @@ func get_join_code() -> String:
 	return _join_code
 
 
+func should_suppress_lobby_disconnect_for_peer(godot_id: int) -> bool:
+	return bool(_suppress_lobby_disconnect_godot_ids.get(int(godot_id), false))
+
+
+func _set_suppress_lobby_disconnect(godot_id: int, suppressed: bool) -> void:
+	var gid := int(godot_id)
+	if suppressed:
+		_suppress_lobby_disconnect_godot_ids[gid] = true
+	else:
+		_suppress_lobby_disconnect_godot_ids.erase(gid)
+
+
+func _clear_suppress_lobby_disconnect(godot_id: int) -> void:
+	_set_suppress_lobby_disconnect(godot_id, false)
+
+
 func _reset_state() -> void:
 	_role = Role.NONE
 	_room_id = ""
@@ -308,6 +325,7 @@ func _reset_state() -> void:
 	_client_status_patch_started = false
 	_client_recovery = null
 	_peer_sessions.clear()
+	_suppress_lobby_disconnect_godot_ids.clear()
 	_telemetry_outcome_sent = false
 	_signaling_path = "poll"
 	_reset_client_debug_state()
@@ -403,7 +421,28 @@ func _host_signal_poll_loop() -> void:
 		var keep_polling := await _host_poll_signals_once()
 		if not keep_polling or not _signal_poll_active:
 			break
-		await _wait_poll_interval(_signal_poll_interval_sec())
+		await _wait_poll_interval(_host_signal_poll_interval_sec())
+
+
+func _host_signal_poll_interval_sec() -> float:
+	if _host_wants_fast_signaling_poll():
+		return WebRtcConfig.ROSTER_POLL_FAST_SEC
+	return _signal_poll_interval_sec()
+
+
+func _host_wants_fast_signaling_poll() -> bool:
+	if not _host_session_active():
+		return false
+	if _peer_sessions.is_empty():
+		return true
+	for api_id in _peer_sessions.keys():
+		var session: Dictionary = _peer_sessions[api_id]
+		var godot_id: int = int(session.get("godot_id", 0))
+		if godot_id < 2 or not _webrtc_mp.has_peer(godot_id):
+			return true
+		if not bool(_webrtc_mp.get_peer(godot_id).get("connected", false)):
+			return true
+	return false
 
 
 func _signal_poll_interval_sec() -> float:
@@ -456,6 +495,68 @@ func _ingest_polled_signals(signals: Array) -> void:
 				_apply_signal(sig, _client_process_signal)
 
 
+func _handle_signal_poll_error(result: Dictionary, is_host: bool) -> bool:
+	var status: int = int(result.get("status", 0))
+	if status == 0:
+		return false
+	var detail: String = str(result.get("error", "Signal poll failed"))
+	if status in [401, 403, 404, 410]:
+		# Once the P2P mesh is established the signaling room is only needed for new
+		# joins / ICE recovery. A room that expired or was deleted server-side (common
+		# after a long mission) must NOT tear down healthy live connections, or the
+		# host gets booted right after a mission with every client still connected.
+		if _signaling_loss_is_survivable(is_host):
+			_log(
+				"WARN: signal poll %d — %s (room gone; keeping live P2P session, no new joins)"
+				% [status, detail]
+			)
+			if is_host:
+				_signal_poll_active = false
+			else:
+				_client_poll_active = false
+			if is_instance_valid(_signal_push):
+				_signal_push.stop()
+			return true
+		last_error = detail
+		_log("ERROR: signal poll failed — %s" % last_error)
+		connection_failed.emit(last_error)
+		if is_host:
+			_signal_poll_active = false
+		else:
+			_client_poll_active = false
+		return true
+	_log("WARN: signal poll HTTP %d — %s (continuing)" % [status, detail])
+	return false
+
+
+## True when signaling can be lost without tearing down the session: the host has at
+## least one connected peer, or the client has a live data channel to the host.
+func _signaling_loss_is_survivable(is_host: bool) -> bool:
+	if is_host:
+		return _host_has_connected_peer()
+	if _client_recovery == null or not _client_recovery.was_session_ever_healthy():
+		return false
+	return _client_has_live_host_connection()
+
+
+func _host_has_connected_peer() -> bool:
+	if _webrtc_mp == null:
+		return false
+	for api_id in _peer_sessions.keys():
+		var session: Dictionary = _peer_sessions[api_id]
+		var godot_id: int = int(session.get("godot_id", 0))
+		if godot_id >= 2 and _webrtc_mp.has_peer(godot_id):
+			if bool(_webrtc_mp.get_peer(godot_id).get("connected", false)):
+				return true
+	return false
+
+
+func _client_has_live_host_connection() -> bool:
+	if _webrtc_mp == null or not _webrtc_mp.has_peer(1):
+		return false
+	return bool(_webrtc_mp.get_peer(1).get("connected", false))
+
+
 func _host_poll_signals_once() -> bool:
 	if not _host_session_active():
 		return false
@@ -465,11 +566,9 @@ func _host_poll_signals_once() -> bool:
 		if not _host_session_active():
 			return false
 		if not result.get("ok", false):
-			if int(result.get("status", 0)) >= 400:
-				last_error = str(result.get("error", "Signal poll failed"))
-				connection_failed.emit(last_error)
-				_signal_poll_active = false
-			return false
+			if _handle_signal_poll_error(result, true):
+				return false
+			return true
 		var data: Dictionary = result.data
 		var signals: Array = data.get("signals", [])
 		_ingest_polled_signals(signals)
@@ -521,11 +620,24 @@ func _process_roster_peers(peers: Array) -> void:
 func _host_notify_peer_connected_if_ready(api_peer_id: String, session: Dictionary, godot_id: int) -> void:
 	if not _host_session_active():
 		return
-	if session.get("multiplayer_notified", false):
-		return
 	if not _webrtc_mp.get_peer(godot_id).get("connected", false):
 		return
+	var was_recovering := should_suppress_lobby_disconnect_for_peer(godot_id)
+	if session.get("multiplayer_notified", false):
+		_clear_suppress_lobby_disconnect(godot_id)
+		if was_recovering:
+			var recovery: WebRtcConnectionRecovery = session.get("recovery", null)
+			if recovery != null:
+				recovery.mark_session_healthy()
+			_peer_sessions[api_peer_id] = session
+			_host_send_lobby_snapshot_to_api_peer(api_peer_id)
+		return
+	var recovery: WebRtcConnectionRecovery = session.get("recovery", null)
+	if recovery != null:
+		recovery.mark_session_healthy()
+	_clear_suppress_lobby_disconnect(godot_id)
 	session["multiplayer_notified"] = true
+	_peer_sessions[api_peer_id] = session
 	var lobby: Node = get_parent()
 	if lobby == null or not lobby.multiplayer.is_server():
 		return
@@ -640,7 +752,12 @@ func _client_signal_poll_loop() -> void:
 		var keep_polling := await _client_poll_signals_once()
 		if not keep_polling or not _client_poll_active:
 			break
-		await _wait_poll_interval(_signal_poll_interval_sec())
+		var interval := WebRtcConfig.ROSTER_POLL_FAST_SEC
+		if _client_status_patch_started and is_instance_valid(_signal_push) and _signal_push.is_open():
+			interval = WebRtcConfig.SIGNAL_POLL_WS_SEC
+		elif _client_status_patch_started:
+			interval = WebRtcConfig.SIGNAL_POLL_SEC
+		await _wait_poll_interval(interval)
 
 
 func _client_poll_signals_once() -> bool:
@@ -648,12 +765,9 @@ func _client_poll_signals_once() -> bool:
 	while keep_polling and _client_poll_active:
 		var result: Dictionary = await _signaling.poll_signals(_room_id, _peer_id, _signal_since_id)
 		if not result.get("ok", false):
-			if int(result.get("status", 0)) >= 400:
-				last_error = str(result.get("error", "Signal poll failed"))
-				_log("ERROR: signal poll failed — %s" % last_error)
-				connection_failed.emit(last_error)
-				_client_poll_active = false
-			return false
+			if _handle_signal_poll_error(result, false):
+				return false
+			return true
 		var data: Dictionary = result.data
 		var signals: Array = data.get("signals", [])
 		if not signals.is_empty():
@@ -692,7 +806,11 @@ func _client_handle_offer(payload: Dictionary) -> void:
 	var sdp := str(payload.get("sdp", ""))
 	var renegotiate := bool(payload.get("renegotiate", false))
 	var renegotiate_tag := ", renegotiate" if renegotiate else ""
-	_log("Received offer from host (%d bytes SDP%s)" % [sdp.length(), renegotiate_tag])
+	var ice_restart := _client_remote_desc_set and not renegotiate
+	if ice_restart:
+		_log("Received ICE-restart offer from host (%d bytes SDP)" % sdp.length())
+	else:
+		_log("Received offer from host (%d bytes SDP%s)" % [sdp.length(), renegotiate_tag])
 	if renegotiate:
 		await _client_rebuild_peer_connection(true)
 	if _client_pc == null:
@@ -742,6 +860,8 @@ func _client_check_connected() -> void:
 		return
 	_client_status_patch_started = true
 	_log("Data channel open — WebRTC ready")
+	if _client_recovery != null:
+		_client_recovery.mark_session_healthy()
 	_send_connect_telemetry("connected")
 	_client_patch_peer_status()
 
@@ -892,6 +1012,7 @@ func _setup_client_recovery() -> void:
 		if _client_pc != null:
 			return _client_pc.get_connection_state()
 		return WebRTCPeerConnection.STATE_CLOSED
+	_client_recovery.get_ice_connection_state = _client_recovery.get_connection_state
 	_client_recovery.is_active = func() -> bool:
 		return _client_session_active() and _client_pc != null
 	_client_recovery.on_terminal_disconnect = _on_client_terminal_disconnect
@@ -907,6 +1028,7 @@ func _make_host_peer_recovery(api_peer_id: String, godot_id: int) -> WebRtcConne
 		if not _host_session_active() or not _webrtc_mp.has_peer(godot_id):
 			return WebRTCPeerConnection.STATE_CLOSED
 		return _webrtc_mp.get_peer(godot_id).connection.get_connection_state()
+	recovery.get_ice_connection_state = recovery.get_connection_state
 	recovery.is_active = func() -> bool:
 		return _host_session_active() and _peer_sessions.has(api_peer_id)
 	recovery.on_ice_restart = func() -> void:
@@ -930,12 +1052,15 @@ func _host_try_ice_restart(api_peer_id: String, godot_id: int) -> void:
 
 func _host_tier2_rebuild(api_peer_id: String, godot_id: int) -> void:
 	_log("Tier-2 renegotiation for peer %s" % api_peer_id)
+	_set_suppress_lobby_disconnect(godot_id, true)
 	var refreshed: Dictionary = await _signaling.refresh_ice(_room_id, _host_secret)
 	if not refreshed.get("ok", false):
 		push_warning("refresh-ice failed for %s: %s" % [api_peer_id, str(refreshed.get("error", ""))])
+		_clear_suppress_lobby_disconnect(godot_id)
 		return
 	var fresh_servers: Array = refreshed.data.get("ice_servers", [])
 	if fresh_servers.is_empty():
+		_clear_suppress_lobby_disconnect(godot_id)
 		return
 	_ice_servers = fresh_servers
 	if _webrtc_mp.has_peer(godot_id):
@@ -943,12 +1068,14 @@ func _host_tier2_rebuild(api_peer_id: String, godot_id: int) -> void:
 	var pc := WebRTCPeerConnection.new()
 	var init_err := pc.initialize(WebRtcConfig.normalize_ice_servers(_ice_servers))
 	if init_err != OK:
+		_clear_suppress_lobby_disconnect(godot_id)
 		return
 	pc.session_description_created.connect(_host_on_session_description.bind(api_peer_id, godot_id))
 	pc.ice_candidate_created.connect(_host_on_ice_candidate.bind(api_peer_id))
 	var add_err := _webrtc_mp.add_peer(pc, godot_id)
 	if add_err != OK:
 		pc.close()
+		_clear_suppress_lobby_disconnect(godot_id)
 		return
 	var session: Dictionary = _peer_sessions.get(api_peer_id, {})
 	session["remote_desc_set"] = false
@@ -984,6 +1111,9 @@ func _client_rebuild_peer_connection(refresh_ice_first: bool) -> void:
 func _on_client_terminal_disconnect(reason: String) -> void:
 	if _closing:
 		return
+	if not _client_recovery or not _client_recovery.was_session_ever_healthy():
+		_log("Ignoring pre-connect terminal disconnect: %s" % reason)
+		return
 	last_error = "WebRTC disconnected: %s" % reason
 	_log("ERROR: %s" % last_error)
 	_send_connect_telemetry("gave_up")
@@ -995,6 +1125,7 @@ func _on_host_peer_terminal_disconnect(api_peer_id: String, godot_id: int, reaso
 		return
 	_log("Host peer %s disconnected: %s" % [api_peer_id, reason])
 	_send_connect_telemetry("gave_up")
+	_clear_suppress_lobby_disconnect(godot_id)
 	if _webrtc_mp != null and _webrtc_mp.has_peer(godot_id):
 		_webrtc_mp.remove_peer(godot_id)
 	_peer_sessions.erase(api_peer_id)

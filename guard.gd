@@ -99,7 +99,9 @@ var _swivel_radians_remaining: float = 0.0
 var _view_cone_update_phase: int = 0
 var _flying_border_idle_until_msec: int = 0
 ## Client-only: smooth host guard snapshots instead of hard-snapping every unreliable packet.
-const REMOTE_INTERP_SPEED := 14.0
+## Higher speed keeps the rendered guard/cone close to the server-authoritative pose so
+## players are struck by cones they can actually see (less "hit from nowhere" lag).
+const REMOTE_INTERP_SPEED := 20.0
 const REMOTE_SNAP_DISTANCE := 240.0
 ## Hide on clients when no host update received (prevents chasing frozen out-of-range ghosts).
 const REMOTE_STALE_HIDE_MSEC := 1200

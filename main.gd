@@ -28,6 +28,8 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var game_mode_choice_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/GameModeChoiceRow
 @onready var difficulty_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/DifficultyLabel
 @onready var difficulty_choice_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/DifficultyChoiceRow
+@onready var coop_victory_points_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/CoopVictoryPointsLabel
+@onready var coop_victory_points_choice_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/CoopVictoryPointsChoiceRow
 @onready var skill_level_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelLabel
 @onready var skill_level_choice_row: HBoxContainer = $CenterContainer/ScrollContainer/VBoxContainer/SkillLevelChoiceRow
 @onready var control_scheme_label: Label = $CenterContainer/ScrollContainer/VBoxContainer/ControlSchemeLabel
@@ -52,6 +54,7 @@ enum LobbyState { NORMAL, HOSTING, CLIENT }
 @onready var lobby_session_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/LobbySessionBottomSpacer
 @onready var initial_layout_top_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/InitialLayoutTopSpacer
 @onready var join_menu_host_top_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/JoinMenuHostTopSpacer
+@onready var join_menu_join_section_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/JoinMenuJoinSectionSpacer
 @onready var initial_layout_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/InitialLayoutBottomSpacer
 @onready var join_menu_bottom_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/JoinMenuBottomSpacer
 @onready var host_name_section_spacer: Control = $CenterContainer/ScrollContainer/VBoxContainer/HostNameSectionSpacer
@@ -88,6 +91,7 @@ const JOIN_MENU_MODE_BTN_WIDTH_FRAC := 0.16
 const JOIN_MENU_MODE_BTN_HEIGHT_FRAC := 0.10
 const JOIN_MENU_MIN_TOP_PAD_FRAC := 0.04
 const JOIN_MENU_MIN_HOST_TOP_PAD_FRAC := 0.025
+const JOIN_MENU_JOIN_SECTION_PAD_FRAC := 0.035
 const JOIN_MENU_MIN_BOTTOM_PAD_FRAC := 0.04
 const HOSTING_LOBBY_SCROLL_MIN_SIZE := Vector2(840.0, 680.0)
 const SESSION_LOBBY_TOP_PAD_FRAC := 0.075
@@ -111,6 +115,8 @@ const LOBBY_SESSION_LEFT_NODES := [
 	"BriefcaseDifficultySpacer",
 	"DifficultyLabel",
 	"DifficultyChoiceRow",
+	"CoopVictoryPointsLabel",
+	"CoopVictoryPointsChoiceRow",
 ]
 const LOBBY_SESSION_RIGHT_NODES := [
 	"HostNameSectionSpacer",
@@ -166,6 +172,8 @@ func _ready() -> void:
 	join_code_edit.force_uppercase = true
 	game_mode_choice_row.choice_selected.connect(_on_game_mode_selected)
 	difficulty_choice_row.choice_selected.connect(_on_difficulty_selected)
+	if is_instance_valid(coop_victory_points_choice_row):
+		coop_victory_points_choice_row.choice_selected.connect(_on_coop_victory_points_selected)
 	skill_level_choice_row.choice_selected.connect(_on_skill_level_selected)
 	control_scheme_choice_row.choice_selected.connect(_on_control_scheme_selected)
 	mission_choice_row.choice_selected.connect(_on_mission_selected)
@@ -178,17 +186,25 @@ func _ready() -> void:
 	Lobby.lobby_players_updated.connect(_on_lobby_players_updated)
 	Lobby.game_mode_updated.connect(_on_game_mode_updated)
 	Lobby.lobby_difficulty_updated.connect(_on_lobby_difficulty_updated)
+	Lobby.coop_starting_level_updated.connect(_on_coop_starting_level_updated)
+	Lobby.coop_victory_points_to_win_updated.connect(_on_coop_victory_points_to_win_updated)
 	Lobby.mission_selection_updated.connect(_on_mission_selection_updated)
 	Lobby.mission_results_updated.connect(_on_mission_results_updated)
 	Lobby.webrtc_host_ready.connect(_on_webrtc_host_ready)
 	Lobby.webrtc_client_join_ready.connect(_on_webrtc_client_join_ready)
 	Lobby.webrtc_connection_failed.connect(_on_webrtc_connection_failed)
 	Lobby.webrtc_debug_log.connect(_on_webrtc_debug_log)
-	_hide_connection_log_ui()
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.pressed.connect(_on_connection_log_copy_pressed)
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.pressed.connect(_on_connection_log_copy_pressed)
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.pressed.connect(_on_connection_log_copy_pressed)
 	_setup_role_option()
 	_setup_game_mode_option()
 	_setup_mission_option()
 	_setup_difficulty_option()
+	_setup_coop_victory_points_option()
 	_setup_skill_level_option()
 	_setup_control_scheme_option()
 	_setup_join_mode_option()
@@ -281,40 +297,108 @@ func _on_webrtc_client_join_ready() -> void:
 	_on_client_join_ui_ready()
 
 
-func _hide_connection_log_ui() -> void:
-	for node in [
-		connection_log_label,
-		connection_log_scroll,
-		connection_log_copy_button,
-		connection_log_copy_menu_button,
-		connection_log_copy_host_button,
-	]:
-		if is_instance_valid(node):
-			node.visible = false
-
-
 func _on_webrtc_connection_failed(reason: String) -> void:
 	status_label.text = "Connection failed: %s" % reason
 	_append_connection_log("FAILED: %s" % reason)
+	_set_connection_log_visible(true)
 	_set_lobby_state(LobbyState.NORMAL)
 	_update_webrtc_availability()
 
 
-func _set_connection_log_visible(_visible: bool) -> void:
-	_hide_connection_log_ui()
+func _set_connection_log_visible(visible: bool) -> void:
+	if is_instance_valid(connection_log_label):
+		connection_log_label.visible = visible
+	if is_instance_valid(connection_log_scroll):
+		connection_log_scroll.visible = visible
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.visible = visible
+	_refresh_connection_log_copy_button()
+	_refresh_connection_log_menu_copy_buttons()
+	if _lobby_state == LobbyState.NORMAL:
+		call_deferred("_sync_join_menu_viewport_layout")
+
+
+func _refresh_connection_log_menu_copy_buttons() -> void:
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.visible = _lobby_state == LobbyState.NORMAL
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.visible = (
+			_lobby_state == LobbyState.HOSTING or _lobby_state == LobbyState.CLIENT
+		)
+
+
+func _refresh_connection_log_copy_button() -> void:
+	var disabled := _connection_log_lines.is_empty()
+	if is_instance_valid(connection_log_copy_button):
+		connection_log_copy_button.disabled = disabled
+	if is_instance_valid(connection_log_copy_menu_button):
+		connection_log_copy_menu_button.disabled = disabled
+	if is_instance_valid(connection_log_copy_host_button):
+		connection_log_copy_host_button.disabled = disabled
 
 
 func _clear_connection_log() -> void:
 	_connection_log_lines = PackedStringArray()
 	if is_instance_valid(connection_log_text):
 		connection_log_text.text = ""
+	_refresh_connection_log_copy_button()
+
+
+func _connection_log_plain_text() -> String:
+	if is_instance_valid(connection_log_text) and not connection_log_text.text.is_empty():
+		return connection_log_text.text
+	return "\n".join(_connection_log_lines)
+
+
+func _copy_text_to_clipboard(text: String) -> bool:
+	if text.is_empty():
+		return false
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var copied: Variant = JavaScriptBridge.eval(
+			"window.GodotClipboard && window.GodotClipboard.copyText(%s)" % JSON.stringify(text),
+			true
+		)
+		return copied == true
+	DisplayServer.clipboard_set(text)
+	return DisplayServer.clipboard_get() == text
+
+
+func _on_connection_log_copy_pressed() -> void:
+	var log_text := _connection_log_plain_text().strip_edges()
+	if log_text.is_empty():
+		status_label.text = "Nothing to copy in the connection log."
+		return
+	if _copy_text_to_clipboard(log_text):
+		status_label.text = "Connection log copied to clipboard."
+	else:
+		status_label.text = "Could not copy the connection log."
 
 
 func _append_connection_log(line: String) -> void:
 	_connection_log_lines.append(line)
 	if _connection_log_lines.size() > MAX_CONNECTION_LOG_LINES:
 		_connection_log_lines = _connection_log_lines.slice(_connection_log_lines.size() - MAX_CONNECTION_LOG_LINES)
+	if is_instance_valid(connection_log_text):
+		connection_log_text.text = "\n".join(_connection_log_lines)
+	_refresh_connection_log_copy_button()
+	if _lobby_state == LobbyState.NORMAL and _connection_log_lines.size() > 0:
+		_set_connection_log_visible(true)
+	if _lobby_state == LobbyState.NORMAL:
+		call_deferred("_sync_join_menu_viewport_layout")
+	call_deferred("_scroll_connection_log_to_bottom")
 	print("[Lobby] ", line)
+
+
+func _scroll_connection_log_to_bottom() -> void:
+	if not is_instance_valid(connection_log_text):
+		return
+	var line_count := connection_log_text.get_line_count()
+	if line_count > 0:
+		connection_log_text.set_caret_line(line_count - 1)
+	if is_instance_valid(connection_log_scroll):
+		var vscroll := connection_log_scroll.get_v_scroll_bar()
+		if vscroll:
+			vscroll.value = vscroll.max_value
 
 
 func _on_webrtc_debug_log(line: String) -> void:
@@ -328,7 +412,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			_last_lobby_sig = -1
 			if _lobby_live_timer:
 				_lobby_live_timer.stop()
-			_hide_connection_log_ui()
+			_set_connection_log_visible(_connection_log_lines.size() > 0)
 			if is_instance_valid(title_label):
 				title_label.visible = false
 			host_button.visible = true
@@ -347,6 +431,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 			game_mode_choice_row.visible = false
 			difficulty_label.visible = false
 			difficulty_choice_row.visible = false
+			_apply_coop_victory_points_ui(Lobby.GAME_MODE_FULL_GAME)
 			skill_level_label.visible = false
 			skill_level_choice_row.visible = false
 			control_scheme_label.visible = false
@@ -388,10 +473,10 @@ func _set_lobby_state(state: LobbyState) -> void:
 			game_mode_choice_row.visible = true
 			difficulty_label.visible = true
 			difficulty_choice_row.visible = true
+			_apply_coop_victory_points_ui(Lobby.game_mode)
 			_apply_host_profile_section_visibility()
 			_sync_game_mode_from_lobby()
 			_apply_host_game_mode_ui()
-			_sync_difficulty_from_lobby()
 			if not Lobby.party_lobby_mode:
 				_sync_skill_level_from_player_info()
 				_sync_control_scheme_from_player_info()
@@ -425,6 +510,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 				game_mode_choice_row.visible = false
 				difficulty_label.visible = false
 				difficulty_choice_row.visible = false
+				_apply_coop_victory_points_ui(Lobby.GAME_MODE_FULL_GAME)
 				skill_level_label.visible = true
 				skill_level_choice_row.visible = true
 				control_scheme_label.visible = true
@@ -448,6 +534,7 @@ func _set_lobby_state(state: LobbyState) -> void:
 	_update_color_lobby_hint()
 	_update_mission_record_label()
 	_update_party_start_button_visibility()
+	_refresh_connection_log_menu_copy_buttons()
 	_update_initial_vertical_layout(state)
 	if state == LobbyState.NORMAL:
 		call_deferred("_sync_join_menu_viewport_layout")
@@ -489,6 +576,8 @@ func _update_initial_vertical_layout(state: LobbyState) -> void:
 		initial_layout_bottom_spacer.visible = center_initial
 	if is_instance_valid(join_menu_host_top_spacer):
 		join_menu_host_top_spacer.visible = center_initial
+	if is_instance_valid(join_menu_join_section_spacer):
+		join_menu_join_section_spacer.visible = center_initial
 	if is_instance_valid(join_menu_bottom_spacer):
 		join_menu_bottom_spacer.visible = center_initial
 	if center_initial:
@@ -498,6 +587,8 @@ func _update_initial_vertical_layout(state: LobbyState) -> void:
 			initial_layout_bottom_spacer.custom_minimum_size = Vector2.ZERO
 		if is_instance_valid(join_menu_host_top_spacer):
 			join_menu_host_top_spacer.custom_minimum_size = Vector2.ZERO
+		if is_instance_valid(join_menu_join_section_spacer):
+			join_menu_join_section_spacer.custom_minimum_size = Vector2.ZERO
 		if is_instance_valid(join_menu_bottom_spacer):
 			join_menu_bottom_spacer.custom_minimum_size = Vector2.ZERO
 
@@ -528,11 +619,23 @@ func _sum_visible_heights(controls: Array) -> float:
 
 
 func _measure_initial_menu_height() -> float:
-	return _sum_visible_heights([host_button, join_code_edit, join_button, join_mode_choice_row])
+	return _sum_visible_heights([
+		host_button,
+		join_mode_choice_row,
+		join_menu_join_section_spacer,
+		join_code_edit,
+		join_button,
+		connection_log_copy_menu_button,
+	])
 
 
 func _measure_initial_tail_height() -> float:
-	return _sum_visible_heights([status_label])
+	return _sum_visible_heights([
+		status_label,
+		connection_log_label,
+		connection_log_scroll,
+		connection_log_copy_button,
+	])
 
 
 func _sync_join_menu_viewport_layout() -> void:
@@ -553,7 +656,10 @@ func _sync_join_menu_viewport_layout() -> void:
 	_apply_join_menu_viewport_control(join_button, btn_w, btn_h)
 	_apply_join_menu_viewport_control(join_code_edit, code_w, code_h)
 	_apply_join_mode_viewport_controls(window_size)
+	if is_instance_valid(connection_log_copy_menu_button) and connection_log_copy_menu_button.visible:
+		_apply_join_menu_viewport_control(connection_log_copy_menu_button, btn_w, btn_h * 0.66)
 	_sync_join_menu_vertical_spacers()
+	_position_join_menu_copy_button()
 
 
 func _configure_join_menu_scroll(join_menu: bool) -> void:
@@ -744,6 +850,14 @@ func _layout_session_lobby_footer() -> void:
 		insert_idx += 1
 	if is_instance_valid(party_start_button) and party_start_button.visible:
 		lobby_vbox.move_child(party_start_button, insert_idx)
+		insert_idx += 1
+	if is_instance_valid(connection_log_copy_host_button) and connection_log_copy_host_button.visible:
+		if connection_log_copy_host_button.get_parent() != lobby_vbox:
+			if connection_log_copy_host_button.get_parent() != null:
+				connection_log_copy_host_button.get_parent().remove_child(connection_log_copy_host_button)
+			lobby_vbox.add_child(connection_log_copy_host_button)
+		connection_log_copy_host_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		lobby_vbox.move_child(connection_log_copy_host_button, insert_idx)
 		insert_idx += 1
 	if is_instance_valid(lobby_session_bottom_spacer):
 		var is_session := (
@@ -942,6 +1056,12 @@ func _sync_session_lobby_viewport_layout() -> void:
 	if is_instance_valid(party_start_button) and party_start_button.visible:
 		_apply_session_viewport_sized_control(party_start_button, start_btn_w, start_btn_h, label_font)
 		party_start_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	if is_instance_valid(connection_log_copy_host_button) and connection_log_copy_host_button.visible:
+		var copy_btn_h := clampf(start_btn_h * 0.66, SESSION_LOBBY_ROW_HEIGHT_MIN, SESSION_LOBBY_ROW_HEIGHT_MAX)
+		_apply_session_viewport_sized_control(
+			connection_log_copy_host_button, start_btn_w, copy_btn_h, label_font
+		)
+		connection_log_copy_host_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_set_join_menu_scroll_margins(false)
 
 
@@ -1136,11 +1256,16 @@ func _sync_join_menu_vertical_spacers() -> void:
 		return
 	if not is_instance_valid(join_menu_host_top_spacer) or not is_instance_valid(join_menu_bottom_spacer):
 		return
+	if not is_instance_valid(join_menu_join_section_spacer):
+		return
 	var viewport_h: float = size.y
 	if viewport_h < 1.0:
 		return
 	var host_gap_h: float = viewport_h * JOIN_MENU_MIN_HOST_TOP_PAD_FRAC
 	join_menu_host_top_spacer.custom_minimum_size = Vector2(0.0, host_gap_h)
+	var join_section_gap_h: float = viewport_h * JOIN_MENU_JOIN_SECTION_PAD_FRAC
+	join_menu_join_section_spacer.custom_minimum_size = Vector2(0.0, join_section_gap_h)
+	join_menu_join_section_spacer.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	join_menu_host_top_spacer.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	initial_layout_bottom_spacer.custom_minimum_size = Vector2.ZERO
 	initial_layout_bottom_spacer.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -1150,6 +1275,24 @@ func _sync_join_menu_vertical_spacers() -> void:
 	join_menu_bottom_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	join_menu_bottom_spacer.size_flags_stretch_ratio = 1.0
 	join_menu_bottom_spacer.custom_minimum_size = Vector2.ZERO
+
+
+func _position_join_menu_copy_button() -> void:
+	if _lobby_state != LobbyState.NORMAL or not is_instance_valid(lobby_vbox):
+		return
+	if not is_instance_valid(connection_log_copy_menu_button) or not connection_log_copy_menu_button.visible:
+		return
+	if connection_log_copy_menu_button.get_parent() != lobby_vbox:
+		if connection_log_copy_menu_button.get_parent() != null:
+			connection_log_copy_menu_button.get_parent().remove_child(connection_log_copy_menu_button)
+		lobby_vbox.add_child(connection_log_copy_menu_button)
+	var insert_idx := 0
+	if is_instance_valid(join_button) and join_button.get_parent() == lobby_vbox:
+		insert_idx = join_button.get_index() + 1
+	elif is_instance_valid(join_mode_choice_row) and join_mode_choice_row.get_parent() == lobby_vbox:
+		insert_idx = join_mode_choice_row.get_index() + 1
+	lobby_vbox.move_child(connection_log_copy_menu_button, insert_idx)
+	connection_log_copy_menu_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 
 
 func _restore_or_set_initial_lobby_state() -> void:
@@ -1165,13 +1308,18 @@ func _restore_or_set_initial_lobby_state() -> void:
 		Lobby.request_lobby_snapshot.rpc_id(1)
 		Lobby.request_game_mode_snapshot.rpc_id(1)
 		Lobby.request_lobby_difficulty_snapshot.rpc_id(1)
+		Lobby.request_coop_starting_level_snapshot.rpc_id(1)
+		Lobby.request_coop_victory_points_to_win_snapshot.rpc_id(1)
 		Lobby.request_selected_mission_snapshot.rpc_id(1)
 
 
 func _update_start_button_text() -> void:
 	if not is_instance_valid(start_button):
 		return
-	if Lobby.single_mission_mode:
+	if Lobby.is_coop_mode():
+		start_button.text = "Start Co-op"
+		return
+	if Lobby.is_pure_single_mission_mode():
 		start_button.text = "Start Game"
 		return
 	if Lobby.full_game_rounds_completed > 0:
@@ -1203,7 +1351,10 @@ func _update_party_start_button_visibility() -> void:
 func _update_start_button_text_on(button: Button) -> void:
 	if not is_instance_valid(button):
 		return
-	if Lobby.single_mission_mode:
+	if Lobby.is_coop_mode():
+		button.text = "Start Co-op"
+		return
+	if Lobby.is_pure_single_mission_mode():
 		button.text = "Start Game"
 	elif Lobby.full_game_rounds_completed > 0:
 		button.text = "Start New Mission"
@@ -1231,6 +1382,7 @@ func _update_color_lobby_hint() -> void:
 func _refresh_lobby_lists_and_colors() -> void:
 	_refresh_color_options()
 	_refresh_briefcase_carrier_option()
+	_refresh_game_mode_availability()
 
 
 func _uses_session_two_column_layout() -> bool:
@@ -1280,7 +1432,6 @@ func _apply_party_first_client_session_visibility() -> void:
 		host_name_section_spacer.visible = true
 	_sync_game_mode_from_lobby()
 	_sync_party_first_client_game_mode_ui()
-	_sync_difficulty_from_lobby()
 	_sync_skill_level_from_player_info()
 	_sync_control_scheme_from_player_info()
 	_update_role_ui_visibility()
@@ -1331,8 +1482,80 @@ func _sync_local_player_info_from_lobby_dict() -> void:
 
 
 func _setup_game_mode_option() -> void:
-	game_mode_choice_row.setup_choices(PackedStringArray(["Full Game", "Single Mission"]))
+	game_mode_choice_row.setup_choices(PackedStringArray(["Full Game", "Single Mission", "Semi Co-op"]))
 	_sync_game_mode_from_lobby()
+
+
+func _game_mode_id_from_choice_index(index: int) -> int:
+	match index:
+		1:
+			return Lobby.GAME_MODE_SINGLE_MISSION
+		2:
+			return Lobby.GAME_MODE_COOP
+		_:
+			return Lobby.GAME_MODE_FULL_GAME
+
+
+func _choice_index_from_game_mode(mode_id: int) -> int:
+	match mode_id:
+		Lobby.GAME_MODE_SINGLE_MISSION:
+			return 1
+		Lobby.GAME_MODE_COOP:
+			return 2
+		_:
+			return 0
+
+
+func _is_single_mission_mode_ui() -> bool:
+	return game_mode_choice_row.get_selected_index() == 1
+
+
+func _apply_session_difficulty_ui(mode_id: int) -> void:
+	if not is_instance_valid(difficulty_label) or not is_instance_valid(difficulty_choice_row):
+		return
+	difficulty_label.visible = true
+	difficulty_choice_row.visible = true
+	if mode_id == Lobby.GAME_MODE_COOP:
+		difficulty_label.text = "Starting Level:"
+		difficulty_choice_row.setup_choices(Lobby.COOP_STARTING_LEVEL_LABELS)
+		_sync_coop_starting_level_from_lobby()
+	else:
+		difficulty_label.text = "Difficulty:"
+		difficulty_choice_row.setup_choices(Lobby.LOBBY_DIFFICULTY_OPTIONS)
+		_sync_difficulty_from_lobby()
+	_apply_coop_victory_points_ui(mode_id)
+
+
+func _apply_coop_victory_points_ui(mode_id: int) -> void:
+	var show: bool = mode_id == Lobby.GAME_MODE_COOP
+	if is_instance_valid(coop_victory_points_label):
+		coop_victory_points_label.visible = show
+	if is_instance_valid(coop_victory_points_choice_row):
+		coop_victory_points_choice_row.visible = show
+		if show:
+			coop_victory_points_choice_row.setup_choices(Lobby.COOP_VICTORY_POINTS_TO_WIN_LABELS)
+			_sync_coop_victory_points_to_win_from_lobby()
+
+
+func _sync_coop_victory_points_to_win_from_lobby() -> void:
+	if not is_instance_valid(coop_victory_points_choice_row):
+		return
+	coop_victory_points_choice_row.set_suppress_signals(true)
+	var target: int = Lobby.get_coop_victory_points_target()
+	var idx: int = Lobby.COOP_VICTORY_POINTS_TO_WIN_LABELS.find(str(target))
+	if idx < 0:
+		idx = 0
+	coop_victory_points_choice_row.set_selected_index(idx)
+	coop_victory_points_choice_row.set_suppress_signals(false)
+
+
+func _sync_coop_starting_level_from_lobby() -> void:
+	if not is_instance_valid(difficulty_choice_row):
+		return
+	difficulty_choice_row.set_suppress_signals(true)
+	var idx: int = Lobby.normalize_coop_starting_level(Lobby.coop_starting_level) - 1
+	difficulty_choice_row.set_selected_index(idx)
+	difficulty_choice_row.set_suppress_signals(false)
 
 
 func _setup_mission_option() -> void:
@@ -1344,7 +1567,7 @@ func _sync_mission_from_lobby() -> void:
 	if not is_instance_valid(mission_choice_row):
 		return
 	mission_choice_row.set_suppress_signals(true)
-	var max_id := SINGLE_MISSION_MAX_ID if Lobby.single_mission_mode else 4
+	var max_id := SINGLE_MISSION_MAX_ID if Lobby.is_pure_single_mission_mode() else 4
 	var mission_id := clampi(Lobby.selected_mission, 1, max_id)
 	mission_choice_row.set_selected_index(mission_id - 1)
 	mission_choice_row.set_suppress_signals(false)
@@ -1354,9 +1577,33 @@ func _sync_game_mode_from_lobby() -> void:
 	if not is_instance_valid(game_mode_choice_row):
 		return
 	game_mode_choice_row.set_suppress_signals(true)
-	var idx: int = 1 if Lobby.single_mission_mode else 0
+	var idx: int = _choice_index_from_game_mode(Lobby.game_mode)
 	game_mode_choice_row.set_selected_index(idx)
 	game_mode_choice_row.set_suppress_signals(false)
+
+
+func _is_game_mode_choice_available(choice_index: int) -> bool:
+	return Lobby.is_game_mode_allowed_for_participant_count(
+		_game_mode_id_from_choice_index(choice_index)
+	)
+
+
+func _refresh_game_mode_availability() -> void:
+	if not is_instance_valid(game_mode_choice_row) or not game_mode_choice_row.visible:
+		return
+	for choice_index in 3:
+		game_mode_choice_row.set_choice_enabled(choice_index, _is_game_mode_choice_available(choice_index))
+	if _is_game_mode_choice_available(game_mode_choice_row.get_selected_index()):
+		return
+	for choice_index in 3:
+		if not _is_game_mode_choice_available(choice_index):
+			continue
+		game_mode_choice_row.set_suppress_signals(true)
+		game_mode_choice_row.set_selected_index(choice_index)
+		game_mode_choice_row.set_suppress_signals(false)
+		if _can_configure_session_lobby_from_ui():
+			_apply_host_game_mode_ui()
+		break
 
 
 func _setup_control_scheme_option() -> void:
@@ -1412,6 +1659,13 @@ func _setup_role_option() -> void:
 
 func _setup_difficulty_option() -> void:
 	difficulty_choice_row.setup_choices(Lobby.LOBBY_DIFFICULTY_OPTIONS)
+
+
+func _setup_coop_victory_points_option() -> void:
+	if not is_instance_valid(coop_victory_points_choice_row):
+		return
+	coop_victory_points_choice_row.setup_choices(Lobby.COOP_VICTORY_POINTS_TO_WIN_LABELS)
+	_sync_coop_victory_points_to_win_from_lobby()
 
 
 func _setup_skill_level_option() -> void:
@@ -1532,7 +1786,11 @@ func _set_name_edit_text_safely(value: String) -> void:
 	if name_edit.text == value:
 		return
 	_suppress_name_edit_events = true
+	# Preserve the caret; assigning `text` resets it to column 0, which would make typing
+	# insert characters backwards while the name is being clamped mid-edit.
+	var caret := name_edit.caret_column
 	name_edit.text = value
+	name_edit.caret_column = mini(caret, value.length())
 	_suppress_name_edit_events = false
 
 
@@ -1639,7 +1897,7 @@ func _eligible_briefcase_carrier_peer_ids() -> Array:
 func _auto_assign_party_briefcase_carrier() -> void:
 	if not multiplayer.is_server():
 		return
-	if not Lobby.party_lobby_mode or not Lobby.single_mission_mode:
+	if not Lobby.party_lobby_mode or not Lobby.is_single_mission_like():
 		return
 	if not Lobby.mission_id_uses_briefcase(_selected_mission_id_for_lobby_ui()):
 		return
@@ -1673,16 +1931,23 @@ func _is_single_mission_mode() -> bool:
 func _apply_host_game_mode_ui() -> void:
 	if not _can_configure_session_lobby_from_ui():
 		return
-	var single_mode := _is_single_mission_mode()
+	var mode_id: int = _game_mode_id_from_choice_index(game_mode_choice_row.get_selected_index())
+	if not Lobby.is_game_mode_allowed_for_participant_count(mode_id):
+		mode_id = Lobby.clamp_game_mode_for_participant_count(mode_id)
+		game_mode_choice_row.set_suppress_signals(true)
+		game_mode_choice_row.set_selected_index(_choice_index_from_game_mode(mode_id))
+		game_mode_choice_row.set_suppress_signals(false)
 	if multiplayer.is_server():
-		Lobby.set_single_mission_mode(single_mode)
+		Lobby.set_game_mode(mode_id)
 	else:
-		Lobby.request_party_set_single_mission_mode.rpc_id(1, single_mode)
+		Lobby.request_party_set_game_mode.rpc_id(1, mode_id)
 	_update_start_button_text()
-	mission_label.visible = single_mode
-	mission_choice_row.visible = single_mode
+	_apply_session_difficulty_ui(mode_id)
+	var show_mission: bool = mode_id == Lobby.GAME_MODE_SINGLE_MISSION
+	mission_label.visible = show_mission
+	mission_choice_row.visible = show_mission
 	_update_role_ui_visibility()
-	if single_mode:
+	if show_mission:
 		var mission_id := clampi(Lobby.selected_mission, 1, SINGLE_MISSION_MAX_ID)
 		if multiplayer.is_server():
 			if Lobby.selected_mission != mission_id:
@@ -1691,6 +1956,15 @@ func _apply_host_game_mode_ui() -> void:
 			Lobby.request_party_set_selected_mission.rpc_id(1, mission_id)
 		_sync_mission_from_lobby()
 		_update_briefcase_ui_visibility()
+	elif mode_id == Lobby.GAME_MODE_COOP:
+		if multiplayer.is_server():
+			Lobby.set_selected_mission(1)
+		else:
+			Lobby.request_party_set_selected_mission.rpc_id(1, 1)
+		briefcase_carrier_label.visible = false
+		briefcase_carrier_pick_row.visible = false
+		if is_instance_valid(briefcase_difficulty_spacer):
+			briefcase_difficulty_spacer.visible = false
 	else:
 		# Full Game: mission picker hidden; start from Mission 1.
 		if multiplayer.is_server():
@@ -1708,10 +1982,12 @@ func _apply_host_game_mode_ui() -> void:
 func _sync_party_first_client_game_mode_ui() -> void:
 	if not Lobby.is_local_party_first_client():
 		return
-	var single_mode := Lobby.single_mission_mode
-	mission_label.visible = single_mode
-	mission_choice_row.visible = single_mode
-	if single_mode:
+	var mode_id: int = Lobby.game_mode
+	_apply_session_difficulty_ui(mode_id)
+	var show_mission: bool = mode_id == Lobby.GAME_MODE_SINGLE_MISSION
+	mission_label.visible = show_mission
+	mission_choice_row.visible = show_mission
+	if show_mission:
 		_sync_mission_from_lobby()
 		_update_briefcase_ui_visibility()
 	else:
@@ -1730,6 +2006,16 @@ func _on_game_mode_selected(_index: int) -> void:
 
 func _on_difficulty_selected(index: int) -> void:
 	if not _can_configure_session_lobby_from_ui():
+		return
+	var mode_id: int = _game_mode_id_from_choice_index(game_mode_choice_row.get_selected_index())
+	if mode_id == Lobby.GAME_MODE_COOP:
+		if index < 0 or index >= Lobby.COOP_STARTING_LEVEL_LABELS.size():
+			return
+		var starting_level: int = index + 1
+		if multiplayer.is_server():
+			Lobby.set_coop_starting_level(starting_level)
+		else:
+			Lobby.request_party_set_coop_starting_level.rpc_id(1, starting_level)
 		return
 	if index < 0 or index >= Lobby.LOBBY_DIFFICULTY_OPTIONS.size():
 		return
@@ -1751,21 +2037,63 @@ func _on_skill_level_selected(index: int) -> void:
 
 func _on_lobby_difficulty_updated(_difficulty: String) -> void:
 	if multiplayer.is_server() or Lobby.is_local_party_first_client():
-		_sync_difficulty_from_lobby()
+		if not Lobby.is_coop_mode():
+			_sync_difficulty_from_lobby()
 
 
-func _on_game_mode_updated(_single_mission_enabled: bool) -> void:
+func _on_coop_victory_points_selected(index: int) -> void:
+	if not _can_configure_session_lobby_from_ui():
+		return
+	if index < 0 or index >= Lobby.COOP_VICTORY_POINTS_TO_WIN_LABELS.size():
+		return
+	var points: int = int(Lobby.COOP_VICTORY_POINTS_TO_WIN_LABELS[index])
+	if multiplayer.is_server():
+		Lobby.set_coop_victory_points_to_win(points)
+	else:
+		Lobby.request_party_set_coop_victory_points_to_win.rpc_id(1, points)
+
+
+func _on_coop_starting_level_updated(_level: int) -> void:
+	if multiplayer.is_server() or Lobby.is_local_party_first_client():
+		if Lobby.is_coop_mode():
+			_sync_coop_starting_level_from_lobby()
+
+
+func _on_coop_victory_points_to_win_updated(_points: int) -> void:
+	if multiplayer.is_server() or Lobby.is_local_party_first_client():
+		if Lobby.is_coop_mode():
+			_sync_coop_victory_points_to_win_from_lobby()
+
+
+func _on_game_mode_updated(_game_mode_id: int) -> void:
 	_update_start_button_text()
 	_update_role_ui_visibility()
 	_update_full_game_status_ui_visibility()
-	if Lobby.is_local_party_first_client():
+	_refresh_game_mode_availability()
+	if multiplayer.is_server() or Lobby.is_local_party_first_client():
 		_sync_game_mode_from_lobby()
+	if Lobby.is_local_party_first_client():
 		_sync_party_first_client_game_mode_ui()
+	elif multiplayer.is_server() and _lobby_state == LobbyState.HOSTING:
+		var mode_id: int = Lobby.game_mode
+		_apply_session_difficulty_ui(mode_id)
+		var show_mission: bool = mode_id == Lobby.GAME_MODE_SINGLE_MISSION
+		mission_label.visible = show_mission
+		mission_choice_row.visible = show_mission
+		if show_mission:
+			_sync_mission_from_lobby()
+			_update_briefcase_ui_visibility()
+		else:
+			briefcase_carrier_label.visible = false
+			briefcase_carrier_pick_row.visible = false
+			if is_instance_valid(briefcase_difficulty_spacer):
+				briefcase_difficulty_spacer.visible = false
+		call_deferred("_sync_session_lobby_viewport_layout")
 
 
 func _on_mission_selection_updated(selected_mission_id: int) -> void:
 	if is_instance_valid(mission_choice_row):
-		var max_id := SINGLE_MISSION_MAX_ID if Lobby.single_mission_mode else 4
+		var max_id := SINGLE_MISSION_MAX_ID if Lobby.is_pure_single_mission_mode() else 4
 		mission_choice_row.set_suppress_signals(true)
 		mission_choice_row.set_selected_index(clampi(selected_mission_id, 1, max_id) - 1)
 		mission_choice_row.set_suppress_signals(false)
@@ -1784,7 +2112,7 @@ func _update_role_ui_visibility() -> void:
 		and Lobby.party_lobby_mode
 		and multiplayer.is_server()
 	)
-	var show_role: bool = is_in_lobby and Lobby.single_mission_mode and not is_party_host
+	var show_role: bool = is_in_lobby and Lobby.is_pure_single_mission_mode() and not is_party_host
 	role_label.visible = show_role
 	role_choice_row.visible = show_role
 	if show_role:
@@ -1828,7 +2156,7 @@ func _is_support_role_info(info: Dictionary) -> bool:
 func _on_mission_selected(_index: int) -> void:
 	if not _can_configure_session_lobby_from_ui():
 		return
-	if not _is_single_mission_mode():
+	if not _is_single_mission_mode_ui():
 		return
 	var mission_id := clampi(mission_choice_row.get_selected_index() + 1, 1, SINGLE_MISSION_MAX_ID)
 	if multiplayer.is_server():

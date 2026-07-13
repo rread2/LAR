@@ -107,7 +107,7 @@ func _refresh_ui() -> void:
 	title_label.text = Lobby.get_full_game_round_title()
 	mission_label.text = "Upcoming mission: %d" % Lobby.selected_mission
 	mission_record_label.text = "Missions Passed: %d | Failed: %d" % [Lobby.missions_passed_count, Lobby.missions_failed_count]
-	var show_duty_stars: bool = not Lobby.single_mission_mode
+	var show_duty_stars: bool = Lobby.is_full_game_mode()
 	players_label.text = ""
 	players_label.visible = false
 	if is_instance_valid(captain_label):

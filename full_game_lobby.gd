@@ -66,7 +66,7 @@ func _ready() -> void:
 	if multiplayer.is_server():
 		# Each time the round lobby is entered, reopen voting for all players.
 		Lobby.reset_full_game_vote_progress()
-		if not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4:
+		if Lobby.is_full_game_mode() and Lobby.get_session_participant_count() == 4:
 			Lobby.reset_full_game_suppressed_peer_for_mission()
 	if _has_multiplayer_peer() and not multiplayer.is_server():
 		Lobby.request_lobby_snapshot.rpc_id(1)
@@ -112,7 +112,7 @@ func _refresh_ui() -> void:
 	captain_history_label.visible = _is_four_player_full_game()
 	captain_history_label.text = Lobby.get_full_game_captain_history_summary()
 	var show_blackmail_take: bool = (
-		not Lobby.single_mission_mode
+		Lobby.is_full_game_mode()
 		and Lobby.get_session_participant_count() >= 4
 		and Lobby.full_game_blackmail_unused
 		and Lobby.players.has(Lobby.full_game_blackmail_holder_peer_id)
@@ -124,7 +124,7 @@ func _refresh_ui() -> void:
 	start_mission_button.text = "Start Mission" if _is_four_player_full_game() else "Start Vote"
 	_refresh_briefcase_carrier_ui(local_pid)
 	_refresh_suppressed_player_ui(local_pid)
-	var show_duty_stars: bool = not Lobby.single_mission_mode
+	var show_duty_stars: bool = Lobby.is_full_game_mode()
 	failed_votes_label.text = "Failed Votes: %d" % Lobby.full_game_consecutive_vote_failures
 	failed_votes_label.visible = show_duty_stars
 	var can_reorder_order: bool = (
@@ -291,7 +291,7 @@ func _on_start_mission_pressed() -> void:
 		return
 	if multiplayer.is_server():
 		if Lobby.is_captain_peer(multiplayer.get_unique_id()):
-			Lobby.load_game.rpc("res://voting_lobby_1.tscn")
+			Lobby.begin_full_game_vote_from_round_lobby()
 		return
 	request_start_vote.rpc_id(1)
 
@@ -305,7 +305,7 @@ func request_start_vote() -> void:
 		return
 	if not Lobby.is_five_player_round_duty_rule_satisfied():
 		return
-	Lobby.load_game.rpc("res://voting_lobby_1.tscn")
+	Lobby.begin_full_game_vote_from_round_lobby()
 
 
 @rpc("any_peer", "reliable")
@@ -332,7 +332,7 @@ func _full_game_ring_instructions() -> String:
 
 
 func _is_four_player_full_game() -> bool:
-	return not Lobby.single_mission_mode and Lobby.get_session_participant_count() == 4
+	return Lobby.is_full_game_mode() and Lobby.get_session_participant_count() == 4
 
 
 func _has_multiplayer_peer() -> bool:

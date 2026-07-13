@@ -82,10 +82,14 @@ var _sync_position := Vector2.ZERO
 var _was_immune_visual: bool = false
 var _pos_sync_frame: int = 0
 const POS_KEYFRAME_INTERVAL_FRAMES := 30
+## Remote players interpolate toward _sync_position; only hard-snap when the gap is large
+## (teleports, portal/realm changes). Snapping on every keyframe caused a periodic stutter.
+const REMOTE_POS_SNAP_DISTANCE := 220.0
 var _play_realm_sidescroll: bool = false
 
 @onready var _hit_sound: AudioStreamPlayer2D = $HitSound
 @onready var _name_label: Label = $NameLabel
+var _pickup_ding: AudioStreamPlayer
 
 
 func _create_glass_shatter_stream() -> AudioStreamWAV:
@@ -105,6 +109,32 @@ func _create_glass_shatter_stream() -> AudioStreamWAV:
 		var tink3 := sin(t * TAU * 3100.0 * (1.0 + 0.4 * sin(t * TAU * 80.0))) * exp(-t * 18.0) * 0.12
 		var s := clampf(crackle + tink1 + tink2 + tink3, -1.0, 1.0)
 		var sample_i := int(s * 28000.0)
+		data[i * 2] = sample_i & 0xFF
+		data[i * 2 + 1] = (sample_i >> 8) & 0xFF
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = sample_rate
+	stream.stereo = false
+	stream.data = data
+	return stream
+
+
+func _create_pickup_ding_stream() -> AudioStreamWAV:
+	var sample_rate := 22050
+	var duration_sec := 0.35
+	var sample_count: int = int(duration_sec * float(sample_rate))
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+	var f1 := 1318.5  # E6
+	var f2 := 1975.5  # B6 — a bright perfect-fifth chime above f1
+	for i in range(sample_count):
+		var t := float(i) / float(sample_rate)
+		var env := exp(-t * 9.0)
+		var note1 := sin(t * TAU * f1) * 0.6
+		# Second note swells in slightly late for a two-tone "ding".
+		var note2 := sin(t * TAU * f2) * 0.5 * clampf((t - 0.05) * 22.0, 0.0, 1.0)
+		var s := clampf((note1 + note2) * env, -1.0, 1.0)
+		var sample_i := int(s * 26000.0)
 		data[i * 2] = sample_i & 0xFF
 		data[i * 2 + 1] = (sample_i >> 8) & 0xFF
 	var stream := AudioStreamWAV.new()
@@ -250,7 +280,7 @@ func _sidescroll_climbing_input() -> bool:
 
 
 func _is_suppressed_basic_hybrid_hybrid_inputs_disabled() -> bool:
-	if Lobby.single_mission_mode or Lobby.get_session_participant_count() != 4:
+	if Lobby.is_single_mission_like() or Lobby.get_session_participant_count() != 4:
 		return false
 	if int(Lobby.full_game_suppressed_peer_id) != int(name):
 		return false
@@ -453,6 +483,10 @@ func _ready() -> void:
 	apply_play_realm(_uses_sidescroll_physics())
 	if _hit_sound:
 		_hit_sound.stream = _create_glass_shatter_stream()
+	_pickup_ding = AudioStreamPlayer.new()
+	_pickup_ding.name = "PickupDing"
+	_pickup_ding.stream = _create_pickup_ding_stream()
+	add_child(_pickup_ding)
 	if name.is_valid_int():
 		set_multiplayer_authority(int(name))
 	if not _is_local_owned_player():
@@ -598,7 +632,12 @@ func update_position_keyframe(pos: Vector2) -> void:
 	_sync_position = pos
 	if _is_local_owned_player():
 		return
-	position = pos
+	# Let _physics_process lerp toward the reliable target; only snap big corrections so
+	# routine keyframes don't jerk the avatar forward once or twice per second.
+	if not _multiplayer_active() or multiplayer.is_server():
+		position = pos
+	elif position.distance_to(pos) > REMOTE_POS_SNAP_DISTANCE:
+		position = pos
 
 
 func send_position_keyframe_now() -> void:
@@ -854,6 +893,14 @@ func set_strikes_and_immunity(s: int, until_msec: int) -> void:
 	queue_redraw()
 
 
+## Local-only reward chime for the player who collected the artifact.
+func play_pickup_ding() -> void:
+	if not _is_local_owned_player():
+		return
+	if _pickup_ding and _pickup_ding.stream:
+		_pickup_ding.play()
+
+
 @rpc("any_peer", "call_local", "reliable")
 func eliminate() -> void:
 	if _multiplayer_active() and _is_local_owned_player():
@@ -865,6 +912,21 @@ func eliminate() -> void:
 	eliminated = true
 	velocity = Vector2.ZERO
 	modulate = Color(0.5, 0.5, 0.5)
+	queue_redraw()
+
+
+## Bomb kills reuse the elimination feedback, then add a bright body flash that
+## settles back to the eliminated tint so it reads as a distinct, punchy hit.
+@rpc("any_peer", "call_local", "reliable")
+func eliminate_by_bomb() -> void:
+	eliminate()
+	_tween_bomb_eliminate_flash()
+
+
+func _tween_bomb_eliminate_flash() -> void:
+	var tween := create_tween()
+	tween.tween_property(self, "modulate", HIT_FLASH_MODULATE_DEFAULT, 0.06)
+	tween.tween_property(self, "modulate", Color(0.5, 0.5, 0.5), 0.16)
 	queue_redraw()
 
 

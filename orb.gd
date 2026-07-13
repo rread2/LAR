@@ -35,6 +35,12 @@ var _sidescroll_realm: bool = false
 var _last_rotation := 0.0  # For sync: facing direction
 var _remote_last_sync_msec: int = 0
 const REMOTE_STALE_HIDE_MSEC := 1200
+## Client-only: smooth host orb/hunter snapshots instead of hard-snapping every unreliable packet.
+const REMOTE_INTERP_SPEED := 16.0
+const REMOTE_SNAP_DISTANCE := 260.0
+var _remote_interp_active := false
+var _remote_target_pos := Vector2.ZERO
+var _remote_target_rot := 0.0
 
 
 func _draw() -> void:
@@ -102,9 +108,48 @@ func note_remote_sync() -> void:
 	visible = true
 
 
-func _process(_delta: float) -> void:
-	if _is_network_client() and is_remote_sync_stale() and visible:
-		visible = false
+## Client-only: record the latest host snapshot and interpolate toward it in _process so
+## fast-moving hunters glide instead of teleporting between unreliable packets.
+func apply_remote_state(pos: Vector2, rot: float, hunter: bool, snap: bool = false) -> void:
+	if is_hunter != hunter:
+		is_hunter = hunter
+		apply_flight_state()
+		queue_redraw()
+	note_remote_sync()
+	if snap or not _is_network_client():
+		_remote_interp_active = false
+		position = pos
+		rotation = rot
+		_last_rotation = rot
+		return
+	if not _remote_interp_active:
+		position = pos
+		rotation = rot
+		_last_rotation = rot
+	_remote_target_pos = pos
+	_remote_target_rot = rot
+	_remote_interp_active = true
+
+
+func _process(delta: float) -> void:
+	if _is_network_client() and is_remote_sync_stale():
+		if visible:
+			visible = false
+		_remote_interp_active = false
+		return
+	if not _remote_interp_active or not _is_network_client():
+		return
+	var dist := position.distance_to(_remote_target_pos)
+	if dist > REMOTE_SNAP_DISTANCE:
+		position = _remote_target_pos
+		rotation = _remote_target_rot
+	elif dist > 0.5:
+		position = position.lerp(_remote_target_pos, REMOTE_INTERP_SPEED * delta)
+		rotation = lerp_angle(rotation, _remote_target_rot, REMOTE_INTERP_SPEED * delta)
+	else:
+		position = _remote_target_pos
+		rotation = _remote_target_rot
+	_last_rotation = rotation
 
 
 func _physics_process(delta: float) -> void:

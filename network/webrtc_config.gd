@@ -10,6 +10,8 @@ const SIGNAL_POLL_SEC := 1.5
 ## Relaxed poll while WSS push gateway is open (§5).
 const SIGNAL_POLL_WS_SEC := 5.0
 const ROSTER_POLL_SEC := 1.5
+## Faster host roster/signal polling while clients are still connecting.
+const ROSTER_POLL_FAST_SEC := 0.35
 ## Per-connection attempt budget (§4.3).
 const CLIENT_CONNECT_TIMEOUT_SEC := 15.0
 const CONNECT_TIMEOUT_MS := 15000

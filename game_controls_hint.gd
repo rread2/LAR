@@ -93,7 +93,7 @@ static func lines_for_player(game: Node, peer_id: int) -> PackedStringArray:
 		var hybrid_active := true
 		if player != null and player.get("duty_state") != null:
 			hybrid_active = int(player.get("duty_state")) != 1
-		elif not Lobby.single_mission_mode:
+		elif Lobby.is_full_game_mode():
 			hybrid_active = (
 				Lobby.get_full_game_mission_state_for_peer(peer_id)
 				!= Lobby.FULL_GAME_MISSION_STATE_SUPPORT

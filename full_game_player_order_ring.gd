@@ -244,6 +244,8 @@ func _vote_status_line_for_peer(peer_id: int) -> String:
 			return "CARRIER"
 	match _vote_label_mode:
 		VOTE_LABEL_VOTED:
+			if Lobby.is_full_game_vote_disabled(peer_id):
+				return "NO VOTE"
 			return "VOTED" if Lobby.is_full_game_vote_submitted(peer_id) else ""
 		VOTE_LABEL_CHOICE:
 			if not Lobby.is_full_game_vote_submitted(peer_id):

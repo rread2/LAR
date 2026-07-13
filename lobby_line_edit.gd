@@ -62,7 +62,11 @@ func _on_force_uppercase_text_changed(new_text: String) -> void:
 	var upper := new_text.to_upper()
 	if upper == new_text:
 		return
+	# Reassigning `text` resets the caret to column 0, which makes further typing insert at the
+	# front (text appears reversed). Restore the caret so uppercasing is transparent.
+	var caret := caret_column
 	text = upper
+	caret_column = mini(caret, text.length())
 
 
 func _web_text_input_available() -> bool:

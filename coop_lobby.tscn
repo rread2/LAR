@@ -1,0 +1,127 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://coop_lobby.gd" id="1_coop_lobby"]
+[ext_resource type="PackedScene" path="res://full_game_player_order_ring.tscn" id="2_ring"]
+[ext_resource type="Script" path="res://lobby_scroll_center.gd" id="3_scroll_center"]
+
+[node name="CoopLobby" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_coop_lobby")
+
+[node name="CenterContainer" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ScrollContainer" type="ScrollContainer" parent="CenterContainer"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+vertical_scroll_mode = 0
+script = ExtResource("3_scroll_center")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CenterContainer/ScrollContainer"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Co-op Lobby"
+horizontal_alignment = 1
+
+[node name="LevelLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Level 1"
+horizontal_alignment = 1
+
+[node name="VictoryPointsLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Victory Points: (none yet)"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="VictoryPointsSpacer" type="Control" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+
+[node name="MissionLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Upcoming mission: 1"
+horizontal_alignment = 1
+
+[node name="ArtifactsLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Artifacts: (none yet)"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="QuellLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Quell: 0/3"
+horizontal_alignment = 1
+
+[node name="FailCountLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Fails: 0/3"
+horizontal_alignment = 1
+
+[node name="PendingLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SpendHintLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = "Spend banked artifacts before the next mission."
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SpendRow" type="HBoxContainer" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+size_flags_horizontal = 4
+alignment = 1
+theme_override_constants/separation = 8
+
+[node name="BombButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SpendRow"]
+custom_minimum_size = Vector2(0, 72)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Bomb (3)"
+
+[node name="ExtraHitButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SpendRow"]
+custom_minimum_size = Vector2(0, 72)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Hit (3)"
+
+[node name="QuellButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SpendRow"]
+custom_minimum_size = Vector2(0, 72)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Quell (3)"
+
+[node name="StartMissionButton" type="Button" parent="CenterContainer/ScrollContainer/VBoxContainer/SpendRow"]
+custom_minimum_size = Vector2(0, 72)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Start"
+
+[node name="PlayerOrderRing" parent="CenterContainer/ScrollContainer/VBoxContainer" instance=ExtResource("2_ring")]
+custom_minimum_size = Vector2(380, 380)
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/ScrollContainer/VBoxContainer"]
+layout_mode = 2
+text = ""
+horizontal_alignment = 1
+autowrap_mode = 3

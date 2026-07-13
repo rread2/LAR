@@ -15,6 +15,8 @@ extends Node2D
 @onready var orb_spawner: MultiplayerSpawner = $OrbSpawner
 @onready var camera: Camera2D = $Camera2D
 @onready var mission_label: Label = $GameUI/TopLeft/MissionLabel
+@onready var coop_level_label: Label = $GameUI/TopLeft/CoopLevelLabel
+@onready var coop_victory_points_label: Label = $GameUI/TopLeft/CoopVictoryPointsLabel
 @onready var duty_state_label: Label = $GameUI/TopLeft/DutyStateLabel
 @onready var strikes_label: Label = $GameUI/StrikesLabel
 @onready var briefcase_label: Label = $GameUI/TopLeft/BriefcaseLabel
@@ -66,6 +68,9 @@ var _party_host_ring_layer: CanvasLayer
 var _party_host_ring: Control
 var _party_host_mission_backdrop: ColorRect
 var _party_host_world_hide_roots: Array[Node] = []
+const PARTY_COOP_HOST_CAMERA_INTERVAL_MSEC := 5000
+var _party_coop_host_camera_peer_id: int = 0
+var _party_coop_host_camera_next_check_msec: int = 0
 
 const PLAYER_SCENE := preload("res://player.tscn")
 const GUARD_SCENE := preload("res://guard.tscn")
@@ -91,7 +96,7 @@ const PLAYER_SPAWN_HALF_EXTENT := Vector2(16.0, 16.0)
 const GUARD_SPAWN_OBSTACLE_PAD := 14.0
 const ORB_SPAWN_OBSTACLE_PAD := 12.0
 const ENVELOPE_SPAWN_OBSTACLE_PAD := 10.0
-const NUM_ENVELOPES := 10
+const NUM_ENVELOPES := 15
 const ENVELOPE_PICKUP_DISTANCE := 22.0
 const ENVELOPE_Z_INDEX := 700
 const MULTIPLAYER_SPAWN_OFFSETS: Array[Vector2] = [
@@ -164,7 +169,9 @@ const SIDESCROLL_PATROL_MARGIN_X := 48.0
 const SIDESCROLL_PATROL_MARGIN_TOP_Y := 96.0
 const SIDESCROLL_PATROL_MARGIN_BOTTOM_Y := 0.0
 ## Mission 3: combined hybrid envelope pickups unlock hunter activation (T) for Hybrid Support.
-const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 10
+const MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD := 7
+## Active hybrids need this many hybrid artifact pickups (support + active combined) before FAIL.
+const HYBRID_ACTIVE_FAIL_ARTIFACT_THRESHOLD := 3
 
 # Playing area (level) bounds for guard patrol waypoints
 const LEVEL_PLAY_WIDTH := 7007.364 * LEVEL_LENGTH_MULT
@@ -282,6 +289,9 @@ var _delayed_guard_effect_tasks: Array = []
 var _bomb_id_seq: int = 0
 var _bomb_nodes: Dictionary = {}
 var _active_bomb_explosions: Array = []
+var _coop_quell_sabotage_armed: bool = false
+var _coop_quell_sabotage_trigger_msec: int = 0
+var _coop_mission_first_finisher_peer_id: int = 0
 var _player_touching_orb_prev: Dictionary = {}
 var _player_envelope_counts: Dictionary = {}
 var _saved_topdown_envelope_positions: Array = []
@@ -359,6 +369,7 @@ func _ready() -> void:
 		joystick_toggle_button.pressed.connect(_on_joystick_toggle_pressed)
 		_apply_joystick_toggle_button_style()
 	Lobby.after_mission_envelope_lobby_updated.connect(_on_lobby_after_mission_envelope_updated_for_end_summary)
+	Lobby.coop_session_updated.connect(_on_coop_session_updated_for_end_summary)
 	Lobby.lobby_players_updated.connect(_refresh_party_host_ring_overlay)
 	spawner.add_spawnable_scene("res://player.tscn")
 	guard_spawner.add_spawnable_scene("res://guard.tscn")
@@ -511,7 +522,7 @@ func consume_mobile_action_just_pressed(action: String) -> bool:
 
 
 func peer_has_cloak(peer_id: int) -> bool:
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		return false
 	return (
 		int(peer_id) == Lobby.full_game_cloak_first_pick_peer_id
@@ -547,7 +558,7 @@ func _local_player_is_active_hybrid() -> bool:
 	var player: Node = players_container.get_node_or_null(str(peer_id))
 	if player != null and player.get("duty_state") != null:
 		return int(player.get("duty_state")) != 1
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		return (
 			Lobby.get_full_game_mission_state_for_peer(peer_id)
 			!= Lobby.FULL_GAME_MISSION_STATE_SUPPORT
@@ -561,7 +572,7 @@ func _local_player_is_active_hybrid() -> bool:
 
 func _build_mobile_action_specs() -> Array:
 	var specs: Array = []
-	if _local_player_views_sidescroll():
+	if _spectator_views_sidescroll():
 		specs.append({"action": "jump", "label": "Jump", "hold": false})
 	else:
 		specs.append({"action": "sprint", "label": "SPRINT", "hold": true})
@@ -1292,6 +1303,106 @@ func _local_player_views_sidescroll() -> bool:
 	return _is_sidescroll_layout_ready()
 
 
+func _party_coop_host_mission_view_active() -> bool:
+	return (
+		Lobby.should_show_party_host_ring()
+		and Lobby.is_coop_mode()
+		and _game_started
+		and not _game_won
+		and not _game_failed
+		and not _mission_loading_visible
+	)
+
+
+func _party_host_show_envelope_counts_on_ring() -> bool:
+	return _party_host_spectator_active() or (
+		Lobby.should_show_party_host_ring() and Lobby.is_coop_mode() and _game_started
+	)
+
+
+func _spectator_view_peer_id() -> int:
+	if _party_coop_host_mission_view_active() and _party_coop_host_camera_peer_id != 0:
+		return _party_coop_host_camera_peer_id
+	if get_multiplayer() != null and multiplayer.multiplayer_peer != null:
+		return multiplayer.get_unique_id()
+	return 0
+
+
+func _spectator_in_manhole_sidescroll() -> bool:
+	if _party_coop_host_mission_view_active() and _party_coop_host_camera_peer_id != 0:
+		return is_peer_in_manhole_sidescroll(_party_coop_host_camera_peer_id)
+	return _local_player_in_manhole_sidescroll()
+
+
+func _spectator_views_sidescroll() -> bool:
+	if _party_coop_host_mission_view_active():
+		if not _is_sidescroll_layout_ready():
+			return false
+		if _is_mission_sidescroll():
+			return true
+		if _party_coop_host_camera_peer_id != 0:
+			return is_peer_in_manhole_sidescroll(_party_coop_host_camera_peer_id)
+		return false
+	return _local_player_views_sidescroll()
+
+
+func _finish_goal_center_for_peer(peer_id: int) -> Vector2:
+	if _is_mission_sidescroll():
+		if level_sidescroll != null and level_sidescroll.has_method("get_finish_position"):
+			return level_sidescroll.get_finish_position()
+	if _uses_manhole_sidescroll() and is_peer_in_manhole_sidescroll(peer_id):
+		if level_sidescroll != null:
+			var zone: Area2D = level_sidescroll.get_node_or_null("FinishZone") as Area2D
+			if zone != null and is_instance_valid(zone):
+				return zone.global_position
+	if finish_zone != null and is_instance_valid(finish_zone):
+		return finish_zone.global_position
+	return _finish_goal_center()
+
+
+func _peer_goal_progress_score(peer_id: int) -> float:
+	if _player_eliminated.get(peer_id, false):
+		return -1e20
+	var player := players_container.get_node_or_null(str(peer_id)) as Node2D
+	if player == null or not is_instance_valid(player):
+		return -1e20
+	var goal := _finish_goal_center_for_peer(peer_id)
+	return -player.global_position.distance_squared_to(goal)
+
+
+func _pick_party_coop_lead_peer_id() -> int:
+	var best_peer := 0
+	var best_score := -1e30
+	for pid_v in Lobby.get_session_participant_peer_ids():
+		var pid := int(pid_v)
+		var score := _peer_goal_progress_score(pid)
+		if score > best_score:
+			best_score = score
+			best_peer = pid
+	return best_peer
+
+
+func _update_party_coop_host_camera_target() -> void:
+	if not _party_coop_host_mission_view_active():
+		_party_coop_host_camera_peer_id = 0
+		_party_coop_host_camera_next_check_msec = 0
+		return
+	var now := Time.get_ticks_msec()
+	if _party_coop_host_camera_peer_id == 0:
+		_party_coop_host_camera_peer_id = _pick_party_coop_lead_peer_id()
+		_party_coop_host_camera_next_check_msec = now + PARTY_COOP_HOST_CAMERA_INTERVAL_MSEC
+		if _party_coop_host_camera_peer_id != 0:
+			_setup_mission_level()
+		return
+	if now < _party_coop_host_camera_next_check_msec:
+		return
+	var new_peer := _pick_party_coop_lead_peer_id()
+	if new_peer != 0 and new_peer != _party_coop_host_camera_peer_id:
+		_party_coop_host_camera_peer_id = new_peer
+		_setup_mission_level()
+	_party_coop_host_camera_next_check_msec = now + PARTY_COOP_HOST_CAMERA_INTERVAL_MSEC
+
+
 func _on_sidescroll_layout_ready() -> void:
 	_setup_mission_level()
 	_update_local_control_interface()
@@ -1386,7 +1497,7 @@ func _wire_finish_zone(zone: Area2D) -> void:
 func _setup_mission_level() -> void:
 	var mission4 := _is_mission_sidescroll()
 	var manhole := _uses_manhole_sidescroll()
-	var local_sidescroll := _local_player_views_sidescroll()
+	var local_sidescroll := _spectator_views_sidescroll()
 	if level != null:
 		level.visible = not local_sidescroll
 		level.process_mode = (
@@ -1446,7 +1557,7 @@ func _refresh_npc_visibility_for_local_client() -> void:
 			if is_instance_valid(child):
 				child.visible = _npc_visible_for_local_client(child)
 		return
-	var in_manhole := _local_player_in_manhole_sidescroll()
+	var in_manhole := _spectator_in_manhole_sidescroll()
 	for child in guards_container.get_children():
 		if not is_instance_valid(child):
 			continue
@@ -1464,7 +1575,7 @@ func _refresh_npc_visibility_for_local_client() -> void:
 func _update_camera_limits_for_mission() -> void:
 	if not camera:
 		return
-	if _local_player_views_sidescroll():
+	if _spectator_views_sidescroll():
 		# Tight Camera2D limits snap to world center on web; sidescroll follow clamps manually instead.
 		camera.limit_enabled = false
 		camera.limit_smoothed = false
@@ -1579,6 +1690,7 @@ func _on_finish_zone_body_entered(body: Node2D) -> void:
 	if _is_mission_sidescroll():
 		return
 	_players_in_finish[int(body.name)] = true
+	_note_coop_mission_first_finisher(int(body.name))
 	_check_win_condition()
 
 
@@ -1596,6 +1708,7 @@ func _on_sidescroll_finish_zone_body_entered(body: Node2D) -> void:
 	var peer_id := int(body.name)
 	if _is_mission_sidescroll():
 		_players_in_finish[peer_id] = true
+		_note_coop_mission_first_finisher(peer_id)
 		_check_win_condition()
 
 
@@ -1604,6 +1717,14 @@ func _on_sidescroll_finish_zone_body_exited(body: Node2D) -> void:
 		return
 	if _is_mission_sidescroll():
 		_players_in_finish.erase(int(body.name))
+
+
+func _note_coop_mission_first_finisher(peer_id: int) -> void:
+	if not Lobby.is_coop_mode() or _coop_mission_first_finisher_peer_id != 0:
+		return
+	if not _can_player_activate_win_condition(peer_id):
+		return
+	_coop_mission_first_finisher_peer_id = peer_id
 
 
 func _check_win_condition() -> void:
@@ -1644,7 +1765,7 @@ func _peer_has_active_duty(peer_id: int) -> bool:
 		return int(player_node.get("duty_state")) != 1
 	var info: Variant = Lobby.players.get(peer_id, null)
 	if info is Dictionary:
-		if not Lobby.single_mission_mode:
+		if Lobby.is_full_game_mode():
 			return Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
 		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
 		if role_name.find("support") != -1:
@@ -1664,6 +1785,8 @@ func start_game() -> void:
 	if _game_started:
 		return
 	_game_started = true
+	_party_coop_host_camera_peer_id = 0
+	_party_coop_host_camera_next_check_msec = 0
 	_setup_mission_level()
 	if not multiplayer.is_server():
 		return
@@ -1684,6 +1807,9 @@ func start_game() -> void:
 	_manhole_portal_cooldown_until_msec.clear()
 	_finish_ambush_hunters_done = false
 	_player_used_f = {}
+	_coop_quell_sabotage_armed = false
+	_coop_quell_sabotage_trigger_msec = 0
+	_coop_mission_first_finisher_peer_id = 0
 	_player_used_m = {}
 	_cloak_bonus_guard_seq = 0
 	_used_spawn_positions.clear()
@@ -1735,6 +1861,9 @@ func start_game() -> void:
 	_broadcast_mission_timer_remaining(true)
 	_hide_mission_loading_overlay()
 	_refresh_party_host_ring_overlay()
+	if Lobby.is_coop_mode() and multiplayer.is_server():
+		_apply_coop_mission_loadout()
+		_prepare_coop_quell_sabotage_on_mission_start()
 
 
 func _mission_remaining_ms() -> int:
@@ -1820,7 +1949,7 @@ func _refresh_mission_loading_status_text() -> void:
 
 
 func is_full_game_suppressor_first_pick_hunters_blocked_this_mission(peer_id: int) -> bool:
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		return false
 	if int(peer_id) != Lobby.full_game_suppressor_first_pick_peer_id:
 		return false
@@ -1874,7 +2003,7 @@ func _peer_is_hybrid(peer_id: int) -> bool:
 	var player_node: Node = players_container.get_node_or_null(str(pid))
 	if player_node != null and player_node.get("origin_state") != null:
 		return int(player_node.get("origin_state")) != 0
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		return Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid))
 	var info: Variant = Lobby.players.get(pid, null)
 	if info is Dictionary:
@@ -1898,6 +2027,14 @@ func hybrid_support_hunters_unlocked_mission3() -> bool:
 	return _hybrid_total_envelope_count() >= MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
 
 
+func hybrid_active_fail_artifacts_unlocked() -> bool:
+	return _hybrid_total_envelope_count() >= HYBRID_ACTIVE_FAIL_ARTIFACT_THRESHOLD
+
+
+func _mission_has_artifacts() -> bool:
+	return not _is_mission_sidescroll()
+
+
 func _peer_is_hybrid_support(peer_id: int) -> bool:
 	var pid: int = int(peer_id)
 	var player_node: Node = players_container.get_node_or_null(str(pid))
@@ -1905,7 +2042,7 @@ func _peer_is_hybrid_support(peer_id: int) -> bool:
 		var origin_state: int = int(player_node.get("origin_state"))
 		var duty_state: int = int(player_node.get("duty_state")) if player_node.get("duty_state") != null else 0
 		return origin_state != 0 and duty_state == 1
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		return (
 			Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid))
 			and Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT
@@ -1931,12 +2068,16 @@ func can_peer_activate_sidescroll_hunters(peer_id: int) -> bool:
 		return false
 	if _is_full_game_round4_hybrid_ability_disabled():
 		return false
+	if not hybrid_active_fail_artifacts_unlocked():
+		return false
 	return true
 
 
 func can_peer_activate_topdown_hunters(peer_id: int) -> bool:
 	if _can_peer_trigger_hybrid_mission_ability(peer_id):
 		if _is_full_game_round4_hybrid_ability_disabled():
+			return false
+		if not hybrid_active_fail_artifacts_unlocked():
 			return false
 		return true
 	if not hybrid_support_hunters_unlocked_mission3():
@@ -1965,7 +2106,7 @@ func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 		return origin_state != 0 and duty_state == 0
 	var info: Variant = Lobby.players.get(peer_id, null)
 	if info is Dictionary:
-		if not Lobby.single_mission_mode:
+		if Lobby.is_full_game_mode():
 			return (
 				Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(peer_id))
 				and Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
@@ -1978,7 +2119,7 @@ func _can_peer_trigger_hybrid_mission_ability(peer_id: int) -> bool:
 
 
 func _is_full_game_round4_hybrid_ability_disabled() -> bool:
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		return false
 	var player_count: int = Lobby.get_session_participant_count()
 	# Round 4 only, and only for 7-10 player full-game matches.
@@ -2164,7 +2305,10 @@ func _configure_guard_counts_for_difficulty() -> void:
 	_level_num_tower_guards = NUM_TOWER_GUARDS
 	_level_num_flying_guards = BASE_NUM_FLYING_GUARDS
 	_level_num_manhole_flying_guards = 10
-	match Lobby.normalize_lobby_difficulty(Lobby.lobby_difficulty):
+	var difficulty_name: String = "Normal"
+	if not Lobby.is_coop_mode():
+		difficulty_name = Lobby.normalize_lobby_difficulty(Lobby.lobby_difficulty)
+	match difficulty_name:
 		"Easy":
 			_level_num_guards -= 6
 			_level_num_elite_guards -= 1
@@ -2186,6 +2330,31 @@ func _configure_guard_counts_for_difficulty() -> void:
 	var mobile: int = _level_num_mobile_guards()
 	_level_num_elite_guards = clampi(_level_num_elite_guards, 0, mobile)
 	_level_num_flying_guards = clampi(_level_num_flying_guards, 0, _level_num_guards)
+	_apply_coop_level_guard_bonuses()
+
+
+func _apply_coop_level_guard_bonuses() -> void:
+	if not Lobby.is_coop_mode():
+		return
+	var level: int = maxi(1, Lobby.coop_level)
+	if level <= 1:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = Lobby.coop_guard_bonus_seed
+	for _step in range(level - 1):
+		match rng.randi() % 3:
+			0:
+				_level_num_flying_guards += 2
+			1:
+				_level_num_tower_guards += 2
+				_level_num_guards += 2
+			2:
+				_level_num_flying_guards += 1
+				_level_num_tower_guards += 1
+				_level_num_guards += 1
+	_level_num_flying_guards = clampi(_level_num_flying_guards, 0, _level_num_guards)
+	var min_guards: int = _level_num_tower_guards + 1
+	_level_num_guards = maxi(_level_num_guards, min_guards)
 
 
 func _is_tower_guard_index(guard_index: int) -> bool:
@@ -2707,16 +2876,13 @@ func _refresh_player_visibility_for_local_client() -> void:
 			if is_instance_valid(child):
 				child.visible = true
 		return
-	var local_id := multiplayer.get_unique_id()
-	var local_realm := _player_realm_for_peer(local_id)
+	var view_peer_id: int = _spectator_view_peer_id()
+	var view_realm := _player_realm_for_peer(view_peer_id)
 	for child in players_container.get_children():
 		if not is_instance_valid(child) or not child.name.is_valid_int():
 			continue
 		var peer_id := int(child.name)
-		if peer_id == local_id:
-			child.visible = true
-			continue
-		child.visible = _player_realm_for_peer(peer_id) == local_realm
+		child.visible = _player_realm_for_peer(peer_id) == view_realm
 
 
 func _player_overlaps_sidescroll_zone(zone_name: String, player: Node2D) -> bool:
@@ -3444,6 +3610,9 @@ func envelope_collected(envelope_name: String, collector_peer_id: int, collector
 	if envelope_node:
 		envelope_node.queue_free()
 	_player_envelope_counts[collector_peer_id] = collector_count
+	var collector_node: Node = players_container.get_node_or_null(str(collector_peer_id))
+	if collector_node and collector_node.has_method("play_pickup_ding"):
+		collector_node.play_pickup_ding()
 	if multiplayer.get_unique_id() == collector_peer_id:
 		print("Artifact collected. Total artifacts: %d" % collector_count)
 	if Lobby.should_show_party_host_ring():
@@ -3516,6 +3685,7 @@ func _physics_process(_delta: float) -> void:
 		_update_envelope_pickups()
 		_check_guard_sight()
 		_check_mission_time_limit()
+		_process_coop_quell_sabotage()
 		_check_game_failed()
 		if _game_started and Time.get_ticks_msec() >= _next_random_swivel_time_msec:
 			_try_trigger_random_guard_swivel()
@@ -3564,20 +3734,25 @@ func _update_camera_follow_local_player() -> void:
 		return
 	if get_multiplayer() == null or multiplayer.multiplayer_peer == null:
 		return
+	_update_party_coop_host_camera_target()
 	_ensure_camera_on_game_root()
-	var local_id: int = multiplayer.get_unique_id()
-	var local_player: Node2D = players_container.get_node_or_null(str(local_id)) as Node2D
-	if local_player == null or not is_instance_valid(local_player):
+	var follow_peer_id: int
+	if _party_coop_host_mission_view_active():
+		follow_peer_id = _party_coop_host_camera_peer_id
+	else:
+		follow_peer_id = multiplayer.get_unique_id()
+	var follow_player: Node2D = players_container.get_node_or_null(str(follow_peer_id)) as Node2D
+	if follow_player == null or not is_instance_valid(follow_player):
 		return
-	if _local_player_views_sidescroll():
+	if _spectator_views_sidescroll():
 		camera.zoom = Vector2.ONE
 		camera.limit_enabled = false
 		camera.position_smoothing_enabled = false
 		var half := _sidescroll_camera_half_view()
-		var target := _clamp_sidescroll_camera_position(local_player.global_position, half)
+		var target := _clamp_sidescroll_camera_position(follow_player.global_position, half)
 		camera.global_position = target
 	else:
-		camera.global_position = local_player.global_position
+		camera.global_position = follow_player.global_position
 		camera.zoom = _design_letterbox_camera_zoom()
 	if not camera.is_current():
 		camera.make_current()
@@ -3592,14 +3767,18 @@ func _update_ui() -> void:
 		mission_label.text = "Mission 4 — Lode Runner climb (goal: top-right)"
 	else:
 		mission_label.text = "Mission %d" % mission
+	if coop_level_label:
+		coop_level_label.visible = Lobby.is_coop_mode()
+		if Lobby.is_coop_mode():
+			coop_level_label.text = Lobby.get_coop_level_display_text()
+	if coop_victory_points_label:
+		coop_victory_points_label.visible = Lobby.is_coop_mode()
+		if Lobby.is_coop_mode():
+			coop_victory_points_label.text = Lobby.get_coop_victory_points_display_text()
 	if envelope_counts_label:
 		envelope_counts_label.visible = true
 	if hybrid_envelope_count_label:
-		var show_hybrid_env: bool = (
-			not _is_mission_sidescroll()
-			and mission == 3
-			and _peer_is_hybrid(local_id)
-		)
+		var show_hybrid_env: bool = _mission_has_artifacts() and _peer_is_hybrid(local_id)
 		hybrid_envelope_count_label.visible = show_hybrid_env
 	if mission_timer_label:
 		if _game_failed:
@@ -3747,7 +3926,7 @@ func _refresh_strikes_label(local_player: Node) -> void:
 func _resolve_local_duty_state_name(local_id: int, local_player: Node) -> String:
 	if local_player != null and local_player.get("duty_state") != null:
 		return "Support" if int(local_player.get("duty_state")) == 1 else "Active"
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		if Lobby.get_full_game_mission_state_for_peer(local_id) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
 			return "Support"
 		return "Active"
@@ -3966,7 +4145,7 @@ func _should_ignore_npc_sync_batch(realm_batch: int) -> bool:
 		return true
 	if not _uses_manhole_sidescroll() or _is_mission_sidescroll():
 		return false
-	var in_manhole := _local_player_in_manhole_sidescroll()
+	var in_manhole := _spectator_in_manhole_sidescroll()
 	if realm_batch == 0 and in_manhole:
 		return true
 	if realm_batch == 1 and not in_manhole:
@@ -4130,7 +4309,7 @@ func sync_npc_transforms_keyframe(
 		orb_is_hunter,
 		true,
 		realm_batch,
-		true,
+		false,
 		guard_indices,
 		orb_indices
 	)
@@ -4212,9 +4391,9 @@ func _apply_npc_transforms(
 			if not tower and g.has_method("set_flying_guard"):
 				g.set_flying_guard(flying)
 	if realm_batch == 1:
-		_apply_manhole_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices)
+		_apply_manhole_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices, snap_positions)
 	else:
-		_apply_topdown_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices)
+		_apply_topdown_orb_sync(orb_positions, orb_rotations, orb_is_hunter, orb_indices, snap_positions)
 	_refresh_npc_visibility_for_local_client()
 
 
@@ -4222,7 +4401,8 @@ func _apply_topdown_orb_sync(
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
-	orb_indices: Array = []
+	orb_indices: Array = [],
+	snap_positions: bool = false
 ) -> void:
 	var orb_list: Array = []
 	for p in orbs_container.get_children():
@@ -4235,10 +4415,15 @@ func _apply_topdown_orb_sync(
 		if roster_idx >= orb_list.size():
 			continue
 		var orb: Node = orb_list[roster_idx]
+		var rot: float = float(orb_rotations[j]) if j < orb_rotations.size() else orb.rotation
+		var hunter: bool = bool(orb_is_hunter[j]) if j < orb_is_hunter.size() else bool(orb.get("is_hunter"))
+		if orb.has_method("apply_remote_state"):
+			orb.apply_remote_state(orb_positions[j], rot, hunter, snap_positions)
+			continue
 		orb.position = orb_positions[j]
-		orb.rotation = orb_rotations[j] if j < orb_rotations.size() else orb.rotation
-		if j < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[j]:
-			orb.set("is_hunter", orb_is_hunter[j])
+		orb.rotation = rot
+		if orb.get("is_hunter") != hunter:
+			orb.set("is_hunter", hunter)
 			if orb.has_method("apply_flight_state"):
 				orb.apply_flight_state()
 			orb.queue_redraw()
@@ -4250,7 +4435,8 @@ func _apply_manhole_orb_sync(
 	orb_positions: PackedVector2Array,
 	orb_rotations: Array,
 	orb_is_hunter: Array,
-	orb_indices: Array = []
+	orb_indices: Array = [],
+	snap_positions: bool = false
 ) -> void:
 	var orb_list: Array = []
 	for p in orbs_container.get_children():
@@ -4263,16 +4449,22 @@ func _apply_manhole_orb_sync(
 		if roster_idx >= orb_list.size():
 			continue
 		var orb: Node = orb_list[roster_idx]
+		var rot: float = float(orb_rotations[j]) if j < orb_rotations.size() else orb.rotation
+		var hunter: bool = bool(orb_is_hunter[j]) if j < orb_is_hunter.size() else bool(orb.get("is_hunter"))
+		var became_hunter: bool = bool(orb.get("is_hunter")) != hunter
+		if became_hunter and orb.has_method("apply_sidescroll_realm"):
+			orb.apply_sidescroll_realm(true)
+		if became_hunter and hunter and not orb.is_in_group(SIDESCROLL_HUNTER_GROUP):
+			orb.add_to_group(SIDESCROLL_HUNTER_GROUP)
+		if orb.has_method("apply_remote_state"):
+			orb.apply_remote_state(orb_positions[j], rot, hunter, snap_positions)
+			continue
 		orb.position = orb_positions[j]
-		orb.rotation = orb_rotations[j] if j < orb_rotations.size() else orb.rotation
-		if j < orb_is_hunter.size() and orb.get("is_hunter") != orb_is_hunter[j]:
-			orb.set("is_hunter", orb_is_hunter[j])
+		orb.rotation = rot
+		if became_hunter:
+			orb.set("is_hunter", hunter)
 			if orb.has_method("apply_flight_state"):
 				orb.apply_flight_state()
-			if orb.has_method("apply_sidescroll_realm"):
-				orb.apply_sidescroll_realm(true)
-			if bool(orb_is_hunter[j]) and not orb.is_in_group(SIDESCROLL_HUNTER_GROUP):
-				orb.add_to_group(SIDESCROLL_HUNTER_GROUP)
 			orb.queue_redraw()
 		if orb.has_method("note_remote_sync"):
 			orb.note_remote_sync()
@@ -4495,6 +4687,8 @@ func request_move_speed_boost() -> void:
 
 
 func peer_bombs_remaining(peer_id: int) -> int:
+	if Lobby.is_coop_mode():
+		return Lobby.get_coop_mission_bombs_for_peer(int(peer_id))
 	return Lobby.get_full_game_bombs_remaining(int(peer_id))
 
 
@@ -4507,11 +4701,16 @@ func apply_drop_bomb_for_peer(peer_id: int) -> void:
 		return
 	if not _game_started or _game_won or _game_failed:
 		return
-	if Lobby.single_mission_mode:
-		return
 	if _player_eliminated.get(peer_id, true):
 		return
-	if not Lobby.use_full_game_bomb_as_server(peer_id):
+	var used_bomb: bool = false
+	if Lobby.is_coop_mode():
+		used_bomb = Lobby.use_coop_mission_bomb_as_server(peer_id)
+	elif Lobby.is_full_game_mode():
+		used_bomb = Lobby.use_full_game_bomb_as_server(peer_id)
+	else:
+		return
+	if not used_bomb:
 		return
 	var player_node: Node2D = players_container.get_node_or_null(str(peer_id)) as Node2D
 	if player_node == null or not is_instance_valid(player_node):
@@ -4670,7 +4869,7 @@ func _process_active_bomb_explosions() -> void:
 			players_hit[pid] = true
 			_drop_briefcase_if_carrier_eliminated(pid)
 			_player_eliminated[pid] = true
-			player.eliminate.rpc()
+			player.eliminate_by_bomb.rpc()
 			fail_check = true
 		exp["hit_guards"] = hit_guards
 		exp["players_hit"] = players_hit
@@ -4686,7 +4885,7 @@ func apply_cloak_reduce_strike_for_peer(peer_id: int) -> void:
 		return
 	if not _game_started or _game_won or _game_failed:
 		return
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		return
 	if int(peer_id) != Lobby.full_game_cloak_first_pick_peer_id:
 		return
@@ -4796,6 +4995,8 @@ func game_won() -> void:
 	_mission_timer_sync_last_sent_sec = -1
 	if multiplayer.is_server():
 		Lobby.record_mission_outcome(true)
+		if Lobby.is_coop_mode() and _coop_mission_first_finisher_peer_id != 0:
+			Lobby.award_coop_victory_point(_coop_mission_first_finisher_peer_id)
 	if _victory_sound and _victory_sound.stream:
 		_victory_sound.play()
 	_end_game()
@@ -4903,11 +5104,13 @@ func _show_end_summary() -> void:
 	if end_summary_panel:
 		end_summary_panel.visible = true
 	if end_summary_title_label:
-		end_summary_title_label.text = "Mission Success" if _game_won else "Mission Failed"
+		end_summary_title_label.text = _coop_end_summary_title_text() if Lobby.is_coop_mode() else (
+			"Mission Success" if _game_won else "Mission Failed"
+		)
 	if end_summary_winners_label:
 		var winners_text := _envelope_winners_summary_text()
 		var env_block := _envelope_counts_label_text(true)
-		if Lobby.single_mission_mode:
+		if Lobby.is_single_mission_like():
 			end_summary_winners_label.text = "%s\n\n%s\n%s\n%s" % [
 				env_block,
 				winners_text,
@@ -4918,6 +5121,12 @@ func _show_end_summary() -> void:
 			end_summary_winners_label.text = "%s\n\n%s" % [env_block, winners_text]
 	if end_summary_continue_button:
 		_refresh_end_summary_continue_button_visibility()
+	if Lobby.is_coop_mode() and multiplayer.is_server():
+		if not _game_won:
+			Lobby.record_coop_mission_failure()
+		Lobby.stash_coop_pending_mission_artifacts(_mission_artifact_counts_for_vote_penalty())
+	elif Lobby.is_coop_mode() and multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		Lobby.request_coop_session_snapshot.rpc_id(1)
 	_refresh_end_summary_host_choice_ui()
 	_push_lobby_envelope_state_from_mission_results()
 	call_deferred("_refresh_end_summary_envelope_tie_ui")
@@ -4926,7 +5135,7 @@ func _show_end_summary() -> void:
 
 
 func _refresh_end_summary_host_choice_ui() -> void:
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		if end_summary_host_waiting_label:
 			end_summary_host_waiting_label.visible = false
 		if end_summary_same_group_button:
@@ -4934,18 +5143,24 @@ func _refresh_end_summary_host_choice_ui() -> void:
 		if end_summary_new_players_button:
 			end_summary_new_players_button.visible = false
 		return
-	var mp = get_multiplayer()
-	var is_host: bool = mp != null and mp.multiplayer_peer != null and mp.is_server()
+	var can_choose: bool = Lobby.is_local_post_game_exit_chooser()
+	var coop_same_group: bool = Lobby.is_coop_mode() and _coop_should_show_same_group_button()
 	if end_summary_same_group_button:
-		end_summary_same_group_button.visible = is_host
+		if coop_same_group:
+			end_summary_same_group_button.text = "Same Group"
+		elif Lobby.is_coop_mode():
+			end_summary_same_group_button.text = "Next Level"
+		else:
+			end_summary_same_group_button.text = "Same Group"
+		end_summary_same_group_button.visible = can_choose
 	if end_summary_new_players_button:
-		end_summary_new_players_button.visible = is_host
+		end_summary_new_players_button.visible = can_choose and not coop_same_group
 	if end_summary_host_waiting_label:
-		end_summary_host_waiting_label.visible = not is_host
+		end_summary_host_waiting_label.visible = not can_choose
 
 
 func _push_lobby_envelope_state_from_mission_results() -> void:
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		Lobby.apply_after_mission_envelope_lobby_arrays([], [], [], 0)
 		return
 	var snap: Dictionary = _build_after_mission_envelope_lobby_snapshot()
@@ -4958,7 +5173,7 @@ func _push_lobby_envelope_state_from_mission_results() -> void:
 
 
 func _full_game_endgame_on_end_summary() -> bool:
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		return false
 	if Lobby.missions_failed_count >= 3:
 		return true
@@ -4975,7 +5190,7 @@ func _full_game_endgame_on_end_summary() -> bool:
 
 
 func _end_summary_envelope_tie_breaker_active() -> bool:
-	if Lobby.single_mission_mode or _full_game_endgame_on_end_summary():
+	if Lobby.is_single_mission_like() or _full_game_endgame_on_end_summary():
 		return false
 	return (
 		Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
@@ -5000,7 +5215,7 @@ func _refresh_end_summary_envelope_tie_ui() -> void:
 	var endgame: bool = _full_game_endgame_on_end_summary()
 	var show_tie_section: bool = (
 		not endgame
-		and not Lobby.single_mission_mode
+		and Lobby.is_full_game_mode()
 		and Lobby.after_mission_lobby_envelope_tie_peer_ids.size() > 1
 	)
 	var tie_needs: bool = Lobby.after_mission_envelope_tie_needs_captain_pick()
@@ -5056,7 +5271,7 @@ func _refresh_end_summary_envelope_tie_confirm_state() -> void:
 func _refresh_end_summary_continue_button_visibility() -> void:
 	if not end_summary_continue_button:
 		return
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		end_summary_continue_button.visible = false
 		return
 	var mp = get_multiplayer()
@@ -5070,7 +5285,7 @@ func _refresh_end_summary_continue_button_visibility() -> void:
 func _refresh_end_summary_continue_button_state() -> void:
 	if not end_summary_continue_button or not end_summary_continue_button.visible:
 		return
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		end_summary_continue_button.disabled = false
 		return
 	if _full_game_endgame_on_end_summary():
@@ -5109,6 +5324,49 @@ func _on_lobby_after_mission_envelope_updated_for_end_summary() -> void:
 	call_deferred("_refresh_end_summary_continue_button_visibility")
 	call_deferred("_refresh_end_summary_continue_button_state")
 	call_deferred("_try_auto_continue_after_envelope_tie_resolved")
+
+
+func _on_coop_session_updated_for_end_summary() -> void:
+	if not is_inside_tree():
+		return
+	if end_summary_panel == null or not end_summary_panel.visible:
+		return
+	if not Lobby.is_coop_mode():
+		return
+	if end_summary_title_label:
+		end_summary_title_label.text = _coop_end_summary_title_text()
+	_refresh_end_summary_host_choice_ui()
+
+
+func _coop_should_show_same_group_button() -> bool:
+	if not Lobby.is_coop_mode():
+		return false
+	if Lobby.is_coop_run_ended():
+		return true
+	if not _game_won or _coop_mission_first_finisher_peer_id == 0:
+		return false
+	var finisher: int = _coop_mission_first_finisher_peer_id
+	var target: int = Lobby.get_coop_victory_points_target()
+	var pts: int = Lobby.get_coop_victory_points_for_peer(finisher)
+	return pts >= target or pts + 1 >= target
+
+
+func _coop_end_summary_title_text() -> String:
+	var title := "Mission Success" if _game_won else "Mission Failed"
+	var vp_winner: int = Lobby.get_coop_victory_point_winner_peer_id()
+	if vp_winner != 0:
+		title = "%s wins Semi Co-op!" % Lobby.get_lobby_player_display_name(vp_winner)
+		title += "\n%s" % Lobby.get_coop_victory_points_display_text()
+	elif _game_won:
+		title += "\n%s" % Lobby.get_coop_victory_points_display_text()
+		title += "\n%s" % Lobby.get_coop_fail_count_display_text()
+	else:
+		title += "\n%s" % Lobby.get_coop_victory_points_display_text()
+		title += "\n%s" % Lobby.get_coop_fail_count_display_text()
+	if Lobby.is_coop_run_ended() and vp_winner == 0:
+		title = "Semi Co-op Run Over\n%s" % Lobby.get_coop_fail_count_display_text()
+		title += "\n%s" % Lobby.get_coop_victory_points_display_text()
+	return title
 
 
 func _try_auto_continue_after_envelope_tie_resolved() -> void:
@@ -5182,17 +5440,24 @@ func _refresh_hybrid_envelope_count_label() -> void:
 	if hybrid_envelope_count_label == null:
 		return
 	var local_id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
-	var show: bool = Lobby.selected_mission == 3 and _peer_is_hybrid(local_id)
+	var show: bool = _mission_has_artifacts() and _peer_is_hybrid(local_id)
 	hybrid_envelope_count_label.visible = show
 	if not show:
 		return
 	var total: int = _hybrid_total_envelope_count()
-	var need: int = MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD
-	var line := "Hybrid artifacts: %d / %d" % [total, need]
-	if hybrid_support_hunters_unlocked_mission3():
-		line += "\nHybrids may use T (hunters)"
+	var line: String = ""
+	if Lobby.selected_mission == 3 and _peer_is_hybrid_support(local_id):
+		line = "Hybrid artifacts: %d / %d" % [total, MISSION3_HYBRID_SUPPORT_HUNTER_ENVELOPE_THRESHOLD]
+		if hybrid_support_hunters_unlocked_mission3():
+			line += "\nHybrids may use FAIL (hunters)"
 	elif _peer_is_hybrid_active(local_id):
-		line += "\nActive may use T (manhole hunters)"
+		line = "Hybrid artifacts: %d / %d" % [total, HYBRID_ACTIVE_FAIL_ARTIFACT_THRESHOLD]
+		if hybrid_active_fail_artifacts_unlocked():
+			line += "\nActive may use FAIL"
+		else:
+			line += "\nCollect %d hybrid artifacts to unlock FAIL" % HYBRID_ACTIVE_FAIL_ARTIFACT_THRESHOLD
+	else:
+		line = "Hybrid artifacts: %d" % total
 	hybrid_envelope_count_label.text = line
 
 
@@ -5236,7 +5501,7 @@ func _origin_state_counts_summary_text() -> String:
 			continue
 		var info: Variant = Lobby.players.get(pid, null)
 		if info is Dictionary:
-			if not Lobby.single_mission_mode:
+			if Lobby.is_full_game_mode():
 				if Lobby.is_hybrid_primary_state(Lobby.get_primary_state_for_peer(pid)):
 					hybrid_count += 1
 				else:
@@ -5267,7 +5532,7 @@ func _duty_state_report_summary_text() -> String:
 			continue
 		var info: Variant = Lobby.players.get(pid, null)
 		if info is Dictionary:
-			if not Lobby.single_mission_mode:
+			if Lobby.is_full_game_mode():
 				if Lobby.get_full_game_mission_state_for_peer(pid) == Lobby.FULL_GAME_MISSION_STATE_SUPPORT:
 					support_players.append(player_name)
 				else:
@@ -5296,7 +5561,21 @@ func _player_display_name(peer_id: int) -> String:
 
 
 func _on_end_summary_same_group_pressed() -> void:
-	if not multiplayer.is_server() or not Lobby.single_mission_mode:
+	if not Lobby.is_local_post_game_exit_chooser():
+		return
+	if Lobby.is_coop_mode():
+		if _coop_should_show_same_group_button():
+			if multiplayer.is_server():
+				Lobby.server_coop_return_to_game_mode_select()
+			else:
+				Lobby.request_party_coop_same_group_rematch.rpc_id(1)
+			return
+		if multiplayer.is_server():
+			Lobby.server_coop_next_level_from_mission(_mission_artifact_counts_for_vote_penalty())
+		else:
+			Lobby.request_party_coop_next_level.rpc_id(1)
+		return
+	if not multiplayer.is_server() or not Lobby.is_pure_single_mission_mode():
 		return
 	Lobby.prepare_same_group_rematch()
 	begin_host_orchestrated_scene_exit(
@@ -5306,7 +5585,12 @@ func _on_end_summary_same_group_pressed() -> void:
 
 
 func _on_end_summary_new_players_pressed() -> void:
-	if not multiplayer.is_server() or not Lobby.single_mission_mode:
+	if not Lobby.is_local_post_game_exit_chooser():
+		return
+	if not Lobby.is_single_mission_like():
+		return
+	if not multiplayer.is_server():
+		Lobby.request_party_new_players_lobby.rpc_id(1)
 		return
 	begin_host_orchestrated_scene_exit(
 		"res://main.tscn",
@@ -5326,26 +5610,26 @@ func _on_end_summary_continue_pressed() -> void:
 
 
 func _server_handle_end_summary_continue() -> void:
-	if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
+	if Lobby.is_full_game_mode() and Lobby.missions_failed_count >= 3:
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://final_results_lobby.tscn")
 		return
-	if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
+	if Lobby.is_full_game_mode() and _game_won and Lobby.selected_mission == 3:
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 		return
 	if (
-		not Lobby.single_mission_mode
+		Lobby.is_full_game_mode()
 		and not _game_won
 		and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
 	):
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 		return
-	if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
+	if Lobby.is_full_game_mode() and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
 		Lobby.load_game.rpc("res://last_chance_lobby.tscn")
 		return
-	if not Lobby.single_mission_mode and not Lobby.after_mission_envelope_can_captain_continue():
+	if Lobby.is_full_game_mode() and not Lobby.after_mission_envelope_can_captain_continue():
 		return
 	_server_route_after_mission_envelope_summary()
 
@@ -5354,27 +5638,27 @@ func _server_handle_end_summary_continue() -> void:
 func request_continue_to_lobby() -> void:
 	if not multiplayer.is_server():
 		return
-	if not Lobby.single_mission_mode and Lobby.missions_failed_count >= 3:
+	if Lobby.is_full_game_mode() and Lobby.missions_failed_count >= 3:
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://final_results_lobby.tscn")
 		return
-	if not Lobby.single_mission_mode and _game_won and Lobby.selected_mission == 3:
+	if Lobby.is_full_game_mode() and _game_won and Lobby.selected_mission == 3:
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 		return
 	if (
-		not Lobby.single_mission_mode
+		Lobby.is_full_game_mode()
 		and not _game_won
 		and Lobby.should_four_player_two_failures_two_hybrid_captains_humans_win()
 	):
 		Lobby.reveal_primary_states_for_results()
 		Lobby.load_game.rpc("res://humans_win_lobby.tscn")
 		return
-	if not Lobby.single_mission_mode and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
+	if Lobby.is_full_game_mode() and not _game_won and Lobby.should_four_player_last_chance_after_two_failures():
 		Lobby.load_game.rpc("res://last_chance_lobby.tscn")
 		return
 	var sender_id: int = multiplayer.get_remote_sender_id()
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		if not Lobby.is_captain_peer(sender_id):
 			return
 		if not Lobby.after_mission_envelope_can_captain_continue():
@@ -5384,10 +5668,11 @@ func request_continue_to_lobby() -> void:
 
 ## Server-only: after envelope end-summary, advance full-game state and load the next lobby scene.
 func _server_route_after_mission_envelope_summary() -> void:
-	var full_game_round_lobby: bool = not Lobby.single_mission_mode
+	var full_game_round_lobby: bool = Lobby.is_full_game_mode()
 	if not full_game_round_lobby:
 		continue_to_lobby.rpc(false, Lobby.full_game_rounds_completed)
 		return
+	Lobby.apply_mission_artifact_vote_penalties(_mission_artifact_counts_for_vote_penalty())
 	Lobby.advance_full_game_round(_game_won)
 	if _should_use_after_mission_lobby():
 		var n_after: int = Lobby.get_session_participant_count()
@@ -5604,7 +5889,7 @@ func _can_player_carry_or_pickup_briefcase(peer_id: int) -> bool:
 		return int(player_node.get("duty_state")) != 1
 	var info: Variant = Lobby.players.get(peer_id, null)
 	if info is Dictionary:
-		if not Lobby.single_mission_mode:
+		if Lobby.is_full_game_mode():
 			return Lobby.get_full_game_mission_state_for_peer(peer_id) != Lobby.FULL_GAME_MISSION_STATE_SUPPORT
 		var role_name: String = str((info as Dictionary).get("role", "")).to_lower()
 		if role_name.find("support") != -1:
@@ -5699,6 +5984,10 @@ func request_activate_hunters() -> void:
 	var from_peer: int = multiplayer.get_remote_sender_id()
 	if from_peer == 0:
 		from_peer = multiplayer.get_unique_id()
+	_apply_activate_hunters_for_peer(from_peer)
+
+
+func _apply_activate_hunters_for_peer(from_peer: int) -> void:
 	if is_full_game_suppressor_first_pick_hunters_blocked_this_mission(from_peer):
 		return
 	if Lobby.is_peer_suppressed_basic_hybrid(from_peer):
@@ -5711,18 +6000,80 @@ func request_activate_hunters() -> void:
 		return
 	_player_used_f[from_peer] = true
 	if do_topdown_hunters:
-		# All top-down orbs become hunters and chase the nearest active player.
-		for child in orbs_container.get_children():
-			if not _orb_eligible_for_topdown_hunter_conversion(child):
-				continue
-			if child.get("is_hunter"):
-				continue
-			child.become_hunter()
-			var nearest: Node2D = _get_nearest_chase_target_for_hunter(child as Node2D)
-			if nearest:
-				child.set_chase_target(nearest)
+		_convert_all_eligible_topdown_orbs_to_hunters()
 	if _uses_manhole_sidescroll() and (do_topdown_hunters or do_sidescroll_hunters):
 		_activate_sidescroll_hunters_on_t()
+
+
+func _convert_all_eligible_topdown_orbs_to_hunters() -> void:
+	for child in orbs_container.get_children():
+		if not _orb_eligible_for_topdown_hunter_conversion(child):
+			continue
+		if child.get("is_hunter"):
+			continue
+		child.become_hunter()
+		var nearest: Node2D = _get_nearest_chase_target_for_hunter(child as Node2D)
+		if nearest:
+			child.set_chase_target(nearest)
+
+
+func _apply_coop_mission_loadout() -> void:
+	for pid_v in Lobby.get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		var extra_hits: int = Lobby.get_coop_mission_extra_hits_for_peer(pid)
+		if extra_hits > 0:
+			_player_extra_strike_capacity[pid] = int(_player_extra_strike_capacity.get(pid, 0)) + extra_hits
+			_apply_strike_threshold_for_peer(pid)
+
+
+func _prepare_coop_quell_sabotage_on_mission_start() -> void:
+	_coop_quell_sabotage_armed = false
+	_coop_quell_sabotage_trigger_msec = 0
+	if not Lobby.is_coop_mode():
+		return
+	if multiplayer.is_server():
+		Lobby.ensure_coop_mission_loadout_for_game_start()
+	var quell_charges: int = Lobby.get_coop_quell_charges_for_sabotage()
+	var chance: float = Lobby.get_coop_quell_sabotage_chance(quell_charges)
+	if chance <= 0.0:
+		return
+	if randf() > chance:
+		return
+	var delay_ms: int = int(randf_range(0.0, 120.0) * 1000.0)
+	_coop_quell_sabotage_trigger_msec = Time.get_ticks_msec() + delay_ms
+	_coop_quell_sabotage_armed = true
+
+
+func _process_coop_quell_sabotage() -> void:
+	if not _coop_quell_sabotage_armed or not _game_started:
+		return
+	if Time.get_ticks_msec() < _coop_quell_sabotage_trigger_msec:
+		return
+	_coop_quell_sabotage_armed = false
+	_trigger_coop_quell_sabotage_fail()
+
+
+func _trigger_coop_quell_sabotage_fail() -> void:
+	if not multiplayer.is_server():
+		return
+	MusicManager.play_chase()
+	var hybrid_peer: int = _pick_coop_quell_sabotage_hybrid_peer()
+	if hybrid_peer != 0:
+		_player_used_f[hybrid_peer] = true
+	_convert_all_eligible_topdown_orbs_to_hunters()
+	if _uses_manhole_sidescroll():
+		_activate_sidescroll_hunters_on_t()
+
+
+func _pick_coop_quell_sabotage_hybrid_peer() -> int:
+	var hybrids: Array = []
+	for pid_v in Lobby.get_session_participant_peer_ids():
+		var pid: int = int(pid_v)
+		if _peer_is_hybrid(pid) and not bool(_player_eliminated.get(pid, false)):
+			hybrids.append(pid)
+	if hybrids.is_empty():
+		return 0
+	return int(hybrids[randi() % hybrids.size()])
 
 
 func _obstacle_half_extents(obs: Node2D) -> Vector2:
@@ -6101,7 +6452,7 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	var display_name := Lobby.get_lobby_player_display_name(peer_id)
 	if player.has_method("set_display_name"):
 		player.set_display_name.rpc(display_name)
-	if Lobby.single_mission_mode:
+	if Lobby.is_single_mission_like():
 		if player.has_method("apply_lobby_role"):
 			var role_name := str(player_info.get("role", "Human - Active"))
 			player.apply_lobby_role.rpc(role_name, true)
@@ -6116,7 +6467,7 @@ func _spawn_player(peer_id: int, spawn_index: int) -> void:
 	# Ensure every peer (including the owning authority client) gets the exact spawn transform.
 	if player.has_method("set_spawn_position"):
 		player.set_spawn_position.rpc(player.position)
-	if not Lobby.single_mission_mode:
+	if Lobby.is_full_game_mode():
 		var md_mult: float = Lobby.get_full_game_mysterious_device_move_mult_for_peer(peer_id)
 		if absf(md_mult - 1.0) > 0.0001 and player.has_method("set_mysterious_device_session_move_mult"):
 			player.set_mysterious_device_session_move_mult.rpc(md_mult)
@@ -6208,12 +6559,27 @@ func _party_host_envelope_counts_snapshot() -> Dictionary:
 	return out
 
 
+func _mission_artifact_counts_for_vote_penalty() -> Dictionary:
+	return _party_host_envelope_counts_snapshot()
+
+
 func _apply_party_host_mission_visibility() -> void:
 	# Only the party host uses spectator hiding; clients must not run this or they
 	# force level_sidescroll visible and draw its dark backdrop over the top-down map.
 	if not Lobby.should_show_party_host_ring():
 		return
-	var spectator := _party_host_spectator_active()
+	if _party_coop_host_mission_view_active():
+		if _party_host_mission_backdrop != null and is_instance_valid(_party_host_mission_backdrop):
+			_party_host_mission_backdrop.visible = false
+		_refresh_local_level_visibility()
+		for node in _party_host_world_hide_roots:
+			if node == null or not is_instance_valid(node):
+				continue
+			node.visible = true
+		if _joystick_layer != null and is_instance_valid(_joystick_layer):
+			_joystick_layer.visible = false
+		return
+	var spectator := _party_host_spectator_active() and not Lobby.is_coop_mode()
 	if _party_host_mission_backdrop != null and is_instance_valid(_party_host_mission_backdrop):
 		_party_host_mission_backdrop.visible = spectator
 	if spectator:
@@ -6242,8 +6608,10 @@ func _position_party_host_ring_overlay() -> void:
 	var vp_size: Vector2 = get_viewport_rect().size
 	var ring_size: Vector2 = _party_host_ring.get_combined_minimum_size()
 	var y: float
-	if _party_host_spectator_active():
+	if _party_host_spectator_active() and not Lobby.is_coop_mode():
 		y = (vp_size.y - ring_size.y) * 0.5
+	elif _party_coop_host_mission_view_active():
+		y = LobbyUiStyle.scroll_edge_padding() + 12.0
 	else:
 		y = vp_size.y - ring_size.y - LobbyUiStyle.scroll_edge_padding() - 12.0
 	_party_host_ring.position = Vector2(
@@ -6257,9 +6625,9 @@ func _refresh_party_host_ring_overlay() -> void:
 		return
 	if _party_host_ring == null or not is_instance_valid(_party_host_ring):
 		return
-	var show_duty: bool = not Lobby.single_mission_mode
+	var show_duty: bool = Lobby.is_full_game_mode()
 	var env_counts: Dictionary = {}
-	if _party_host_spectator_active():
+	if _party_host_show_envelope_counts_on_ring():
 		env_counts = _party_host_envelope_counts_snapshot()
 	Lobby.refresh_party_host_ring(_party_host_ring, show_duty, "", env_counts)
 	_apply_party_host_mission_visibility()
